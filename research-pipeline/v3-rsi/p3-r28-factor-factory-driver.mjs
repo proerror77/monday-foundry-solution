@@ -3012,6 +3012,22 @@ export function verifyP3SummaryPair(primary, tight) {
   return rules;
 }
 
+export async function publishP3ProofAfterTeardown(collect, teardown, proofOutPath) {
+  let proof;
+  try {
+    proof = await collect();
+  } finally {
+    await teardown();
+  }
+  proof.isolatedDockerMondayV3Readback.teardownCompleted = true;
+  const serializedProof = JSON.stringify(proof, null, 2) + '\n';
+  if (serializedProof.includes('/Users/')) {
+    throw new Error('Refusing to write P3 proof JSON containing local /Users/ workstation path leak!');
+  }
+  if (proofOutPath) writeFileSync(proofOutPath, serializedProof, 'utf8');
+  return proof;
+}
+
 /**
  * Real Local-CPU Execution Ingestion, Readback, Next-Step Consumer & Live Negative Proof
  * against a throwaway isolated Docker `MondayV3` stack.
@@ -3031,7 +3047,7 @@ export async function runRealP3FactorFactoryDockerProof({
   const backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-real-backups-'));
   const env = environment(project, port, { backups });
 
-  try {
+  return publishP3ProofAfterTeardown(async () => {
     env.reset({ quiet: true });
     await env.up({ quiet: true, solution: 'solution-v3/package' });
     assertIsolatedLocalUrl(env.base);
@@ -3320,6 +3336,7 @@ export async function runRealP3FactorFactoryDockerProof({
       markings: [],
     });
 
+    let p03BackdatedReviewBeforeRunKnownBlocked409 = false;
     const recordedReviews = [];
     for (const item of registeredCandidateObjects) {
       const c = item.cand;
@@ -3341,6 +3358,14 @@ export async function runRealP3FactorFactoryDockerProof({
         } : {}),
         reviewedAt: reviewAt,
       };
+      if (!recordedReviews.length) {
+        // Keep the candidate, evidence and run fixed. Change only the first review timestamp.
+        await assert.rejects(
+          evaluator.apply('ReviewFactorCandidateAdmission', { ...revInput, reviewedAt: tReg(399) }),
+          (err) => err.status === 409,
+        );
+        p03BackdatedReviewBeforeRunKnownBlocked409 = true;
+      }
       await evaluator.apply('ReviewFactorCandidateAdmission', revInput);
       recordedReviews.push({
         canonicalSlug: item.canonicalSlug,
@@ -3611,14 +3636,16 @@ export async function runRealP3FactorFactoryDockerProof({
     let evaluatorRecordRunBlocked403 = false;
     let tradingOpsRecordRunBlocked403 = false;
 
-    const targetItem = registeredCandidateObjects[0];
+    // This proves refusal of a real negative candidate. The synthetic contract tests missing attestation separately.
+    const targetItem = registeredCandidateObjects.find((item) => item.outcome === 'falsified_retained');
+    assert.ok(targetItem, 'A real negative candidate is required for the refusal probes');
     await assert.rejects(
       evaluator.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'approved_for_production',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3633,10 +3660,10 @@ export async function runRealP3FactorFactoryDockerProof({
     await assert.rejects(
       operator.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'promoted',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3651,10 +3678,10 @@ export async function runRealP3FactorFactoryDockerProof({
     await assert.rejects(
       research.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'pending_independent_review',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3740,25 +3767,6 @@ export async function runRealP3FactorFactoryDockerProof({
       (err) => {
         p01DirectEvalPromotionBlocked409 = err.status === 409;
         return p01DirectEvalPromotionBlocked409;
-      },
-    );
-
-    // 2. P0-3: Backdated reviewedAt < factoryRun.knownAt fails closed 409
-    let p03BackdatedReviewBeforeRunKnownBlocked409 = false;
-    await assert.rejects(
-      evaluator.apply('ReviewFactorCandidateAdmission', {
-        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
-        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
-        outcome: 'falsified_retained',
-        cumulativeTrialsDenominator: tightCumDenom,
-        eliminationStage: 'inner_dev_full_cost_gate',
-        eliminationReason: 'Backdated review before run.knownAt must fail closed',
-        reviewedAt: new Date(Date.parse(tightRunKnown) - 10).toISOString(),
-      }),
-      (err) => {
-        p03BackdatedReviewBeforeRunKnownBlocked409 = err.status === 409;
-        return p03BackdatedReviewBeforeRunKnownBlocked409;
       },
     );
 
@@ -3887,7 +3895,7 @@ export async function runRealP3FactorFactoryDockerProof({
       denied403ProbesVerified: `${primaryRbacVerified.denied403Verified}/${primaryRbacVerified.probesExecuted}`,
     };
 
-    const proof = {
+    return {
       schema: 'monday.v3.p3_r28_automated_factor_factory_proof.v1',
       proofCategory: 'real_source_isolated_nonsealed_local_cpu_factor_factory',
       isSyntheticContractFixture: false,
@@ -3940,7 +3948,7 @@ export async function runRealP3FactorFactoryDockerProof({
         baseUrl: env.base,
         ontology: 'MondayV3',
         liveControlPlaneMutated: false,
-        teardownCompleted: true,
+        teardownCompleted: false,
         anyTimestampBackdatedToAugust2026: false,
         timestampsUtc: {
           runStartedIso,
@@ -4008,6 +4016,9 @@ export async function runRealP3FactorFactoryDockerProof({
           denominatorResetOrDecreaseRejected409: denominatorResetRejected409,
         },
         autoPromotionAndRbacBlocks: {
+          refusalScope: 'real_falsified_candidate',
+          factoryRunId: runSummary.factoryRunId,
+          factorVersionId: targetItem.factorVersionId,
           directApprovedForProductionRejected409: autoPromotionApprovedBlocked409,
           directPromotedRejected409: autoPromotionPromotedBlocked409,
           p01DirectRecordFactorEvaluationPromotionBypassRejected409: p01DirectEvalPromotionBlocked409,
@@ -4040,19 +4051,10 @@ export async function runRealP3FactorFactoryDockerProof({
         officialMainlineToP3UpgradeRbacProof: officialMainlineUpgradeRbacProof,
       },
     };
-
-    const serializedProof = JSON.stringify(proof, null, 2) + '\n';
-    if (/\/Users\//.test(serializedProof)) {
-      throw new Error('Refusing to write P3 proof JSON containing local /Users/ workstation path leak!');
-    }
-    if (proofOutPath) {
-      writeFileSync(proofOutPath, serializedProof, 'utf8');
-    }
-    return proof;
-  } finally {
+  }, () => {
     env.reset({ quiet: true });
     rmSync(backups, { recursive: true, force: true });
-  }
+  }, proofOutPath);
 }
 
 function parseCliArgs(argv) {

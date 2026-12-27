@@ -402,7 +402,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 31);
+    assert.equal(applied.manifest.operations.objectViews.saved, 32);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -437,7 +437,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 31);
+    assert.equal(rerun.operations.objectViews.unchanged, 32);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -3157,7 +3157,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
 
   // Boot a dedicated solo throwaway stack so at most ONE Compose stack runs at a time inside Docker Desktop's 4096 MiB VM.
   const p3Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-e2e-backups-'));
-  const p3Env = environment('monday-foundry-v3-p3-e2e', 3399, { backups: p3Backups });
+  const p3Env = environment('monday-foundry-v3-p3-e2e', 3493, { backups: p3Backups });
   try {
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
