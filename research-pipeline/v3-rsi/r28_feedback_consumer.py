@@ -111,14 +111,40 @@ def validate_plan(proof, summary, rules, readback, plan):
             and readback["registeredObjectIds"]["learningDirectiveId"] in plan["recalledRequiredDirectives"],
             "unsupported plan")
     return {
-        "axis": plan["recommendedHypothesisAxis"], "mode": plan["recommendedAllocationMode"],
+        "sourceRecommendedAxis": plan["recommendedHypothesisAxis"], "mode": plan["recommendedAllocationMode"],
         "priorCumulativeTrials": floor, "blockedCanonicalDefinitionDigests": blocked,
         "requiredDirectives": plan["recalledRequiredDirectives"],
-        "hypothesis": "Test whether recalibrating existing scores before trading reduces cost drag.",
         "control": "Use unchanged scores on the same train and inner_dev windows under equal budgets.",
         "candidateDefinitionsToRetry": [
             c["canonicalSlug"] for c in ledger if c["canonicalDefinitionDigest"] not in blocked
         ],
+    }
+
+
+def propose_followup(diagnostics):
+    # These are historical cost sensitivities at fixed gross returns, not trading thresholds.
+    cost_cases = []
+    new_signal = []
+    for result in diagnostics:
+        version = result["factorVersionId"]
+        if result["failure"] == "costs_erased_gross":
+            cost_cases.append({
+                "factorVersionId": version,
+                "breakEvenTotalCostBps": result["grossBps"],
+                "breakEvenCostReductionBps": abs(result["netBps"]),
+            })
+        else:
+            new_signal.append(version)
+    return {
+        "nextStep": "diagnose_calibration" if cost_cases else "require_new_signal",
+        "hypothesis": (
+            "Check whether score calibration could reduce total costs to the break-even level at unchanged gross returns."
+            if cost_cases else
+            "Require a new signal hypothesis before calibration. No version had positive gross returns."
+        ),
+        "costThresholdDiagnostics": cost_cases,
+        "excludedFromCostOnlyRetry": new_signal,
+        "requiresNewSignalHypothesis": new_signal,
     }
 
 
@@ -226,6 +252,7 @@ def consume(proof_path, proof_sha256, summary_path, matrix_dir):
                 and entry["netReturnBps6bp"] == row["innerDevBacktestPreAllCosts"]["netReturnBps"],
                 "negative evidence")
         results.append(diagnose(row, summary, rules, matrix_dir))
+    next_plan.update(propose_followup(results))
     return {
         "proofSha256": proof_sha256, "summarySha256": hashlib.sha256(summary_bytes).hexdigest(),
         "factoryRunId": summary["factoryRunId"], "nextExperimentProposal": next_plan,
