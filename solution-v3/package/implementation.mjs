@@ -818,6 +818,16 @@ const V3_DOMAIN_RELATIONS = [
     "sourceBacked": false
   },
   {
+    "domain": "Research",
+    "type": "FactorFactoryRun",
+    "key": "studyRef",
+    "link": "FactorFactoryRunStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
     "domain": "Operations",
     "type": "VenueApiSurface",
     "key": "venueRef",
@@ -2578,10 +2588,56 @@ const FACTOR_EXPRESSION_KINDS = new Set([
 
 const FACTOR_VERSION_LIFECYCLE_STATES = new Set([
   'registered',
+  'pending_independent_review',
   'evaluated_supported',
   'falsified_retained',
   'superseded',
 ]);
+
+const FACTORY_RUN_STOP_REASONS = new Set([
+  'completed_queue',
+  'budget_exhausted',
+  'zero_candidates_after_filters',
+  'aborted_safety',
+]);
+
+const FACTORY_ADMISSION_OUTCOMES = new Set([
+  'pending_independent_review',
+  'falsified_retained',
+  'rejected_retained',
+  'approved_for_production',
+  'promoted',
+]);
+
+const FACTORY_ELIMINATION_STAGES = new Set([
+  'none',
+  'pit_causality_or_coverage',
+  'stage1_expression_dedup',
+  'stage2_train_rank_corr_dedup',
+  'inner_dev_full_cost_gate',
+  'inner_dev_incremental_value_gate',
+  'cumulative_multiple_testing_gate',
+  'budget_exhausted',
+  'independent_review_rejection',
+]);
+
+const FORBIDDEN_MONOLITHIC_SHARD_DIGESTS = new Set([
+  '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03',
+]);
+
+const R28_DATASET_FAMILY_CONTRACT = 'monday.bybit_1h_oi_funding_183d.v1';
+const R28_FACTOR_FAMILY_CONTRACT = 'r28_xs_perp';
+const R28_AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
+const R28_FROZEN_FACTORY_RULES_SHA256 = 'e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892';
+const R28_PRIOR_CUMULATIVE_TRIALS_FLOOR = 32;
+const R28_FACTORY_PASSING_GATES = Object.freeze({
+  minNetReturnBps6bp: 0,
+  minSharpeNet6bp: 1.5,
+  minDeflatedSharpeRatioProb: 0.95,
+  maxBhFdrQValue: 0.10,
+  minIncrementalRankIc24h: 0.005,
+  minIncrementalNetReturnBps6bp: 0,
+});
 
 const FACTOR_CONSUMER_KINDS = new Set([
   'TrainingRun',
@@ -3130,6 +3186,288 @@ function compareFactorVersionChronology(a, b) {
   return cmpCodepointFactor(a?.factorVersionId, b?.factorVersionId);
 }
 
+const MAX_FACTORY_CANDIDATE_LEDGER_BYTES = 65_536;
+const MAX_FACTORY_BASELINE_CONTEXT_BYTES = 32_768;
+const MAX_INCREMENTAL_VALUE_BYTES = 16_384;
+const ALLOWED_LEDGER_CANDIDATE_OUTCOMES = new Set([
+  'pending_independent_review',
+  'falsified_retained',
+  'rejected_retained',
+  'eliminated_pre_eval',
+  'skipped_budget_exhausted',
+]);
+
+function validateFactorFactoryCandidateLedgerJson(raw, expectedCounts = null) {
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'invalid_candidate_ledger_type', error: 'candidateLedgerJson must be a JSON string', value: null };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > MAX_FACTORY_CANDIDATE_LEDGER_BYTES) {
+    return { ok: false, code: 'invalid_candidate_ledger_length', error: 'candidateLedgerJson length out of bounds', value: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    return { ok: false, code: 'malformed_candidate_ledger_json', error: `Invalid candidateLedgerJson: ${err.message}`, value: null };
+  }
+  if (!Array.isArray(parsed) || parsed.length > 256) {
+    return { ok: false, code: 'invalid_candidate_ledger_array', error: 'candidateLedgerJson must be a JSON array (<= 256 entries)', value: null };
+  }
+  for (const item of parsed) {
+    const blobErr = detectInlineMatrixOrWeightBlob(item, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+    if (blobErr) {
+      return { ok: false, code: blobErr, error: `candidateLedgerJson entry rejected: ${blobErr}`, value: null };
+    }
+  }
+
+  const seenCandidateIds = new Set();
+  const evaluatedVersions = new Set();
+  const evaluatedReports = new Set();
+  let pitRejected = 0;
+  let exprRejected = 0;
+  let corrRejected = 0;
+  let budgetSkipped = 0;
+  let evaluated = 0;
+  let pendingReview = 0;
+  let falsified = 0;
+
+  for (const item of parsed) {
+    if (!isPlainObjectFactor(item)) {
+      return { ok: false, code: 'invalid_candidate_entry', error: 'Each candidateLedgerJson entry must be a JSON object', value: null };
+    }
+    const cid = typeof item.candidateId === 'string' ? item.candidateId.trim() : '';
+    const slug = typeof item.canonicalSlug === 'string' ? item.canonicalSlug.trim() : '';
+    if (!cid || !slug || seenCandidateIds.has(cid)) {
+      return { ok: false, code: 'duplicate_or_missing_candidate_id', error: 'Each candidate entry requires unique candidateId and canonicalSlug', value: null };
+    }
+    seenCandidateIds.add(cid);
+    if (!FACTORY_ELIMINATION_STAGES.has(item.eliminationStage)) {
+      return { ok: false, code: 'invalid_elimination_stage', error: `Unsupported eliminationStage: ${item.eliminationStage}`, value: null };
+    }
+    if (!ALLOWED_LEDGER_CANDIDATE_OUTCOMES.has(item.outcome)) {
+      return {
+        ok: false,
+        code: 'forbidden_or_auto_promoted_candidate_outcome',
+        error: `Factory candidate outcome "${item.outcome}" is forbidden (auto-promotion prohibited)`,
+        value: null,
+      };
+    }
+    if (item.autoPromoted === true || item.promoted === true) {
+      return { ok: false, code: 'auto_promotion_forbidden', error: 'Factory run cannot mark any candidate autoPromoted/promoted', value: null };
+    }
+
+    if (item.eliminationStage === 'pit_causality_or_coverage') {
+      pitRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_pit_rejection', error: 'PIT-rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'stage1_expression_dedup') {
+      exprRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_expr_dedup_rejection', error: 'Expression-dedup rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'stage2_train_rank_corr_dedup') {
+      corrRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_corr_dedup_rejection', error: 'Correlation-dedup rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'budget_exhausted') {
+      budgetSkipped += 1;
+      if (item.innerDevEvaluated === true || item.outcome !== 'skipped_budget_exhausted') {
+        return { ok: false, code: 'inconsistent_budget_skipped', error: 'Budget-skipped candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else {
+      // Each evaluated version and its report must identify exactly one candidate.
+      if (item.innerDevEvaluated !== true
+        || ![item.factorId, item.factorVersionId, item.reportId].every((id) => typeof id === 'string' && id.trim() && id.trim() === id)
+        || ![item.canonicalDefinitionDigest, item.immutabilityDigest].every((d) => typeof d === 'string' && FACTOR_SHA256_RE.test(d))
+        || evaluatedVersions.has(item.factorVersionId) || evaluatedReports.has(item.reportId)) {
+        return { ok: false, code: 'invalid_candidate_binding', error: 'Missing or ambiguous evaluated candidate identity', value: null };
+      }
+      evaluatedVersions.add(item.factorVersionId);
+      evaluatedReports.add(item.reportId);
+      evaluated += 1;
+      if (item.outcome === 'pending_independent_review') {
+        if (item.eliminationStage !== 'none') {
+          return { ok: false, code: 'pending_review_with_elimination', error: 'pending_independent_review candidate must have eliminationStage="none"', value: null };
+        }
+        pendingReview += 1;
+      } else if (item.outcome === 'falsified_retained' || item.outcome === 'rejected_retained') {
+        if (item.eliminationStage === 'none') {
+          return { ok: false, code: 'falsified_missing_elimination_stage', error: 'Falsified candidate must record non-none eliminationStage', value: null };
+        }
+        falsified += 1;
+      } else {
+        return { ok: false, code: 'invalid_inner_dev_candidate_outcome', error: `Evaluated candidate has invalid outcome ${item.outcome}`, value: null };
+      }
+    }
+  }
+
+  if (expectedCounts) {
+    if (
+      parsed.length !== expectedCounts.generatedCount
+      || pitRejected !== expectedCounts.pitCoverageRejectedCount
+      || exprRejected !== expectedCounts.exprDedupRejectedCount
+      || corrRejected !== expectedCounts.corrDedupRejectedCount
+      || budgetSkipped !== expectedCounts.budgetSkippedCount
+      || evaluated !== expectedCounts.innerDevEvaluatedCount
+      || pendingReview !== expectedCounts.pendingIndependentReviewCount
+      || falsified !== expectedCounts.falsifiedRetainedCount
+    ) {
+      return {
+        ok: false,
+        code: 'candidate_ledger_funnel_count_mismatch',
+        error: 'candidateLedgerJson stage counts do not reconcile with declared factory funnel counts',
+        value: null,
+      };
+    }
+  }
+
+  return { ok: true, code: 'ok', error: null, value: parsed };
+}
+
+function validateFactorFactoryBaselineContextJson(raw) {
+  if (raw === undefined || raw === null) return { ok: true, code: 'omitted', error: null, value: null };
+  const parsed = parseJsonObjectBounded(raw, MAX_FACTORY_BASELINE_CONTEXT_BYTES, 'baselineContextJson');
+  if (!parsed.ok) return parsed;
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `baselineContextJson rejected: ${blobErr}`, value: null };
+  return { ok: true, code: 'ok', error: null, value: parsed.value };
+}
+
+function validateFactorIncrementalValueJson(raw, { requireComplete = false } = {}) {
+  if (raw === undefined || raw === null) {
+    if (requireComplete) {
+      return { ok: false, code: 'missing_incremental_value_json', error: 'incrementalValueJson is required for evaluated candidate admission review', value: null };
+    }
+    return { ok: true, code: 'omitted', error: null, value: null };
+  }
+  const parsed = parseJsonObjectBounded(raw, MAX_INCREMENTAL_VALUE_BYTES, 'incrementalValueJson');
+  if (!parsed.ok) return parsed;
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `incrementalValueJson rejected: ${blobErr}`, value: null };
+  const obj = parsed.value;
+  if (requireComplete) {
+    if (obj.fitSplit !== 'train' || obj.evaluateSplit !== 'inner_dev') {
+      return { ok: false, code: 'invalid_incremental_splits', error: 'incrementalValueJson must fit strictly on train and evaluate on inner_dev', value: null };
+    }
+    if (typeof obj.incrementalRankIc24h !== 'number' || !Number.isFinite(obj.incrementalRankIc24h)
+      || typeof obj.incrementalNetReturnBps6bp !== 'number' || !Number.isFinite(obj.incrementalNetReturnBps6bp)) {
+      return { ok: false, code: 'missing_incremental_metrics', error: 'incrementalValueJson must include finite incrementalRankIc24h and incrementalNetReturnBps6bp', value: null };
+    }
+  }
+  return { ok: true, code: 'ok', error: null, value: obj };
+}
+
+function computeFactorFactoryRunDigest({
+  factoryRunId,
+  studyRef,
+  datasetFamily,
+  factorFamily,
+  trainSplitRef,
+  innerDevSplitRef,
+  frozenRulesDigest,
+  sourceShardDigest,
+  stopReason,
+  maxCandidatesGenerated,
+  maxInnerDevEvaluations,
+  maxCpuSeconds,
+  maxWallSeconds = null,
+  consumedCpuSeconds,
+  consumedWallSeconds = null,
+  generatedCount,
+  pitCoverageRejectedCount,
+  exprDedupRejectedCount,
+  corrDedupRejectedCount,
+  innerDevEvaluatedCount,
+  budgetSkippedCount = 0,
+  pendingIndependentReviewCount,
+  falsifiedRetainedCount,
+  priorCumulativeTrials,
+  newEvaluatedTrials,
+  cumulativeTrialsDenominator,
+  candidateLedger,
+  baselineContext = null,
+  startedAt,
+  completedAt,
+  knownAt,
+}) {
+  const parsedLedger = typeof candidateLedger === 'string' ? JSON.parse(candidateLedger) : candidateLedger;
+  const parsedBaseline = baselineContext === undefined || baselineContext === null
+    ? null
+    : (typeof baselineContext === 'string' ? JSON.parse(baselineContext) : baselineContext);
+  return sha256HexBoundary(canonicalJsonBoundary({
+    factoryRunId: String(factoryRunId ?? '').trim(),
+    studyRef: String(studyRef ?? '').trim(),
+    datasetFamily: String(datasetFamily ?? '').trim(),
+    factorFamily: String(factorFamily ?? '').trim(),
+    trainSplitRef: String(trainSplitRef ?? '').trim(),
+    innerDevSplitRef: String(innerDevSplitRef ?? '').trim(),
+    frozenRulesDigest: String(frozenRulesDigest ?? '').trim().toLowerCase(),
+    sourceShardDigest: String(sourceShardDigest ?? '').trim().toLowerCase(),
+    stopReason: String(stopReason ?? '').trim(),
+    maxCandidatesGenerated: Number(maxCandidatesGenerated),
+    maxInnerDevEvaluations: Number(maxInnerDevEvaluations),
+    maxCpuSeconds: Number(Number(maxCpuSeconds).toFixed(6)),
+    maxWallSeconds: maxWallSeconds === null || maxWallSeconds === undefined ? null : Number(Number(maxWallSeconds).toFixed(6)),
+    consumedCpuSeconds: Number(Number(consumedCpuSeconds).toFixed(6)),
+    consumedWallSeconds: consumedWallSeconds === null || consumedWallSeconds === undefined ? null : Number(Number(consumedWallSeconds).toFixed(6)),
+    generatedCount: Number(generatedCount),
+    pitCoverageRejectedCount: Number(pitCoverageRejectedCount),
+    exprDedupRejectedCount: Number(exprDedupRejectedCount),
+    corrDedupRejectedCount: Number(corrDedupRejectedCount),
+    innerDevEvaluatedCount: Number(innerDevEvaluatedCount),
+    budgetSkippedCount: Number(budgetSkippedCount ?? 0),
+    pendingIndependentReviewCount: Number(pendingIndependentReviewCount),
+    falsifiedRetainedCount: Number(falsifiedRetainedCount),
+    priorCumulativeTrials: Number(priorCumulativeTrials),
+    newEvaluatedTrials: Number(newEvaluatedTrials),
+    cumulativeTrialsDenominator: Number(cumulativeTrialsDenominator),
+    candidateLedger: parsedLedger,
+    baselineContext: parsedBaseline,
+    startedAt: String(startedAt ?? '').trim(),
+    completedAt: String(completedAt ?? '').trim(),
+    knownAt: String(knownAt ?? '').trim(),
+  }));
+}
+
+function normalizeAdmissionOutcomeToLifecycleState(outcome) {
+  if (outcome === 'pending_independent_review') return 'pending_independent_review';
+  if (outcome === 'falsified_retained' || outcome === 'rejected_retained') return 'falsified_retained';
+  if (outcome === 'approved_for_production' || outcome === 'promoted') return 'evaluated_supported';
+  return 'falsified_retained';
+}
+
+function compareFactorAdmissionReviewEntries(a, b) {
+  const aMs = Date.parse(a?.reviewedAt ?? '');
+  const bMs = Date.parse(b?.reviewedAt ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.reviewedAt, b?.reviewedAt);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.factoryRunId, b?.factoryRunId)
+    || cmpCodepointFactor(a?.reportId, b?.reportId)
+    || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState)
+    || cmpCodepointFactor(a?.outcome, b?.outcome);
+}
+
+function compareFactorCombinedStateEvents(a, b) {
+  const aMs = Date.parse(a?.timestamp ?? '');
+  const bMs = Date.parse(b?.timestamp ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.timestamp, b?.timestamp);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.eventKind, b?.eventKind)
+    || cmpCodepointFactor(a?.anchorId, b?.anchorId)
+    || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState);
+}
+
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
@@ -3158,6 +3496,34 @@ function isValidStrictIsoUtcGuard(raw) {
   const trimmed = raw.trim();
   if (!STRICT_ISO_UTC_RE_GUARD.test(trimmed)) return false;
   return Number.isFinite(Date.parse(trimmed));
+}
+
+function hasMarkingsPropertyGuard(objects, typeName) {
+  if (!objects?.model?.object) return true;
+  return Boolean(objects.model.object(typeName)?.properties?.markings);
+}
+
+function isAuthorizedP3ActionGuardPrincipal(principal, objects, allowedRoles, requiredLiveAction) {
+  if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return false;
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const actionResource = `${modelId}/action/${requiredLiveAction}`;
+    if (!access.allows({ ontology: modelId, permission: 'apply_action', resource: actionResource })) {
+      return false;
+    }
+  }
+  if (typeof principal.role === 'string' && principal.role.trim()) {
+    return allowedRoles.has(principal.role.trim().toLowerCase());
+  }
+  if (typeof principal.subject === 'string' && principal.subject.trim()) {
+    return allowedRoles.has(principal.subject.trim().toLowerCase());
+  }
+  const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+  if (!ownerId || ownerId.startsWith('org:')) return false;
+  if (hasLiveAccess) return true;
+  return allowedRoles.has(ownerId.toLowerCase());
 }
 
 const REVIEWABLE_TYPES = new Set([
@@ -3413,6 +3779,10 @@ const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
 const QUARANTINED_DIRECTIVE_IDS_GUARD = new Set([
   'gov:dir:funding-outerloop-20261223t063011z',
   'gov:dir:funding-outerloop-20261225t014602z',
+]);
+const QUARANTINED_STUDY_IDS_GUARD = new Set([
+  'gov:study:funding-carry-outerloop-20261224t014550z',
+  'gov:study:funding-carry-outerloop-20261225t014602z',
 ]);
 const CONTAMINATED_REFS_RE_GUARD = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
 const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|(?:src|gov):(?:eval|split):[^\s,;)'"]*(?:sealed|holdout|fold[-_]?val)|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
@@ -5856,22 +6226,55 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
     if (!factorVersion?.id || !evaluationReport?.id) return false;
-    if (!FACTOR_VERSION_LIFECYCLE_STATES.has(lifecycleState) || lifecycleState === 'registered') return false;
+    if (!FACTOR_VERSION_LIFECYCLE_STATES.has(lifecycleState)
+      || lifecycleState === 'registered'
+      || lifecycleState === 'pending_independent_review') {
+      return false;
+    }
     if (!isValidStrictIsoUtcGuard(evaluatedAt)) return false;
     if (lifecycleState === 'falsified_retained' && (typeof failureRationale !== 'string' || !failureRationale.trim())) {
       return false;
     }
 
-    const [fvDoc, unmarkedEvals, allSplits, allStudies] = await Promise.all([
+    const factoryRunQueryArgs = hasMarkingsPropertyGuard(objects, 'FactorFactoryRun')
+      ? { type: 'FactorFactoryRun', filter: UNMARKED_SQL_FILTER_GUARD }
+      : { type: 'FactorFactoryRun' };
+    const [fvDoc, unmarkedEvals, allSplits, allStudies, unmarkedFactoryRuns] = await Promise.all([
       tryReadGuard(objects, factorVersion),
       queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAllGuard(objects, { type: 'Study' }),
+      queryAllGuard(objects, factoryRunQueryArgs),
     ]);
     if (!fvDoc) return false;
     const vp = fvDoc.properties ?? {};
     const parentFactor = await tryReadGuard(objects, { type: 'Factor', id: vp.factorRef });
     if (!parentFactor) return false;
+    const pfp = parentFactor.properties ?? {};
+
+    // P0-1: Factory-originated candidates MUST NEVER advance to `evaluated_supported` via P2 RecordFactorEvaluation
+    // (they may advance beyond `pending_independent_review` exclusively through ReviewFactorCandidateAdmission with
+    // verified independent holdout PlaybookProgram attestation).
+    if (lifecycleState === 'evaluated_supported') {
+      if (vp.lifecycleState === 'pending_independent_review') return false;
+      if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+        let parsedAdm = null;
+        try { parsedAdm = JSON.parse(vp.admissionReviewLedgerJson); } catch { return false; }
+        if (!Array.isArray(parsedAdm) || parsedAdm.length > 0) return false;
+      }
+      for (const runDoc of unmarkedFactoryRuns) {
+        const rp = runDoc.properties ?? {};
+        if (hasRestrictedMarkingGuard(rp)) continue;
+        if (typeof rp.candidateLedgerJson !== 'string' || !rp.candidateLedgerJson.trim()) continue;
+        let cands = null;
+        try { cands = JSON.parse(rp.candidateLedgerJson); } catch { return false; }
+        if (!Array.isArray(cands)) continue;
+        const matchesFactoryCandidate = cands.some((c) =>
+          (c?.factorVersionId && c.factorVersionId === factorVersion.id)
+          || (pfp.canonicalSlug && c?.canonicalSlug === pfp.canonicalSlug));
+        if (matchesFactoryCandidate) return false;
+      }
+    }
 
     const evalMs = Date.parse(evaluatedAt.trim());
     const normEvaluatedAt = new Date(evalMs).toISOString();
@@ -5986,6 +6389,628 @@ function createGuards({ machineryTransitions = {} } = {}) {
           && (existingStatusForReport.falsifyingDirectiveRef ?? null) === candDirRef
           && Number.isFinite(exMs)
           && new Date(exMs).toISOString() === normEvaluatedAt;
+        if (!exactStatusReplay) return false;
+      }
+    }
+    return true;
+  },
+
+  async CanRecordFactorFactoryRun(
+    {
+      factoryRunId, title, studyRef, datasetFamily, factorFamily,
+      trainSplitRef, innerDevSplitRef, frozenRulesDigest, sourceShardDigest,
+      stopReason, maxCandidatesGenerated, maxInnerDevEvaluations, maxCpuSeconds, maxWallSeconds,
+      consumedCpuSeconds, consumedWallSeconds,
+      generatedCount, pitCoverageRejectedCount, exprDedupRejectedCount, corrDedupRejectedCount,
+      innerDevEvaluatedCount, budgetSkippedCount, pendingIndependentReviewCount, falsifiedRetainedCount,
+      priorCumulativeTrials, newEvaluatedTrials, cumulativeTrialsDenominator,
+      candidateLedgerJson, baselineContextJson, runDigest,
+      startedAt, completedAt, knownAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['research-agent', 'operator']),
+      'RecordFactorFactoryRun',
+    )) {
+      return false;
+    }
+    if (typeof factoryRunId !== 'string' || !factoryRunId.trim() || SOURCE_MIRROR_KEY_RE.test(factoryRunId)) return false;
+    if (typeof title !== 'string' || !title.trim() || title.length > 4000) return false;
+    if (typeof studyRef !== 'string' || !studyRef.trim() || studyRef.length > 200) return false;
+    const effDatasetFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : '';
+    const effFactorFamily = typeof factorFamily === 'string' && factorFamily.trim() ? factorFamily.trim() : '';
+    if (!effDatasetFamily || effDatasetFamily.length > 200 || !effFactorFamily || effFactorFamily.length > 200) return false;
+    if (typeof trainSplitRef !== 'string' || !trainSplitRef.trim() || typeof innerDevSplitRef !== 'string' || !innerDevSplitRef.trim()) return false;
+    if (trainSplitRef.trim() === innerDevSplitRef.trim()) return false;
+    if (typeof frozenRulesDigest !== 'string' || !FACTOR_SHA256_RE.test(frozenRulesDigest.trim().toLowerCase())) return false;
+    if (typeof sourceShardDigest !== 'string' || !FACTOR_SHA256_RE.test(sourceShardDigest.trim().toLowerCase())) return false;
+    const normFrozenRulesDigest = frozenRulesDigest.trim().toLowerCase();
+    const normShardDigest = sourceShardDigest.trim().toLowerCase();
+    if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normShardDigest)) return false;
+    if (!FACTORY_RUN_STOP_REASONS.has(stopReason)) return false;
+
+    // P1-2: Fail-closed R28 governed shard allowlist, frozenRulesDigest pin, and historical prior-trial floor (>= 32)
+    if (effDatasetFamily === R28_DATASET_FAMILY_CONTRACT || effFactorFamily === R28_FACTOR_FAMILY_CONTRACT) {
+      if (effDatasetFamily !== R28_DATASET_FAMILY_CONTRACT || effFactorFamily !== R28_FACTOR_FAMILY_CONTRACT) {
+        return false;
+      }
+      if (normShardDigest !== R28_AUTHORIZED_SHARD_SHA256) return false;
+      if (normFrozenRulesDigest !== R28_FROZEN_FACTORY_RULES_SHA256) return false;
+      if (!Number.isInteger(priorCumulativeTrials) || priorCumulativeTrials < R28_PRIOR_CUMULATIVE_TRIALS_FLOOR) {
+        return false;
+      }
+    }
+
+    // Overrides may only tighten the pre-registered R28 caps. Both clocks must be measured.
+    if (!Number.isInteger(maxCandidatesGenerated) || maxCandidatesGenerated < 1 || maxCandidatesGenerated > 12) return false;
+    if (!Number.isInteger(maxInnerDevEvaluations) || maxInnerDevEvaluations < 1 || maxInnerDevEvaluations > 8) return false;
+    for (const [cap, consumed, ceiling] of [
+      [maxCpuSeconds, consumedCpuSeconds, 120],
+      [maxWallSeconds, consumedWallSeconds, 180],
+    ]) {
+      if (!Number.isFinite(cap) || cap <= 0 || cap > ceiling) return false;
+      if (!Number.isFinite(consumed) || consumed < 0 || consumed > cap) return false;
+    }
+
+    const effBudgetSkipped = budgetSkippedCount === undefined || budgetSkippedCount === null ? 0 : budgetSkippedCount;
+    for (const cnt of [
+      generatedCount, pitCoverageRejectedCount, exprDedupRejectedCount, corrDedupRejectedCount,
+      innerDevEvaluatedCount, effBudgetSkipped, pendingIndependentReviewCount, falsifiedRetainedCount,
+      priorCumulativeTrials, newEvaluatedTrials, cumulativeTrialsDenominator,
+    ]) {
+      if (!Number.isInteger(cnt) || cnt < 0) return false;
+    }
+    if (generatedCount > maxCandidatesGenerated) return false;
+    if (innerDevEvaluatedCount > maxInnerDevEvaluations) return false;
+
+    // Exact funnel conservation & stopping invariants
+    const funnelSum = pitCoverageRejectedCount + exprDedupRejectedCount + corrDedupRejectedCount + innerDevEvaluatedCount + effBudgetSkipped;
+    if (funnelSum !== generatedCount) return false;
+    if (pendingIndependentReviewCount + falsifiedRetainedCount !== innerDevEvaluatedCount) return false;
+    if (stopReason === 'zero_candidates_after_filters') {
+      if (innerDevEvaluatedCount !== 0 || pendingIndependentReviewCount !== 0 || effBudgetSkipped !== 0) return false;
+    }
+    if (effBudgetSkipped > 0 && !['budget_exhausted', 'aborted_safety'].includes(stopReason)) return false;
+
+    // Cumulative multiple-testing denominator: NEVER omit failed evaluations, NEVER reset or decrease!
+    if (newEvaluatedTrials !== innerDevEvaluatedCount) return false;
+    if (cumulativeTrialsDenominator !== priorCumulativeTrials + newEvaluatedTrials) return false;
+    if (cumulativeTrialsDenominator < 1 && generatedCount > 0 && priorCumulativeTrials === 0 && newEvaluatedTrials === 0) {
+      // Allowed only when 0 prior trials and 0 evaluated candidates (e.g. all rejected pre-eval)
+    }
+
+    if (!isValidStrictIsoUtcGuard(startedAt) || !isValidStrictIsoUtcGuard(completedAt) || !isValidStrictIsoUtcGuard(knownAt)) {
+      return false;
+    }
+    const startedMs = Date.parse(startedAt.trim());
+    const completedMs = Date.parse(completedAt.trim());
+    const knownMs = Date.parse(knownAt.trim());
+    if (completedMs < startedMs || knownMs < completedMs) return false;
+    const normStartedAt = new Date(startedMs).toISOString();
+    const normCompletedAt = new Date(completedMs).toISOString();
+    const normKnownAt = new Date(knownMs).toISOString();
+
+    const ledgerVerdict = validateFactorFactoryCandidateLedgerJson(candidateLedgerJson, {
+      generatedCount,
+      pitCoverageRejectedCount,
+      exprDedupRejectedCount,
+      corrDedupRejectedCount,
+      budgetSkippedCount: effBudgetSkipped,
+      innerDevEvaluatedCount,
+      pendingIndependentReviewCount,
+      falsifiedRetainedCount,
+    });
+    if (!ledgerVerdict.ok) return false;
+    const baselineVerdict = validateFactorFactoryBaselineContextJson(baselineContextJson);
+    if (!baselineVerdict.ok) return false;
+
+    const expectedRunDigest = computeFactorFactoryRunDigest({
+      factoryRunId: factoryRunId.trim(),
+      studyRef: studyRef.trim(),
+      datasetFamily: effDatasetFamily,
+      factorFamily: effFactorFamily,
+      trainSplitRef: trainSplitRef.trim(),
+      innerDevSplitRef: innerDevSplitRef.trim(),
+      frozenRulesDigest: frozenRulesDigest.trim().toLowerCase(),
+      sourceShardDigest: normShardDigest,
+      stopReason,
+      maxCandidatesGenerated,
+      maxInnerDevEvaluations,
+      maxCpuSeconds,
+      maxWallSeconds: maxWallSeconds ?? null,
+      consumedCpuSeconds,
+      consumedWallSeconds: consumedWallSeconds ?? null,
+      generatedCount,
+      pitCoverageRejectedCount,
+      exprDedupRejectedCount,
+      corrDedupRejectedCount,
+      innerDevEvaluatedCount,
+      budgetSkippedCount: effBudgetSkipped,
+      pendingIndependentReviewCount,
+      falsifiedRetainedCount,
+      priorCumulativeTrials,
+      newEvaluatedTrials,
+      cumulativeTrialsDenominator,
+      candidateLedger: ledgerVerdict.value,
+      baselineContext: baselineVerdict.value,
+      startedAt: normStartedAt,
+      completedAt: normCompletedAt,
+      knownAt: normKnownAt,
+    });
+    if (runDigest !== undefined && runDigest !== null && runDigest !== '') {
+      if (typeof runDigest !== 'string' || runDigest.trim().toLowerCase() !== expectedRunDigest) return false;
+    }
+
+    // Strict UNMARKED_SQL_FILTER_GUARD queries (zero marked-row reads -> zero MAC taint!)
+    const [studyDoc, unmarkedSplits, allStudies, existingRuns] = await Promise.all([
+      tryReadGuard(objects, { type: 'Study', id: studyRef.trim() }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'Study' }),
+      queryAllGuard(objects, { type: 'FactorFactoryRun' }),
+    ]);
+    if (!studyDoc) return false;
+    const stProps = studyDoc.properties ?? {};
+    if (stProps.datasetFamily && stProps.datasetFamily !== effDatasetFamily) return false;
+    const studyKnownMs = Date.parse(stProps.knownAt ?? '');
+    if (Number.isFinite(studyKnownMs) && startedMs < studyKnownMs) return false;
+
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(effDatasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const leakBlob = [factoryRunId, title, candidateLedgerJson, baselineContextJson]
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .join('\n');
+    if (leakBlob && (SEALED_LEAKAGE_TEXT_RE_GUARD.test(leakBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(leakBlob)
+      || textReferencesRestrictedDigest(leakBlob, boundaryRestrictedDigests))) {
+      return false;
+    }
+
+    const trainSplitDoc = unmarkedSplits.find((s) => (s.ref?.id ?? s.properties?.splitId) === trainSplitRef.trim());
+    const innerDevSplitDoc = unmarkedSplits.find((s) => (s.ref?.id ?? s.properties?.splitId) === innerDevSplitRef.trim());
+    if (!trainSplitDoc || !innerDevSplitDoc) return false;
+    const trSp = trainSplitDoc.properties ?? {};
+    const devSp = innerDevSplitDoc.properties ?? {};
+    if (trSp.role !== 'train' || devSp.role !== 'inner_dev') return false;
+    if (hasRestrictedMarkingGuard(trSp) || hasRestrictedMarkingGuard(devSp)) return false;
+    if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(trainSplitRef.trim())
+      || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(innerDevSplitRef.trim())) {
+      return false;
+    }
+    if (trSp.datasetFamily !== effDatasetFamily || devSp.datasetFamily !== effDatasetFamily) return false;
+    if (trSp.studyRef && trSp.studyRef !== studyRef.trim()) return false;
+    if (devSp.studyRef && devSp.studyRef !== studyRef.trim()) return false;
+
+    const trEndMs = Date.parse(trSp.rangeTo ?? '');
+    const devStartMs = Date.parse(devSp.rangeFrom ?? '');
+    const devEndMs = Date.parse(devSp.rangeTo ?? '');
+    if (!Number.isFinite(trEndMs) || !Number.isFinite(devStartMs) || !Number.isFinite(devEndMs)) return false;
+    if (devStartMs < trEndMs) return false;
+    // Honest timestamp separation: factory run cannot be backdated before historical market split completion
+    // or before the referenced splits/study were known in PIT!
+    if (startedMs < Math.max(trEndMs, devEndMs)) return false;
+    if (!isValidStrictIsoUtcGuard(trSp.knownAt) || !isValidStrictIsoUtcGuard(devSp.knownAt)) return false;
+    const maxSplitKnownMs = Math.max(
+      Date.parse(trSp.knownAt.trim()),
+      Date.parse(devSp.knownAt.trim()),
+      isValidStrictIsoUtcGuard(trSp.createdAt) ? Date.parse(trSp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      isValidStrictIsoUtcGuard(devSp.createdAt) ? Date.parse(devSp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+    );
+    if (knownMs < maxSplitKnownMs) return false;
+    if (Number.isFinite(studyKnownMs) && knownMs < studyKnownMs) return false;
+
+    const studyFamilyById = new Map();
+    for (const st of allStudies) {
+      const sid = st.ref?.id ?? st.properties?.studyId;
+      if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+    }
+    for (const [spId, spObj] of [[trainSplitRef.trim(), trSp], [innerDevSplitRef.trim(), devSp]]) {
+      if (splitWindowViolatesHoldoutGuard(spObj.rangeFrom, spObj.rangeTo, effDatasetFamily, unmarkedSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+        excludeSplitId: spId,
+        checkContaminated: true,
+        dynamicProtectedWindows: boundaryRes.windows,
+      })) {
+        return false;
+      }
+    }
+
+    // Check existing runs for idempotent replay vs conflict AND monotonic cumulative denominator
+    for (const ex of existingRuns) {
+      const exId = ex.ref?.id ?? ex.properties?.factoryRunId;
+      const ep = ex.properties ?? {};
+      if (exId === factoryRunId.trim()) {
+        const same = ep.runDigest === expectedRunDigest
+          && ep.title === title.trim()
+          && ep.studyRef === studyRef.trim()
+          && ep.datasetFamily === effDatasetFamily
+          && ep.factorFamily === effFactorFamily
+          && ep.trainSplitRef === trainSplitRef.trim()
+          && ep.innerDevSplitRef === innerDevSplitRef.trim();
+        if (!same) return false;
+      } else if (ep.datasetFamily === effDatasetFamily) {
+        const exCompletedMs = Date.parse(ep.completedAt ?? '');
+        const exPrior = Number(ep.priorCumulativeTrials ?? 0);
+        const exDenom = Number(ep.cumulativeTrialsDenominator ?? 0);
+        if (Number.isFinite(exCompletedMs) && exCompletedMs <= completedMs) {
+          if (priorCumulativeTrials < exDenom) return false;
+        } else if (Number.isFinite(exCompletedMs) && exCompletedMs > completedMs) {
+          if (cumulativeTrialsDenominator > exPrior) return false;
+        }
+      }
+    }
+    return true;
+  },
+
+  async CanReviewFactorCandidateAdmission(
+    {
+      factorVersion, factoryRun, evaluationReport, outcome,
+      cumulativeTrialsDenominator, deflatedSharpeRatio, bhFdrQValue,
+      incrementalValueJson, eliminationStage, eliminationReason,
+      failureDirective, independentAttestedProgram, updateFactorStatus = false, reviewedAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['independent-evaluator', 'operator']),
+      'ReviewFactorCandidateAdmission',
+    )) {
+      return false;
+    }
+    if (!factorVersion?.id || SOURCE_MIRROR_KEY_RE.test(factorVersion.id)) return false;
+    if (!factoryRun?.id || SOURCE_MIRROR_KEY_RE.test(factoryRun.id)) return false;
+    if (!FACTORY_ADMISSION_OUTCOMES.has(outcome)) return false;
+    if (!FACTORY_ELIMINATION_STAGES.has(eliminationStage)) return false;
+    if (!isValidStrictIsoUtcGuard(reviewedAt)) return false;
+
+    const [fvDoc, runDoc, unmarkedEvals, unmarkedSplits, allStudies] = await Promise.all([
+      tryReadGuard(objects, factorVersion),
+      tryReadGuard(objects, factoryRun),
+      queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'Study' }),
+    ]);
+    if (!fvDoc || !runDoc) return false;
+    const vp = fvDoc.properties ?? {};
+    const rp = runDoc.properties ?? {};
+    if (hasRestrictedMarkingGuard(vp) || hasRestrictedMarkingGuard(rp)) return false;
+    const parentFactor = await tryReadGuard(objects, { type: 'Factor', id: vp.factorRef });
+    if (!parentFactor) return false;
+    const pfp = parentFactor.properties ?? {};
+    if (!vp.datasetFamily || vp.datasetFamily !== rp.datasetFamily || vp.datasetFamily !== pfp.datasetFamily) {
+      return false;
+    }
+    if (!rp.studyRef || QUARANTINED_STUDY_IDS_GUARD.has(rp.studyRef)) return false;
+    if (vp.studyRef && vp.studyRef !== rp.studyRef) return false;
+
+    // P0-3: Strict PIT timestamp ordering across FactorVersion, parent Factor, and FactorFactoryRun
+    if (!isValidStrictIsoUtcGuard(vp.knownAt) || !isValidStrictIsoUtcGuard(rp.completedAt) || !isValidStrictIsoUtcGuard(rp.knownAt)) {
+      return false;
+    }
+    if (vp.createdAt !== undefined && vp.createdAt !== null && !isValidStrictIsoUtcGuard(vp.createdAt)) {
+      return false;
+    }
+    const reviewedMs = Date.parse(reviewedAt.trim());
+    const normReviewedAt = new Date(reviewedMs).toISOString();
+    const minReviewBaseMs = Math.max(
+      Date.parse(vp.knownAt.trim()),
+      vp.createdAt ? Date.parse(vp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      Date.parse(rp.completedAt.trim()),
+      Date.parse(rp.knownAt.trim()),
+    );
+    if (reviewedMs < minReviewBaseMs) return false;
+    if (updateFactorStatus) {
+      if (!isValidStrictIsoUtcGuard(pfp.knownAt)) return false;
+      const minFactorMs = Math.max(
+        Date.parse(pfp.knownAt.trim()),
+        isValidStrictIsoUtcGuard(pfp.createdAt) ? Date.parse(pfp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < minFactorMs) return false;
+    }
+
+    // P1-3: Exact denominator match with FactorFactoryRun & verified innerDevEvaluated membership in candidateLedgerJson
+    if (!Number.isInteger(cumulativeTrialsDenominator) || cumulativeTrialsDenominator < 1) return false;
+    if (cumulativeTrialsDenominator !== Number(rp.cumulativeTrialsDenominator)) return false;
+    let runCandidates = null;
+    if (typeof rp.candidateLedgerJson !== 'string' || !rp.candidateLedgerJson.trim()) return false;
+    try { runCandidates = JSON.parse(rp.candidateLedgerJson); } catch { return false; }
+    if (!Array.isArray(runCandidates)) return false;
+    const matches = runCandidates.filter((c) => c?.innerDevEvaluated === true && c.factorVersionId === factorVersion.id);
+    if (matches.length !== 1) return false;
+    const candidate = matches[0];
+    if (candidate.factorId !== vp.factorRef || candidate.canonicalSlug !== pfp.canonicalSlug
+      || candidate.canonicalDefinitionDigest !== pfp.canonicalDefinitionDigest
+      || candidate.immutabilityDigest !== vp.immutabilityDigest
+      || vp.splitRef !== rp.innerDevSplitRef || vp.studyRef !== rp.studyRef
+      || !candidate.reportId || !evaluationReport?.id) return false;
+    const followupRejection = candidate.outcome === 'pending_independent_review'
+      && (outcome === 'falsified_retained' || outcome === 'rejected_retained');
+    // Bind the new evaluator report to the original passing report, run and immutable version.
+    const expectedReportId = followupRejection
+      ? `src:eval:p3-rejection-${sha256HexBoundary(JSON.stringify([factoryRun.id, factorVersion.id, candidate.reportId]))}`
+      : candidate.reportId;
+    if (evaluationReport.id !== expectedReportId) return false;
+    // A negative factory decision cannot be upgraded by attaching a different review.
+    if (candidate.outcome !== 'pending_independent_review'
+      && (candidate.outcome !== outcome || candidate.eliminationStage !== eliminationStage)) return false;
+
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(vp.datasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const hasLeakText = (parts) => {
+      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
+      if (!blob) return false;
+      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
+        || CONTAMINATED_REFS_RE_GUARD.test(blob)
+        || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests);
+    };
+
+    // P0-2: HARD NO-AUTO-PROMOTION INVARIANT + HOLDOUT-ATTESTATION FORGERY CONTAINMENT:
+    // Attempting `approved_for_production` or `promoted` without an unmarked, same-study, non-quarantined,
+    // pre-attestation-consumed, PIT-valid PlaybookProgram carrying verified sealed holdout attestation
+    // MUST fail closed (409 independent_validation_required_for_promotion)!
+    const isPromotionAttempt = outcome === 'approved_for_production' || outcome === 'promoted';
+    if (isPromotionAttempt) {
+      if (!independentAttestedProgram?.id) return false;
+      const progQueryArgs = hasMarkingsPropertyGuard(objects, 'PlaybookProgram')
+        ? { type: 'PlaybookProgram', where: { programId: independentAttestedProgram.id }, filter: UNMARKED_SQL_FILTER_GUARD }
+        : { type: 'PlaybookProgram', where: { programId: independentAttestedProgram.id } };
+      const progMatches = await queryAllGuard(objects, progQueryArgs);
+      const progDoc = progMatches.find((d) => (d.ref?.id ?? d.properties?.programId) === independentAttestedProgram.id);
+      if (!progDoc) return false;
+      const pp = progDoc.properties ?? {};
+      if (hasRestrictedMarkingGuard(pp)) return false;
+      if (!pp.studyRef || pp.studyRef !== rp.studyRef || (vp.studyRef && pp.studyRef !== vp.studyRef)) return false;
+      if (QUARANTINED_STUDY_IDS_GUARD.has(pp.studyRef)) return false;
+      if (hasLeakText([independentAttestedProgram.id, pp.title, pp.hypothesis, pp.objective])) return false;
+      if (pp.sealedEvaluationConclusion !== 'meets_objectives') return false;
+      if (typeof pp.sealedEvaluationHash !== 'string' || !FACTOR_SHA256_RE.test(pp.sealedEvaluationHash.trim().toLowerCase())) {
+        return false;
+      }
+      if (!isValidStrictIsoUtcGuard(pp.sealedEvaluationAttestedAt) || !isValidStrictIsoUtcGuard(pp.knownAt)) {
+        return false;
+      }
+      if (pp.createdAt !== undefined && pp.createdAt !== null && !isValidStrictIsoUtcGuard(pp.createdAt)) {
+        return false;
+      }
+      const attestedMs = Date.parse(pp.sealedEvaluationAttestedAt.trim());
+      const progKnownMs = Date.parse(pp.knownAt.trim());
+      const progCreatedMs = pp.createdAt ? Date.parse(pp.createdAt.trim()) : progKnownMs;
+      if (progKnownMs > attestedMs || progCreatedMs > attestedMs) return false;
+      if (attestedMs < Date.parse(vp.knownAt.trim()) || attestedMs > reviewedMs) return false;
+
+      let consLedger = [];
+      if (typeof vp.consumptionLedgerJson === 'string' && vp.consumptionLedgerJson.trim()) {
+        try { consLedger = JSON.parse(vp.consumptionLedgerJson); } catch { return false; }
+      }
+      if (!Array.isArray(consLedger)) return false;
+      const validPreAttestationConsumption = consLedger.some((c) => {
+        if (!c || typeof c !== 'object') return false;
+        if (c.consumerKind !== 'PlaybookProgram' || c.playbookProgramRef !== independentAttestedProgram.id) return false;
+        if (c.datasetFamily !== vp.datasetFamily) return false;
+        if (c.studyRef && c.studyRef !== rp.studyRef) return false;
+        if (!isValidStrictIsoUtcGuard(c.recordedAt)) return false;
+        const consMs = Date.parse(c.recordedAt.trim());
+        return consMs <= attestedMs && consMs <= reviewedMs;
+      });
+      if (!validPreAttestationConsumption) return false;
+    } else if (independentAttestedProgram?.id) {
+      return false;
+    }
+
+    const isPassing = outcome === 'pending_independent_review' || isPromotionAttempt;
+    if (isPassing) {
+      if (eliminationStage !== 'none') return false;
+      if (!evaluationReport?.id) return false;
+      if (typeof deflatedSharpeRatio !== 'number' || !Number.isFinite(deflatedSharpeRatio) || deflatedSharpeRatio < 0 || deflatedSharpeRatio > 1) {
+        return false;
+      }
+      if (typeof bhFdrQValue !== 'number' || !Number.isFinite(bhFdrQValue) || bhFdrQValue < 0 || bhFdrQValue > 1) {
+        return false;
+      }
+      const incVerdict = validateFactorIncrementalValueJson(incrementalValueJson, { requireComplete: true });
+      if (!incVerdict.ok) return false;
+      // P1-3: Enforce all pre-registered passing statistical & incremental gates
+      if (deflatedSharpeRatio < R28_FACTORY_PASSING_GATES.minDeflatedSharpeRatioProb) return false;
+      if (bhFdrQValue > R28_FACTORY_PASSING_GATES.maxBhFdrQValue) return false;
+      if (incVerdict.value.incrementalRankIc24h <= R28_FACTORY_PASSING_GATES.minIncrementalRankIc24h) return false;
+      if (incVerdict.value.incrementalNetReturnBps6bp <= R28_FACTORY_PASSING_GATES.minIncrementalNetReturnBps6bp) return false;
+    } else {
+      // falsified_retained or rejected_retained
+      if (eliminationStage === 'none') return false;
+      if (typeof eliminationReason !== 'string' || !eliminationReason.trim()) return false;
+      if (deflatedSharpeRatio !== undefined && deflatedSharpeRatio !== null) {
+        if (typeof deflatedSharpeRatio !== 'number' || !Number.isFinite(deflatedSharpeRatio) || deflatedSharpeRatio < 0 || deflatedSharpeRatio > 1) {
+          return false;
+        }
+      }
+      if (bhFdrQValue !== undefined && bhFdrQValue !== null) {
+        if (typeof bhFdrQValue !== 'number' || !Number.isFinite(bhFdrQValue) || bhFdrQValue < 0 || bhFdrQValue > 1) {
+          return false;
+        }
+      }
+      const incVerdict = validateFactorIncrementalValueJson(incrementalValueJson, { requireComplete: false });
+      if (!incVerdict.ok) return false;
+    }
+
+    if (hasLeakText([eliminationReason, incrementalValueJson])) return false;
+
+    if (evaluationReport?.id) {
+      const evalDoc = unmarkedEvals.find((e) => (e.ref?.id ?? e.properties?.reportId) === evaluationReport.id);
+      if (!evalDoc) return false;
+      const ep = evalDoc.properties ?? {};
+      if (hasRestrictedMarkingGuard(ep)) return false;
+      if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs') return false;
+      if (!verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) return false;
+      if (!isValidStrictIsoUtcGuard(ep.knownAt)) return false;
+      if (ep.evaluatedAt !== undefined && ep.evaluatedAt !== null && !isValidStrictIsoUtcGuard(ep.evaluatedAt)) return false;
+      if (ep.createdAt !== undefined && ep.createdAt !== null && !isValidStrictIsoUtcGuard(ep.createdAt)) return false;
+      const maxEvalTimestampMs = Math.max(
+        Date.parse(ep.knownAt.trim()),
+        ep.evaluatedAt ? Date.parse(ep.evaluatedAt.trim()) : Number.NEGATIVE_INFINITY,
+        ep.createdAt ? Date.parse(ep.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < maxEvalTimestampMs) return false;
+      if (isPassing) {
+        if (ep.conclusion !== 'meets_objectives') return false;
+        if (typeof ep.metrics?.netReturnBps !== 'number' || !Number.isFinite(ep.metrics.netReturnBps)
+          || ep.metrics.netReturnBps <= R28_FACTORY_PASSING_GATES.minNetReturnBps6bp) {
+          return false;
+        }
+        if (typeof ep.metrics?.sharpe !== 'number' || !Number.isFinite(ep.metrics.sharpe)
+          || ep.metrics.sharpe < R28_FACTORY_PASSING_GATES.minSharpeNet6bp) {
+          return false;
+        }
+      } else if (!['does_not_meet', 'inconclusive'].includes(ep.conclusion)) {
+        return false;
+      }
+      if (ep.studyRef !== rp.studyRef) return false;
+      if (vp.studyRef && ep.studyRef && ep.studyRef !== vp.studyRef) return false;
+      if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim()) return false;
+      if (ep.splitRef.trim() !== rp.innerDevSplitRef) return false;
+      const splitDoc = unmarkedSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === ep.splitRef.trim());
+      if (!splitDoc) return false;
+      const sp = splitDoc.properties ?? {};
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(sp.role) || hasRestrictedMarkingGuard(sp)) return false;
+      if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(ep.splitRef.trim())) return false;
+      if (sp.datasetFamily !== vp.datasetFamily) return false;
+      if (reviewedMs < Date.parse(sp.rangeTo ?? '')) return false;
+      if (hasLeakText([evaluationReport.id, ep.title, ep.protocolVersion, ep.restatementBasis, ep.reconciliationMethod, ep.costBreakdown?.unverifiedNotes])) {
+        return false;
+      }
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const sid = st.ref?.id ?? st.properties?.studyId;
+        if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+        excludeSplitId: ep.splitRef.trim(),
+        checkContaminated: true,
+        dynamicProtectedWindows: boundaryRes.windows,
+      })) {
+        return false;
+      }
+    }
+
+    if (failureDirective?.id) {
+      const unmarkedDirs = await queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
+      const dirDoc = unmarkedDirs.find((d) => (d.ref?.id ?? d.properties?.directiveId) === failureDirective.id);
+      if (!dirDoc || hasRestrictedMarkingGuard(dirDoc.properties)) return false;
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(failureDirective.id)) return false;
+      const dp = dirDoc.properties ?? {};
+      const hasValidDirTime = isValidStrictIsoUtcGuard(dp.recordedAt) || isValidStrictIsoUtcGuard(dp.knownAt);
+      if (!hasValidDirTime) return false;
+      if (dp.recordedAt !== undefined && dp.recordedAt !== null && !isValidStrictIsoUtcGuard(dp.recordedAt)) return false;
+      if (dp.knownAt !== undefined && dp.knownAt !== null && !isValidStrictIsoUtcGuard(dp.knownAt)) return false;
+      if (dp.createdAt !== undefined && dp.createdAt !== null && !isValidStrictIsoUtcGuard(dp.createdAt)) return false;
+      const maxDirTimestampMs = Math.max(
+        dp.recordedAt ? Date.parse(dp.recordedAt.trim()) : Number.NEGATIVE_INFINITY,
+        dp.knownAt ? Date.parse(dp.knownAt.trim()) : Number.NEGATIVE_INFINITY,
+        dp.createdAt ? Date.parse(dp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < maxDirTimestampMs) return false;
+      if (hasLeakText([failureDirective.id, dp.title, dp.scope, dp.summary, dp.falsifiedClaim])) return false;
+    }
+
+    // Append at most one terminal decision after pending. Both entries remain replayable.
+    let admLedger = [];
+    if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+      try { admLedger = JSON.parse(vp.admissionReviewLedgerJson); } catch { return false; }
+      if (!Array.isArray(admLedger)) return false;
+    }
+    const normIncJson = incrementalValueJson !== undefined && incrementalValueJson !== null
+      ? canonicalizeJsonStringFactor(incrementalValueJson)
+      : null;
+    const candReason = typeof eliminationReason === 'string' && eliminationReason.trim() ? eliminationReason.trim() : null;
+    const candReportId = evaluationReport?.id ?? null;
+    const candDirId = failureDirective?.id ?? null;
+    const candProgId = independentAttestedProgram?.id ?? null;
+    const runReviews = admLedger.filter((e) => e?.factoryRunId === factoryRun.id);
+    const pending = runReviews.find((e) => e.outcome === 'pending_independent_review');
+    const terminal = runReviews.find((e) => e.outcome !== 'pending_independent_review');
+    if (runReviews.length !== Number(Boolean(pending)) + Number(Boolean(terminal))) return false;
+    const isPending = outcome === 'pending_independent_review';
+    if (followupRejection) {
+      if (!pending || pending.reportId !== candidate.reportId || !isValidStrictIsoUtcGuard(pending.reviewedAt)
+        || pending.reportConclusion !== 'meets_objectives' || pending.cumulativeTrialsDenominator !== cumulativeTrialsDenominator) return false;
+      const report = unmarkedEvals.find((e) => (e.ref?.id ?? e.properties?.reportId) === candReportId)?.properties;
+      if (report?.evaluatorRole !== 'independent-evaluator' || report.reportId !== candReportId) return false;
+      const pendingMs = Date.parse(pending.reviewedAt);
+      if ([report.knownAt, report.evaluatedAt, report.createdAt].some((at) => at != null && Date.parse(at) <= pendingMs)) return false;
+    }
+    const existingAdm = isPending ? pending : terminal;
+    if (!existingAdm && runReviews.length) {
+      if (isPending || !pending || !isValidStrictIsoUtcGuard(pending.reviewedAt)
+        || reviewedMs <= Date.parse(pending.reviewedAt)) return false;
+      // An attestation confirms the pending evidence. It cannot replace the original statistics.
+      if (isPromotionAttempt && (pending.reportId !== candReportId
+        || pending.deflatedSharpeRatio !== deflatedSharpeRatio
+        || pending.bhFdrQValue !== bhFdrQValue
+        || canonicalizeJsonStringFactor(pending.incrementalValue) !== normIncJson)) return false;
+    }
+    if (existingAdm) {
+      const exIncJson = existingAdm.incrementalValue
+        ? canonicalizeJsonStringFactor(existingAdm.incrementalValue)
+        : null;
+      const exMs = Date.parse(existingAdm.reviewedAt ?? '');
+      const exNormAt = Number.isFinite(exMs) ? new Date(exMs).toISOString() : existingAdm.reviewedAt;
+      const sameAdm = existingAdm.outcome === outcome
+        && existingAdm.lifecycleState === normalizeAdmissionOutcomeToLifecycleState(outcome)
+        && (existingAdm.reportId ?? null) === candReportId
+        && Number(existingAdm.cumulativeTrialsDenominator) === cumulativeTrialsDenominator
+        && (existingAdm.deflatedSharpeRatio ?? null) === (deflatedSharpeRatio ?? null)
+        && (existingAdm.bhFdrQValue ?? null) === (bhFdrQValue ?? null)
+        && exIncJson === normIncJson
+        && existingAdm.eliminationStage === eliminationStage
+        && (existingAdm.eliminationReason ?? null) === candReason
+        && (existingAdm.failureDirectiveRef ?? null) === candDirId
+        && (existingAdm.independentAttestedProgramRef ?? null) === candProgId
+        && exNormAt === normReviewedAt;
+      if (!sameAdm) return false;
+    }
+
+    const normLifecycle = normalizeAdmissionOutcomeToLifecycleState(outcome);
+    if (updateFactorStatus && normLifecycle === 'falsified_retained') {
+      const factorKnownMs = Date.parse(pfp.knownAt ?? '');
+      const factorCreatedMs = Date.parse(pfp.createdAt ?? '');
+      const minFactorMs = Math.max(
+        Number.isFinite(factorKnownMs) ? factorKnownMs : Number.NEGATIVE_INFINITY,
+        Number.isFinite(factorCreatedMs) ? factorCreatedMs : Number.NEGATIVE_INFINITY,
+      );
+      if (Number.isFinite(minFactorMs) && reviewedMs < minFactorMs) return false;
+      let statusLedger = [];
+      if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+        try { statusLedger = JSON.parse(pfp.statusLedgerJson); } catch { return false; }
+        if (!Array.isArray(statusLedger)) return false;
+      }
+      const statusReason = candReason || `Rejected in factory run ${factoryRun.id}`;
+      const existingStatus = statusLedger.find((s) =>
+        (candReportId && s?.falsifyingEvaluationRef === candReportId)
+        || (!candReportId && s?.factoryRunRef === factoryRun.id));
+      if (existingStatus) {
+        const exStatusMs = Date.parse(existingStatus.updatedAt ?? '');
+        const exactStatusReplay = existingStatus.status === 'falsified_retained'
+          && (existingStatus.reason ?? null) === statusReason
+          && (existingStatus.falsifyingEvaluationRef ?? null) === candReportId
+          && (existingStatus.falsifyingDirectiveRef ?? null) === candDirId
+          && Number.isFinite(exStatusMs)
+          && new Date(exStatusMs).toISOString() === normReviewedAt;
         if (!exactStatusReplay) return false;
       }
     }
@@ -8466,6 +9491,105 @@ function safeParseJsonFactorQuery(raw, fallback = null) {
   }
 }
 
+function throwConflictQuery(objects, message) {
+  if (typeof objects?.writeType === 'function') {
+    try {
+      objects.writeType('OntologyScenario');
+    } catch (engineConflict) {
+      if (engineConflict && typeof engineConflict === 'object') {
+        engineConflict.message = message;
+        throw engineConflict;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 409;
+  err.code = 'CONFLICT';
+  throw err;
+}
+
+function throwPermissionDeniedQuery(objects, message) {
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  if (typeof access?.require === 'function' && typeof modelId === 'string' && modelId) {
+    try {
+      access.require(modelId, 'execute_function', `${modelId}/function/__denied__`);
+    } catch (engineDenied) {
+      if (engineDenied && typeof engineDenied === 'object') {
+        engineDenied.message = message;
+        throw engineDenied;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 403;
+  err.code = 'FORBIDDEN';
+  throw err;
+}
+
+function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
+  const objects = context?.objects;
+  const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const canRecordRun = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordFactorFactoryRun`,
+    });
+    const canReviewAdmission = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/ReviewFactorCandidateAdmission`,
+    });
+    if (!canRecordRun && !canReviewAdmission) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus is restricted to operator, research-agent, and independent-evaluator',
+      );
+    }
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    if (!hasLiveAccess) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus requires an authenticated principal',
+      );
+    }
+    return;
+  }
+  if (typeof p.role === 'string' && p.role.trim()) {
+    if (!allowed.has(p.role.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal role "${p.role}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (typeof p.subject === 'string' && p.subject.trim()) {
+    if (!allowed.has(p.subject.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal subject "${p.subject}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (!hasLiveAccess) {
+    const ownerId = String(p.actorOwner ?? p.owner ?? '').trim().toLowerCase();
+    if (!allowed.has(ownerId)) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): principal is not permitted to execute QueryFactorFactoryStatus',
+      );
+    }
+  }
+}
+
 async function collectPitPermittedFactorLineagePoolQuery(
   objects,
   { asOfMs, wallNowMs = Date.now(), datasetFamily = null } = {},
@@ -8473,6 +9597,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
   const [
     allFactors,
     allVersions,
+    allFactoryRuns,
     allSplits,
     allStudies,
     allReports,
@@ -8481,6 +9606,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
   ] = await Promise.all([
     queryAllQuery(objects, { type: 'Factor' }),
     queryAllQuery(objects, { type: 'FactorVersion' }),
+    queryAllQuery(objects, { type: 'FactorFactoryRun' }),
     queryAllQuery(objects, { type: 'ValidationSplit' }),
     queryAllQuery(objects, { type: 'Study' }),
     queryAllQuery(objects, { type: 'EvaluationReport' }),
@@ -8652,6 +9778,33 @@ async function collectPitPermittedFactorLineagePoolQuery(
     permittedProgramById.set(pid, prog);
   }
 
+  // Filter FactorFactoryRun objects with exhaustive PIT & boundary containment
+  const permittedFactoryRunById = new Map();
+  for (const runDoc of allFactoryRuns) {
+    const runId = runDoc.ref?.id ?? runDoc.properties?.factoryRunId;
+    const rp = runDoc.properties ?? {};
+    if (!runId) continue;
+    const fam = typeof rp.datasetFamily === 'string' && rp.datasetFamily.trim() ? rp.datasetFamily.trim() : null;
+    if (!fam || !isFamilyBoundaryOk(fam)) continue;
+    if (!rp.studyRef || !permittedStudyById.has(rp.studyRef)) continue;
+    const trMeta = permittedSplitById.get(rp.trainSplitRef);
+    const devMeta = permittedSplitById.get(rp.innerDevSplitRef);
+    if (!trMeta || trMeta.role !== 'train' || trMeta.datasetFamily !== fam) continue;
+    if (!devMeta || devMeta.role !== 'inner_dev' || devMeta.datasetFamily !== fam) continue;
+    const blob = [runId, rp.title, rp.candidateLedgerJson, rp.baselineContextJson].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(blob) || CONTAMINATED_REFS_RE_QUERY.test(blob)
+      || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) {
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(rp, {
+      requiredAll: ['startedAt', 'completedAt', 'knownAt'],
+      checkAll: ['startedAt', 'completedAt', 'knownAt'],
+      missingReason: 'missing_factory_run_timestamp',
+    }, asOfMs);
+    if (!pit.ok) continue;
+    permittedFactoryRunById.set(runId, runDoc);
+  }
+
   // Stage 1: Filter Factors with exhaustive PIT & boundary containment
   const permittedFactorMap = new Map();
   for (const f of allFactors) {
@@ -8761,10 +9914,93 @@ async function collectPitPermittedFactorLineagePoolQuery(
     }
     pitEvaluations.sort(compareFactorEvaluationLedgerEntries);
 
-    // Derive PIT lifecycleState & failureRationale strictly from PIT-permitted evaluations (zero future leak!)
-    const latestPitEval = pitEvaluations.length > 0 ? pitEvaluations[pitEvaluations.length - 1] : null;
-    const pitLifecycleState = latestPitEval ? latestPitEval.lifecycleState : 'registered';
-    const latestPitFailure = [...pitEvaluations].reverse().find((e) => e.lifecycleState === 'falsified_retained') ?? null;
+    // Reconstruct PIT-filtered factory admission reviews (strictly <= asOfMs & permitted unmarked refs only)
+    const rawAdmReviews = safeParseJsonFactorQuery(vp.admissionReviewLedgerJson, []);
+    const pitAdmissionReviews = [];
+    if (Array.isArray(rawAdmReviews)) {
+      for (const adm of rawAdmReviews) {
+        if (!adm || typeof adm !== 'object') continue;
+        const revMs = parseStrictIsoMsKnowledgeQuery(adm.reviewedAt);
+        if (!Number.isFinite(revMs) || revMs > asOfMs) continue;
+        if (!adm.factoryRunId || !permittedFactoryRunById.has(adm.factoryRunId)) continue;
+        let repDoc = null;
+        if (adm.reportId) {
+          repDoc = permittedReportById.get(adm.reportId);
+          if (!repDoc) continue;
+        }
+        const isPromotedAdm = adm.outcome === 'approved_for_production'
+          || adm.outcome === 'promoted'
+          || adm.lifecycleState === 'evaluated_supported';
+        if (isPromotedAdm && !adm.independentAttestedProgramRef) continue;
+        if (adm.independentAttestedProgramRef) {
+          const attProg = permittedProgramById.get(adm.independentAttestedProgramRef);
+          if (!attProg) continue;
+          const attPp = attProg.properties ?? {};
+          if (hasRestrictedMarkingQuery(attPp)) continue;
+          const attRunDoc = permittedFactoryRunById.get(adm.factoryRunId);
+          if (!attPp.studyRef || (attRunDoc?.properties?.studyRef && attPp.studyRef !== attRunDoc.properties.studyRef)) {
+            continue;
+          }
+          if (QUARANTINED_STUDY_IDS_QUERY.has(attPp.studyRef)) continue;
+          if (attPp.sealedEvaluationConclusion !== 'meets_objectives') continue;
+          const attMs = parseStrictIsoMsKnowledgeQuery(attPp.sealedEvaluationAttestedAt);
+          if (!Number.isFinite(attMs) || attMs > asOfMs || attMs > revMs) continue;
+        }
+        if (typeof adm.eliminationReason === 'string' && adm.eliminationReason.trim()) {
+          if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(adm.eliminationReason)
+            || CONTAMINATED_REFS_RE_QUERY.test(adm.eliminationReason)
+            || textReferencesRestrictedDigest(adm.eliminationReason, boundaryRestrictedDigests)) {
+            continue;
+          }
+        }
+        const safeDirRef = adm.failureDirectiveRef && permittedDirectiveById.has(adm.failureDirectiveRef)
+          ? adm.failureDirectiveRef
+          : null;
+        pitAdmissionReviews.push({
+          factoryRunId: adm.factoryRunId,
+          outcome: adm.outcome,
+          lifecycleState: adm.lifecycleState,
+          ...(adm.reportId ? { reportId: adm.reportId } : {}),
+          ...(repDoc?.properties?.conclusion ? { reportConclusion: repDoc.properties.conclusion } : {}),
+          ...(repDoc?.properties?.splitRef ? { splitRef: repDoc.properties.splitRef } : {}),
+          cumulativeTrialsDenominator: Number(adm.cumulativeTrialsDenominator ?? 0),
+          ...(typeof adm.deflatedSharpeRatio === 'number' ? { deflatedSharpeRatio: adm.deflatedSharpeRatio } : {}),
+          ...(typeof adm.bhFdrQValue === 'number' ? { bhFdrQValue: adm.bhFdrQValue } : {}),
+          ...(adm.incrementalValue ? { incrementalValue: adm.incrementalValue } : {}),
+          eliminationStage: adm.eliminationStage ?? 'none',
+          ...(adm.eliminationReason ? { eliminationReason: adm.eliminationReason } : {}),
+          ...(safeDirRef ? { failureDirectiveRef: safeDirRef } : {}),
+          autoPromoted: false,
+          requiresIndependentHoldoutValidation: adm.requiresIndependentHoldoutValidation !== false,
+          reviewedAt: new Date(revMs).toISOString(),
+          reviewedBy: adm.reviewedBy ?? null,
+        });
+      }
+    }
+    pitAdmissionReviews.sort(compareFactorAdmissionReviewEntries);
+
+    // Derive PIT lifecycleState & failureRationale strictly from combined PIT-permitted events (zero future leak!)
+    const combinedPitEvents = [
+      ...pitEvaluations.map((ev) => ({
+        eventKind: 'evaluation',
+        anchorId: ev.reportId ?? '',
+        timestamp: ev.evaluatedAt ?? '',
+        lifecycleState: ev.lifecycleState,
+        failureRationale: ev.failureRationale ?? null,
+        failureDirectiveRef: ev.failureDirectiveRef ?? null,
+      })),
+      ...pitAdmissionReviews.map((adm) => ({
+        eventKind: 'admission_review',
+        anchorId: `${adm.factoryRunId ?? ''}|${adm.reportId ?? ''}`,
+        timestamp: adm.reviewedAt ?? '',
+        lifecycleState: adm.lifecycleState,
+        failureRationale: adm.eliminationReason ?? null,
+        failureDirectiveRef: adm.failureDirectiveRef ?? null,
+      })),
+    ].sort(compareFactorCombinedStateEvents);
+    const latestPitEvent = combinedPitEvents.length > 0 ? combinedPitEvents[combinedPitEvents.length - 1] : null;
+    const pitLifecycleState = latestPitEvent ? latestPitEvent.lifecycleState : 'registered';
+    const latestPitFailure = [...combinedPitEvents].reverse().find((e) => e.lifecycleState === 'falsified_retained') ?? null;
     const pitFailureRationale = latestPitFailure?.failureRationale ?? null;
     const pitFailureDirectiveRef = latestPitFailure?.failureDirectiveRef ?? null;
 
@@ -8844,6 +10080,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       ...(pitFailureRationale ? { failureRationale: pitFailureRationale } : {}),
       ...(pitFailureDirectiveRef ? { failureDirectiveRef: pitFailureDirectiveRef } : {}),
       evaluations: pitEvaluations,
+      ...(pitAdmissionReviews.length > 0 ? { admissionReviews: pitAdmissionReviews } : {}),
       consumers: pitConsumers,
     });
   }
@@ -8865,6 +10102,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
         if (!entry || typeof entry !== 'object') continue;
         const updMs = parseStrictIsoMsKnowledgeQuery(entry.updatedAt);
         if (!Number.isFinite(updMs) || updMs > asOfMs) continue;
+        if (entry.factoryRunRef && !permittedFactoryRunById.has(entry.factoryRunRef)) continue;
         if (entry.falsifyingEvaluationRef && !permittedReportById.has(entry.falsifyingEvaluationRef)) continue;
         if (entry.falsifyingDirectiveRef && !permittedDirectiveById.has(entry.falsifyingDirectiveRef)) continue;
         if (typeof entry.reason === 'string' && entry.reason.trim()) {
@@ -8912,7 +10150,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
     });
   }
 
-  return { permittedFactors, containmentAudit };
+  return { permittedFactors, permittedFactoryRunById, containmentAudit };
 }
 
 const queries = {
@@ -14881,6 +16119,299 @@ const queries = {
     return result;
   }),
 
+  // ===========================================================================
+  // P3 Automated Factor Factory Status, Multiple-Testing Ledger & Next-Step Queue Query
+  // ===========================================================================
+  QueryFactorFactoryStatus: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    assertAuthorizedFactorFactoryQueryPrincipal(context);
+    const {
+      asOf = null,
+      factoryRunId = null,
+      studyId = null,
+      datasetFamily = null,
+      factorFamily = null,
+      stopReason = null,
+      includeEliminatedCandidates = true,
+      includeContainmentAudit = false,
+    } = input ?? {};
+
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryFactorFactoryStatus requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const allowContainmentAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
+
+    const pool = await collectPitPermittedFactorLineagePoolQuery(objects, {
+      asOfMs,
+      wallNowMs: Date.now(),
+      datasetFamily,
+    });
+    if (pool.containmentAudit?.globalBoundaryUnavailable || pool.containmentAudit?.hasCorruptedBoundaryProjection) {
+      const reason = pool.containmentAudit?.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryFactorFactoryStatus blocked (${reason}); refusing to return zeroed cumulative multiple-testing denominator`,
+      );
+    }
+
+    const rawRuns = [...(pool.permittedFactoryRunById?.values() ?? [])];
+    const filteredRuns = [];
+    let totalGeneratedCandidates = 0;
+    let totalPitCoverageRejected = 0;
+    let totalExprDedupRejected = 0;
+    let totalCorrDedupRejected = 0;
+    let totalBudgetSkipped = 0;
+    let totalInnerDevEvaluated = 0;
+    let totalInnerDevFullCostRejected = 0;
+    let totalInnerDevIncrementalRejected = 0;
+    let totalMultipleTestingRejected = 0;
+    let totalPendingIndependentReview = 0;
+    let totalFalsifiedRetained = 0;
+    const preservedModelMap = new Map();
+    const eliminatedFeedbackMap = new Map();
+
+    for (const runDoc of rawRuns) {
+      const rid = runDoc.ref?.id ?? runDoc.properties?.factoryRunId;
+      const rp = runDoc.properties ?? {};
+      if (factoryRunId && rid !== factoryRunId) continue;
+      if (studyId && rp.studyRef !== studyId) continue;
+      if (datasetFamily && rp.datasetFamily !== datasetFamily) continue;
+      if (factorFamily && rp.factorFamily !== factorFamily) continue;
+      if (stopReason && rp.stopReason !== stopReason) continue;
+
+      const parsedCandidates = safeParseJsonFactorQuery(rp.candidateLedgerJson, []);
+      const candidateList = Array.isArray(parsedCandidates) ? parsedCandidates : [];
+      const baselineContext = rp.baselineContextJson ? safeParseJsonFactorQuery(rp.baselineContextJson, null) : null;
+
+      let runFullCostRej = 0;
+      let runIncRej = 0;
+      let runMtRej = 0;
+      for (const c of candidateList) {
+        if (!c || typeof c !== 'object') continue;
+        if (c.eliminationStage === 'inner_dev_full_cost_gate') runFullCostRej += 1;
+        else if (c.eliminationStage === 'inner_dev_incremental_value_gate') runIncRej += 1;
+        else if (c.eliminationStage === 'cumulative_multiple_testing_gate') runMtRej += 1;
+
+        if (c.outcome !== 'pending_independent_review' && c.eliminationStage && c.eliminationStage !== 'none') {
+          const dedupKey = `${c.canonicalSlug ?? c.candidateId}|${c.canonicalDefinitionDigest ?? ''}`;
+          eliminatedFeedbackMap.set(dedupKey, {
+            factoryRunId: rid,
+            candidateId: c.candidateId ?? null,
+            canonicalSlug: c.canonicalSlug ?? null,
+            factorCategory: c.factorCategory ?? null,
+            expressionKind: c.expressionKind ?? null,
+            canonicalDefinitionDigest: c.canonicalDefinitionDigest ?? null,
+            immutabilityDigest: c.immutabilityDigest ?? null,
+            eliminationStage: c.eliminationStage,
+            eliminationReason: c.eliminationReason ?? null,
+            correlatedWithSlug: c.correlatedWithSlug ?? null,
+            maxAbsTrainSpearmanCorr: typeof c.maxAbsTrainSpearmanCorr === 'number' ? c.maxAbsTrainSpearmanCorr : null,
+            completedAt: new Date(Date.parse(rp.completedAt)).toISOString(),
+          });
+        }
+      }
+
+      if (baselineContext && Array.isArray(baselineContext.preservedNegativeModelBaselines)) {
+        for (const bm of baselineContext.preservedNegativeModelBaselines) {
+          if (bm && typeof bm === 'object' && bm.armName) {
+            preservedModelMap.set(String(bm.armName), bm);
+          }
+        }
+      }
+
+      const maxCand = Number(rp.maxCandidatesGenerated ?? 1);
+      const maxEval = Number(rp.maxInnerDevEvaluations ?? 1);
+      const maxCpu = Number(rp.maxCpuSeconds ?? 1);
+      const consCpu = Number(rp.consumedCpuSeconds ?? 0);
+      const genCnt = Number(rp.generatedCount ?? 0);
+      const evalCnt = Number(rp.innerDevEvaluatedCount ?? 0);
+      const budSkip = Number(rp.budgetSkippedCount ?? 0);
+
+      totalGeneratedCandidates += genCnt;
+      totalPitCoverageRejected += Number(rp.pitCoverageRejectedCount ?? 0);
+      totalExprDedupRejected += Number(rp.exprDedupRejectedCount ?? 0);
+      totalCorrDedupRejected += Number(rp.corrDedupRejectedCount ?? 0);
+      totalBudgetSkipped += budSkip;
+      totalInnerDevEvaluated += evalCnt;
+      totalInnerDevFullCostRejected += runFullCostRej;
+      totalInnerDevIncrementalRejected += runIncRej;
+      totalMultipleTestingRejected += runMtRej;
+      totalPendingIndependentReview += Number(rp.pendingIndependentReviewCount ?? 0);
+      totalFalsifiedRetained += Number(rp.falsifiedRetainedCount ?? 0);
+
+      const visibleCandidates = includeEliminatedCandidates
+        ? candidateList
+        : candidateList.filter((c) => c?.outcome === 'pending_independent_review');
+
+      filteredRuns.push({
+        factoryRunId: rid,
+        title: rp.title,
+        studyRef: rp.studyRef,
+        datasetFamily: rp.datasetFamily,
+        factorFamily: rp.factorFamily,
+        trainSplitRef: rp.trainSplitRef,
+        innerDevSplitRef: rp.innerDevSplitRef,
+        frozenRulesDigest: rp.frozenRulesDigest,
+        sourceShardDigest: rp.sourceShardDigest,
+        stopReason: rp.stopReason,
+        budget: {
+          maxCandidatesGenerated: maxCand,
+          maxInnerDevEvaluations: maxEval,
+          maxCpuSeconds: maxCpu,
+          ...(rp.maxWallSeconds !== undefined && rp.maxWallSeconds !== null ? { maxWallSeconds: Number(rp.maxWallSeconds) } : {}),
+          consumedCpuSeconds: consCpu,
+          ...(rp.consumedWallSeconds !== undefined && rp.consumedWallSeconds !== null ? { consumedWallSeconds: Number(rp.consumedWallSeconds) } : {}),
+          candidateUtilizationRatio: Number((genCnt / Math.max(1, maxCand)).toFixed(4)),
+          evalUtilizationRatio: Number((evalCnt / Math.max(1, maxEval)).toFixed(4)),
+          cpuUtilizationRatio: Number((consCpu / Math.max(1e-9, maxCpu)).toFixed(4)),
+        },
+        funnel: {
+          generatedCount: genCnt,
+          pitCoverageRejectedCount: Number(rp.pitCoverageRejectedCount ?? 0),
+          exprDedupRejectedCount: Number(rp.exprDedupRejectedCount ?? 0),
+          corrDedupRejectedCount: Number(rp.corrDedupRejectedCount ?? 0),
+          budgetSkippedCount: budSkip,
+          innerDevEvaluatedCount: evalCnt,
+          innerDevFullCostRejectedCount: runFullCostRej,
+          innerDevIncrementalRejectedCount: runIncRej,
+          multipleTestingRejectedCount: runMtRej,
+          pendingIndependentReviewCount: Number(rp.pendingIndependentReviewCount ?? 0),
+          falsifiedRetainedCount: Number(rp.falsifiedRetainedCount ?? 0),
+        },
+        multipleTesting: {
+          priorCumulativeTrials: Number(rp.priorCumulativeTrials ?? 0),
+          newEvaluatedTrials: Number(rp.newEvaluatedTrials ?? 0),
+          cumulativeTrialsDenominator: Number(rp.cumulativeTrialsDenominator ?? 0),
+        },
+        candidates: visibleCandidates,
+        ...(baselineContext ? { baselineContext } : {}),
+        runDigest: rp.runDigest,
+        startedAt: new Date(Date.parse(rp.startedAt)).toISOString(),
+        completedAt: new Date(Date.parse(rp.completedAt)).toISOString(),
+        knownAt: new Date(Date.parse(rp.knownAt)).toISOString(),
+      });
+    }
+
+    filteredRuns.sort((a, b) =>
+      (Date.parse(a.completedAt) - Date.parse(b.completedAt))
+      || (Date.parse(a.startedAt) - Date.parse(b.startedAt))
+      || cmpCodepointFactor(a.factoryRunId, b.factoryRunId));
+
+    // Verify denominator monotonicity across runs grouped by datasetFamily
+    let denominatorMonotonicityVerified = true;
+    let latestCumulativeTrialsDenominator = 0;
+    const latestDenomByFamily = new Map();
+    for (const r of filteredRuns) {
+      const prevFamDenom = latestDenomByFamily.get(r.datasetFamily) ?? 0;
+      if (r.multipleTesting.priorCumulativeTrials < prevFamDenom
+        || r.multipleTesting.cumulativeTrialsDenominator < r.multipleTesting.priorCumulativeTrials) {
+        denominatorMonotonicityVerified = false;
+      }
+      latestDenomByFamily.set(r.datasetFamily, r.multipleTesting.cumulativeTrialsDenominator);
+      if (r.multipleTesting.cumulativeTrialsDenominator > latestCumulativeTrialsDenominator) {
+        latestCumulativeTrialsDenominator = r.multipleTesting.cumulativeTrialsDenominator;
+      }
+    }
+
+    const pendingIndependentReviewQueue = [];
+    const retainedFalsifiedVersions = [];
+    for (const fItem of pool.permittedFactors) {
+      if (datasetFamily && fItem.datasetFamily !== datasetFamily) continue;
+      if (factorFamily && fItem.family !== factorFamily) continue;
+      for (const v of fItem.versions) {
+        if (studyId && v.studyRef !== studyId) continue;
+        const admList = Array.isArray(v.admissionReviews) ? v.admissionReviews : [];
+        if (factoryRunId && !admList.some((a) => a.factoryRunId === factoryRunId)) continue;
+        const latestAdm = admList.length > 0 ? admList[admList.length - 1] : null;
+        if (v.lifecycleState === 'pending_independent_review') {
+          pendingIndependentReviewQueue.push({
+            factorId: fItem.factorId,
+            canonicalSlug: fItem.canonicalSlug,
+            factorCategory: fItem.factorCategory,
+            canonicalDefinitionDigest: fItem.canonicalDefinitionDigest,
+            factorVersionId: v.factorVersionId,
+            version: v.version,
+            immutabilityDigest: v.immutabilityDigest,
+            expressionKind: v.expressionKind,
+            lifecycleState: v.lifecycleState,
+            eligibleForProductionExecution: false,
+            autoPromoted: false,
+            requiresIndependentHoldoutValidation: true,
+            latestAdmissionReview: latestAdm,
+          });
+        } else if (v.lifecycleState === 'falsified_retained' && (latestAdm || !factoryRunId)) {
+          retainedFalsifiedVersions.push({
+            factorId: fItem.factorId,
+            canonicalSlug: fItem.canonicalSlug,
+            factorCategory: fItem.factorCategory,
+            factorStatus: fItem.status,
+            canonicalDefinitionDigest: fItem.canonicalDefinitionDigest,
+            factorVersionId: v.factorVersionId,
+            version: v.version,
+            immutabilityDigest: v.immutabilityDigest,
+            expressionKind: v.expressionKind,
+            lifecycleState: v.lifecycleState,
+            eligibleForProductionExecution: false,
+            failureRationale: v.failureRationale ?? latestAdm?.eliminationReason ?? null,
+            failureDirectiveRef: v.failureDirectiveRef ?? latestAdm?.failureDirectiveRef ?? null,
+            latestAdmissionReview: latestAdm,
+          });
+        }
+      }
+    }
+
+    pendingIndependentReviewQueue.sort((a, b) => cmpCodepointFactor(a.factorVersionId, b.factorVersionId));
+    retainedFalsifiedVersions.sort((a, b) => cmpCodepointFactor(a.factorVersionId, b.factorVersionId));
+    const eliminatedCandidateFeedback = [...eliminatedFeedbackMap.values()].sort((a, b) =>
+      cmpCodepointFactor(a.factoryRunId, b.factoryRunId)
+      || cmpCodepointFactor(a.canonicalSlug, b.canonicalSlug)
+      || cmpCodepointFactor(a.candidateId, b.candidateId));
+    const preservedNegativeModelBaselines = [...preservedModelMap.values()].sort((a, b) =>
+      cmpCodepointFactor(a.armName, b.armName));
+
+    const result = {
+      schema: 'monday.v3.factor_factory_status.v1',
+      asOf: asOfNormalized,
+      boundaryProtectionVerified: true,
+      autoPromotionEnabled: false,
+      factoryRuns: filteredRuns,
+      cumulativeMultipleTestingSummary: {
+        factoryRunCount: filteredRuns.length,
+        latestCumulativeTrialsDenominator,
+        latestDenominatorByDatasetFamily: Object.fromEntries(
+          [...latestDenomByFamily.entries()].sort((a, b) => cmpCodepointFactor(a[0], b[0])),
+        ),
+        denominatorMonotonicityVerified,
+        totalGeneratedCandidates,
+        totalInnerDevEvaluatedCandidates: totalInnerDevEvaluated,
+      },
+      eliminationBreakdown: {
+        pitCoverageRejectedCount: totalPitCoverageRejected,
+        exprDedupRejectedCount: totalExprDedupRejected,
+        corrDedupRejectedCount: totalCorrDedupRejected,
+        budgetSkippedCount: totalBudgetSkipped,
+        innerDevFullCostRejectedCount: totalInnerDevFullCostRejected,
+        innerDevIncrementalRejectedCount: totalInnerDevIncrementalRejected,
+        multipleTestingRejectedCount: totalMultipleTestingRejected,
+        pendingIndependentReviewCount: totalPendingIndependentReview,
+        falsifiedRetainedCount: totalFalsifiedRetained,
+      },
+      pendingIndependentReviewQueue,
+      retainedFalsifiedVersions,
+      eliminatedCandidateFeedback,
+      preservedNegativeModelBaselines,
+      governanceOnly: true,
+    };
+    if (allowContainmentAudit) {
+      result.containmentAudit = pool.containmentAudit;
+    }
+    return result;
+  }),
+
   QueryHistoricalDataSources: scenarioSafe(async (input = {}, context = {}) => {
     const { objects } = context ?? {};
     // 0. Enforce documented least-privilege reader RBAC (`operator`, `research-agent`, `independent-evaluator` ONLY -> 403 PermissionDenied for others!)
@@ -15414,6 +16945,40 @@ async function replaceSingleLinkEdit(graph, linkType, fromRef, navName, targetRe
   if (targetId && !existing.some((item) => item.ref.id === targetId) && await tryReadEdit(graph, targetRef)) {
     await graph.link({ type: linkType, from: fromRef, to: targetRef });
   }
+}
+
+function deriveCombinedFactorVersionStateEdit(evalLedger = [], admissionLedger = []) {
+  const events = [];
+  for (const ev of evalLedger) {
+    if (!ev || typeof ev !== 'object') continue;
+    events.push({
+      eventKind: 'evaluation',
+      anchorId: ev.reportId ?? '',
+      timestamp: ev.evaluatedAt ?? '',
+      lifecycleState: ev.lifecycleState,
+      failureRationale: ev.failureRationale ?? null,
+      failureDirectiveRef: ev.failureDirectiveRef ?? null,
+    });
+  }
+  for (const adm of admissionLedger) {
+    if (!adm || typeof adm !== 'object') continue;
+    events.push({
+      eventKind: 'admission_review',
+      anchorId: `${adm.factoryRunId ?? ''}|${adm.reportId ?? ''}`,
+      timestamp: adm.reviewedAt ?? '',
+      lifecycleState: adm.lifecycleState,
+      failureRationale: adm.eliminationReason ?? null,
+      failureDirectiveRef: adm.failureDirectiveRef ?? null,
+    });
+  }
+  events.sort(compareFactorCombinedStateEvents);
+  const latestEvent = events.length > 0 ? events[events.length - 1] : null;
+  const latestFailure = [...events].reverse().find((e) => e.lifecycleState === 'falsified_retained') ?? null;
+  return {
+    lifecycleState: latestEvent ? latestEvent.lifecycleState : 'registered',
+    failureRationale: latestFailure?.failureRationale ?? undefined,
+    failureDirectiveRef: latestFailure?.failureDirectiveRef ?? undefined,
+  };
 }
 
 const REVIEWABLE_TARGET_LINK = {
@@ -17381,20 +18946,23 @@ function createEdits({ domainRelations }) {
         // Immutable evaluation ledger: if reportId already exists (exact idempotent replay verified by guard), skip FactorVersion edit!
         if (idx < 0) {
           const nextLedger = [...ledger, entry].sort(compareFactorEvaluationLedgerEntries);
-          const latestEval = nextLedger[nextLedger.length - 1];
-          const latestFailure = [...nextLedger].reverse().find((e) => e?.lifecycleState === 'falsified_retained') ?? null;
+          let existingAdmLedger = [];
+          if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+            existingAdmLedger = JSON.parse(vp.admissionReviewLedgerJson);
+          }
+          const combinedState = deriveCombinedFactorVersionStateEdit(nextLedger, existingAdmLedger);
 
           const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
           const nextReportRefs = [...new Set([...prevReportRefs, evaluationReport.id])].sort(cmpCodepointFactor);
 
-          // Strictly derive stored lifecycleState & failure pointers from chronologically latest ledger entries;
+          // Strictly derive stored lifecycleState & failure pointers from chronologically latest combined ledger entries;
           // out-of-order historical evaluations never regress stored state and never touch immutable FactorVersion fields.
           const patch = {
-            lifecycleState: latestEval.lifecycleState,
+            lifecycleState: combinedState.lifecycleState,
             evaluationReportRefs: nextReportRefs,
             evaluationLedgerJson: JSON.stringify(nextLedger),
-            failureRationale: latestFailure?.failureRationale ?? undefined,
-            failureDirectiveRef: latestFailure?.failureDirectiveRef ?? undefined,
+            failureRationale: combinedState.failureRationale,
+            failureDirectiveRef: combinedState.failureDirectiveRef,
           };
           await graph.edit(factorVersion, cur.revision, patch);
           await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
@@ -17403,7 +18971,7 @@ function createEdits({ domainRelations }) {
             'FactorVersionFailureDirective',
             factorVersion,
             'failureDirective',
-            latestFailure?.failureDirectiveRef ? { type: 'LearningDirective', id: latestFailure.failureDirectiveRef } : null,
+            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
           );
         }
 
@@ -17444,6 +19012,272 @@ function createEdits({ domainRelations }) {
                 falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
               });
               // Atomically replace single-value Factor falsification links (zero Link cardinality exceeded, zero MAC taint!)
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingEvaluation',
+                parentRef,
+                'falsifyingEvaluation',
+                latestStatus.falsifyingEvaluationRef ? { type: 'EvaluationReport', id: latestStatus.falsifyingEvaluationRef } : null,
+              );
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingDirective',
+                parentRef,
+                'falsifyingDirective',
+                latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
+              );
+            }
+          }
+        }
+      });
+    },
+
+    RecordFactorFactoryRun({
+      factoryRunId, title, studyRef, datasetFamily, factorFamily,
+      trainSplitRef, innerDevSplitRef, frozenRulesDigest, sourceShardDigest,
+      stopReason, maxCandidatesGenerated, maxInnerDevEvaluations, maxCpuSeconds, maxWallSeconds,
+      consumedCpuSeconds, consumedWallSeconds,
+      generatedCount, pitCoverageRejectedCount, exprDedupRejectedCount, corrDedupRejectedCount,
+      innerDevEvaluatedCount, budgetSkippedCount, pendingIndependentReviewCount, falsifiedRetainedCount,
+      priorCumulativeTrials, newEvaluatedTrials, cumulativeTrialsDenominator,
+      candidateLedgerJson, baselineContextJson,
+      startedAt, completedAt, knownAt,
+    }, context) {
+      const cleanId = factoryRunId.trim();
+      assertGovernanceKey('FactorFactoryRun', cleanId);
+      const normStartedAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.startedAt', startedAt);
+      const normCompletedAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.completedAt', completedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.knownAt', knownAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'research-agent';
+      const ref = { type: 'FactorFactoryRun', id: cleanId };
+
+      const parsedLedger = JSON.parse(candidateLedgerJson);
+      const normLedgerJson = canonicalizeJsonStringFactor(parsedLedger);
+      const parsedBaseline = baselineContextJson !== undefined && baselineContextJson !== null
+        ? JSON.parse(baselineContextJson)
+        : null;
+      const normBaselineJson = parsedBaseline ? canonicalizeJsonStringFactor(parsedBaseline) : undefined;
+      const effBudgetSkipped = budgetSkippedCount === undefined || budgetSkippedCount === null ? 0 : budgetSkippedCount;
+
+      const computedDigest = computeFactorFactoryRunDigest({
+        factoryRunId: cleanId,
+        studyRef: studyRef.trim(),
+        datasetFamily: datasetFamily.trim(),
+        factorFamily: factorFamily.trim(),
+        trainSplitRef: trainSplitRef.trim(),
+        innerDevSplitRef: innerDevSplitRef.trim(),
+        frozenRulesDigest: frozenRulesDigest.trim().toLowerCase(),
+        sourceShardDigest: sourceShardDigest.trim().toLowerCase(),
+        stopReason,
+        maxCandidatesGenerated,
+        maxInnerDevEvaluations,
+        maxCpuSeconds,
+        maxWallSeconds: maxWallSeconds ?? null,
+        consumedCpuSeconds,
+        consumedWallSeconds: consumedWallSeconds ?? null,
+        generatedCount,
+        pitCoverageRejectedCount,
+        exprDedupRejectedCount,
+        corrDedupRejectedCount,
+        innerDevEvaluatedCount,
+        budgetSkippedCount: effBudgetSkipped,
+        pendingIndependentReviewCount,
+        falsifiedRetainedCount,
+        priorCumulativeTrials,
+        newEvaluatedTrials,
+        cumulativeTrialsDenominator,
+        candidateLedger: parsedLedger,
+        baselineContext: parsedBaseline,
+        startedAt: normStartedAt,
+        completedAt: normCompletedAt,
+        knownAt: normKnownAt,
+      });
+
+      return context.edit(ref, async (graph) => {
+        const existing = await tryReadEdit(graph, ref);
+        if (existing) {
+          // Strict idempotent replay: guard already verified exact match -> 0 edits, 0 revision bump, 0 denominator inflation!
+          return;
+        }
+        await graph.create(ref, {
+          factoryRunId: cleanId,
+          title: title.trim(),
+          studyRef: studyRef.trim(),
+          trainSplitRef: trainSplitRef.trim(),
+          innerDevSplitRef: innerDevSplitRef.trim(),
+          datasetFamily: datasetFamily.trim(),
+          factorFamily: factorFamily.trim(),
+          frozenRulesDigest: frozenRulesDigest.trim().toLowerCase(),
+          sourceShardDigest: sourceShardDigest.trim().toLowerCase(),
+          stopReason,
+          maxCandidatesGenerated,
+          maxInnerDevEvaluations,
+          maxCpuSeconds,
+          ...(maxWallSeconds !== undefined && maxWallSeconds !== null ? { maxWallSeconds } : {}),
+          consumedCpuSeconds,
+          ...(consumedWallSeconds !== undefined && consumedWallSeconds !== null ? { consumedWallSeconds } : {}),
+          generatedCount,
+          pitCoverageRejectedCount,
+          exprDedupRejectedCount,
+          corrDedupRejectedCount,
+          innerDevEvaluatedCount,
+          budgetSkippedCount: effBudgetSkipped,
+          pendingIndependentReviewCount,
+          falsifiedRetainedCount,
+          priorCumulativeTrials,
+          newEvaluatedTrials,
+          cumulativeTrialsDenominator,
+          candidateLedgerJson: normLedgerJson,
+          ...(normBaselineJson ? { baselineContextJson: normBaselineJson } : {}),
+          runDigest: computedDigest,
+          startedAt: normStartedAt,
+          completedAt: normCompletedAt,
+          knownAt: normKnownAt,
+          recordedBy: actor,
+        });
+        await ensureLinked(graph, 'FactorFactoryRunStudy', ref, 'study', { type: 'Study', id: studyRef.trim() });
+      });
+    },
+
+    ReviewFactorCandidateAdmission({
+      factorVersion, factoryRun, evaluationReport, outcome,
+      cumulativeTrialsDenominator, deflatedSharpeRatio, bhFdrQValue,
+      incrementalValueJson, eliminationStage, eliminationReason,
+      failureDirective, independentAttestedProgram, updateFactorStatus = false, reviewedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normReviewedAt = assertOptionalStrictIsoUtcEdit('FactorCandidateAdmission.reviewedAt', reviewedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      const normLifecycleState = normalizeAdmissionOutcomeToLifecycleState(outcome);
+      const parsedInc = incrementalValueJson !== undefined && incrementalValueJson !== null
+        ? JSON.parse(canonicalizeJsonStringFactor(incrementalValueJson))
+        : null;
+
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        let evalDoc = null;
+        if (evaluationReport?.id) {
+          const evalMatches = await graph.query({
+            type: 'EvaluationReport',
+            where: { reportId: evaluationReport.id },
+            filter: {
+              op: 'all',
+              predicates: [
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+              ],
+            },
+            limit: 5,
+          });
+          evalDoc = evalMatches?.items?.find((e) => (e.ref?.id ?? e.properties?.reportId) === evaluationReport.id) ?? null;
+        }
+        const ep = evalDoc?.properties ?? {};
+
+        let admLedger = [];
+        if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+          admLedger = JSON.parse(vp.admissionReviewLedgerJson);
+        }
+        let evalLedger = [];
+        if (typeof vp.evaluationLedgerJson === 'string' && vp.evaluationLedgerJson.trim()) {
+          evalLedger = JSON.parse(vp.evaluationLedgerJson);
+        }
+
+        // The guard checks exact replay and validates each pending-to-terminal transition.
+        const alreadyReviewed = admLedger.some((e) => e?.factoryRunId === factoryRun.id
+          && (e.outcome === 'pending_independent_review') === (outcome === 'pending_independent_review'));
+        if (!alreadyReviewed) {
+          const cleanReason = typeof eliminationReason === 'string' && eliminationReason.trim()
+            ? eliminationReason.trim()
+            : null;
+          const admEntry = {
+            factoryRunId: factoryRun.id,
+            outcome,
+            lifecycleState: normLifecycleState,
+            ...(evaluationReport?.id ? { reportId: evaluationReport.id } : {}),
+            ...(ep.conclusion ? { reportConclusion: ep.conclusion } : {}),
+            ...(ep.splitRef ? { splitRef: ep.splitRef } : {}),
+            cumulativeTrialsDenominator,
+            ...(deflatedSharpeRatio !== undefined && deflatedSharpeRatio !== null ? { deflatedSharpeRatio } : {}),
+            ...(bhFdrQValue !== undefined && bhFdrQValue !== null ? { bhFdrQValue } : {}),
+            ...(parsedInc ? { incrementalValue: parsedInc } : {}),
+            eliminationStage,
+            ...(cleanReason ? { eliminationReason: cleanReason } : {}),
+            ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+            ...(independentAttestedProgram?.id ? { independentAttestedProgramRef: independentAttestedProgram.id } : {}),
+            autoPromoted: false,
+            requiresIndependentHoldoutValidation: !independentAttestedProgram?.id,
+            reviewedAt: normReviewedAt,
+            reviewedBy: actor,
+          };
+          const nextAdmLedger = [...admLedger, admEntry].sort(compareFactorAdmissionReviewEntries);
+          const combinedState = deriveCombinedFactorVersionStateEdit(evalLedger, nextAdmLedger);
+
+          const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
+          const nextReportRefs = evaluationReport?.id
+            ? [...new Set([...prevReportRefs, evaluationReport.id])].sort(cmpCodepointFactor)
+            : prevReportRefs;
+
+          const patch = {
+            lifecycleState: combinedState.lifecycleState,
+            ...(nextReportRefs.length > 0 ? { evaluationReportRefs: nextReportRefs } : {}),
+            admissionReviewLedgerJson: JSON.stringify(nextAdmLedger),
+            failureRationale: combinedState.failureRationale,
+            failureDirectiveRef: combinedState.failureDirectiveRef,
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+          if (evaluationReport?.id) {
+            await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
+          }
+          await replaceSingleLinkEdit(
+            graph,
+            'FactorVersionFailureDirective',
+            factorVersion,
+            'failureDirective',
+            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
+          );
+        }
+
+        if (updateFactorStatus && normLifecycleState === 'falsified_retained' && vp.factorRef) {
+          const parentRef = { type: 'Factor', id: vp.factorRef };
+          const parentDoc = await tryReadEdit(graph, parentRef);
+          if (parentDoc) {
+            const pfp = parentDoc.properties ?? {};
+            let statusLedger = [];
+            if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+              statusLedger = JSON.parse(pfp.statusLedgerJson);
+            }
+            const reasonStr = (typeof eliminationReason === 'string' && eliminationReason.trim())
+              ? eliminationReason.trim()
+              : `Rejected in factory run ${factoryRun.id}`;
+            const candReportId = evaluationReport?.id ?? null;
+            const candDirRef = failureDirective?.id ?? null;
+            const alreadyInStatusLedger = statusLedger.some((s) =>
+              s.status === 'falsified_retained'
+              && (s.reason ?? null) === reasonStr
+              && (s.falsifyingEvaluationRef ?? null) === candReportId
+              && (s.falsifyingDirectiveRef ?? null) === candDirRef
+              && Number.isFinite(Date.parse(s.updatedAt ?? ''))
+              && new Date(Date.parse(s.updatedAt)).toISOString() === normReviewedAt);
+            if (!alreadyInStatusLedger) {
+              const statusEntry = {
+                status: 'falsified_retained',
+                reason: reasonStr,
+                factoryRunRef: factoryRun.id,
+                ...(candReportId ? { falsifyingEvaluationRef: candReportId } : {}),
+                ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+                updatedAt: normReviewedAt,
+                updatedBy: actor,
+              };
+              const nextStatusLedger = [...statusLedger, statusEntry].sort(compareFactorStatusLedgerEntries);
+              const latestStatus = nextStatusLedger[nextStatusLedger.length - 1];
+              await graph.edit(parentRef, parentDoc.revision, {
+                status: latestStatus.status,
+                statusLedgerJson: JSON.stringify(nextStatusLedger),
+                falsifiedReason: latestStatus.reason ?? undefined,
+                falsifyingEvaluationRef: latestStatus.falsifyingEvaluationRef ?? undefined,
+                falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
+              });
               await replaceSingleLinkEdit(
                 graph,
                 'FactorFalsifyingEvaluation',

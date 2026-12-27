@@ -26,7 +26,7 @@
       "markings": [],
       "actions": [
         "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
-        "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption",
+        "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption", "RecordFactorFactoryRun",
         "CreateLearningDirective", "RecordHistoricalBackfillReceipt", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
@@ -38,7 +38,7 @@
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
         "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
-        "UpdateFactorStatus", "RecordFactorEvaluation",
+        "UpdateFactorStatus", "RecordFactorEvaluation", "ReviewFactorCandidateAdmission",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]
@@ -81,6 +81,11 @@
         "RecordExecutionReceipt", "RecordMandateHeartbeat", "RelateV3DomainRecords"
       ]
     }
+  },
+  "restrictedFunctions": {
+    "QueryFactorFactoryStatus": ["operator", "research-agent", "independent-evaluator"],
+    "CanRecordFactorFactoryRun": ["operator", "research-agent"],
+    "CanReviewFactorCandidateAdmission": ["operator", "independent-evaluator"]
   },
   "markedTypes": {
     "ValidationSplit": "markings",

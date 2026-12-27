@@ -61,13 +61,17 @@ test('MondayV3 3.10.0 compiles cleanly with 29 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 31 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion) + 1 OntologyScenario + 5 Machinery ProcessLogs = 37 total objectTypes
-  assert.equal(model.document.objectTypes.length, 37);
-  assert.equal(model.document.linkTypes.length, 87, 'MondayV3 must have exactly 87 bounded linkTypes (no unbounded FactorVersionFactor or HistoricalDataSource fan-out)');
+  // 32 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 38 total objectTypes
+  assert.equal(model.document.objectTypes.length, 38);
+  assert.equal(model.document.linkTypes.length, 88, 'MondayV3 must have exactly 88 bounded linkTypes (no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
   assert.ok(model.objects.has('HistoricalDataSource'));
   assert.ok(model.links.has('OperationalReviewHistoricalDataSource'));
   assert.ok(model.objects.has('Factor'));
   assert.ok(model.objects.has('FactorVersion'));
+  assert.ok(model.objects.has('FactorFactoryRun'));
+  assert.ok(model.links.has('FactorFactoryRunStudy'));
+  assert.equal(model.links.has('FactorFactoryRunTrainSplit'), false, 'FactorFactoryRun.trainSplitRef must stay a scalar history key');
+  assert.equal(model.links.has('FactorFactoryRunInnerDevSplit'), false, 'FactorFactoryRun.innerDevSplitRef must stay a scalar history key');
   assert.ok(model.links.has('FactorLatestVersion'));
   assert.equal(model.links.get('FactorLatestVersion')?.from.cardinality, 'one', 'FactorLatestVersion must stay O(1) one-cardinality');
   assert.equal(model.links.has('FactorVersionFactor'), false, 'FactorVersion must use scalar key factorRef and never add unbounded reverse versions relation on Factor');
@@ -286,8 +290,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 31 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 31);
+  // Every ObjectView validates against objectViewSchema, covers all 32 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 32);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -485,6 +489,13 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
   assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['trading-operations-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['research-agent'].actions.includes('RecordMandateHeartbeat'), false);
+
+  // 8. P3 least-privilege function execution grants (roles.restrictedFunctions)
+  assert.deepEqual(roles.restrictedFunctions, {
+    QueryFactorFactoryStatus: ['operator', 'research-agent', 'independent-evaluator'],
+    CanRecordFactorFactoryRun: ['operator', 'research-agent'],
+    CanReviewFactorCandidateAdmission: ['operator', 'independent-evaluator'],
+  });
 });
 
 test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {
@@ -505,9 +516,11 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
     'ExecutionTelemetry.mandateRef',
     'ExecutionTelemetry.marketRef',
     'ExecutionTelemetry.portfolioRef',
+    'FactorFactoryRun.innerDevSplitRef',
+    'FactorFactoryRun.trainSplitRef',
     'FactorVersion.factorRef',
   ]);
-  for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket', 'FactorVersionFactor']) {
+  for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket', 'FactorVersionFactor', 'FactorFactoryRunTrainSplit', 'FactorFactoryRunInnerDevSplit']) {
     assert.equal(model.links.has(fanOutLink), false, `${fanOutLink} must remain excluded from LinkTypes`);
   }
 
@@ -530,7 +543,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 31);
+  assert.equal(coreBusinessTypes.length, 32);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1283,8 +1296,8 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
 });
 
 test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog schema & agent bindings', () => {
-  // 31 core business objects (28 + Factor + FactorVersion + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 37
-  assert.equal(model.document.objectTypes.length, 37);
+  // 32 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 38
+  assert.equal(model.document.objectTypes.length, 38);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
@@ -1328,6 +1341,47 @@ test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog sche
   assert.ok(evalProfile.functions.includes('QueryResearchKnowledgeNetwork'));
   assert.ok(evalProfile.functions.includes('QueryHistoricalDataSources'));
   assert.equal(evalProfile.actions.includes('RecordHistoricalBackfillReceipt'), false);
+});
+
+test('MondayV3 P3 Automated Factor Factory schema, strict single-writer RBAC, bounded links, and hard no-auto-promotion contract', () => {
+  const ffrObj = model.object('FactorFactoryRun');
+  assert.ok(ffrObj, 'FactorFactoryRun objectType must exist in Research domain');
+  assert.equal(ffrObj.primaryKey, 'factoryRunId');
+  for (const prop of [
+    'studyRef', 'trainSplitRef', 'innerDevSplitRef', 'datasetFamily', 'factorFamily',
+    'frozenRulesDigest', 'sourceShardDigest', 'stopReason',
+    'maxCandidatesGenerated', 'maxInnerDevEvaluations', 'maxCpuSeconds', 'consumedCpuSeconds',
+    'generatedCount', 'pitCoverageRejectedCount', 'exprDedupRejectedCount', 'corrDedupRejectedCount',
+    'innerDevEvaluatedCount', 'budgetSkippedCount', 'pendingIndependentReviewCount', 'falsifiedRetainedCount',
+    'priorCumulativeTrials', 'newEvaluatedTrials', 'cumulativeTrialsDenominator',
+    'candidateLedgerJson', 'runDigest', 'knownAt', 'startedAt', 'completedAt',
+  ]) {
+    assert.ok(ffrObj.properties[prop], `FactorFactoryRun must declare ${prop}`);
+  }
+  const fvLifecycleEnum = model.object('FactorVersion').properties.lifecycleState.schema.enum;
+  assert.ok(fvLifecycleEnum.includes('pending_independent_review'), 'FactorVersion.lifecycleState must support pending_independent_review');
+  assert.equal(fvLifecycleEnum.includes('approved_for_production'), false, 'FactorVersion.lifecycleState must never expose auto-promoted production state');
+
+  // Strict RBAC ownership matrix: research-agent writes RecordFactorFactoryRun (denied ReviewFactorCandidateAdmission);
+  // independent-evaluator writes ReviewFactorCandidateAdmission (denied RecordFactorFactoryRun)
+  assert.equal(roles.principals['research-agent'].actions.includes('RecordFactorFactoryRun'), true);
+  assert.equal(roles.principals['research-agent'].actions.includes('ReviewFactorCandidateAdmission'), false);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('ReviewFactorCandidateAdmission'), true);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('RecordFactorFactoryRun'), false);
+  for (const deniedRole of ['market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent', 'trading-operations-agent']) {
+    assert.equal(roles.principals[deniedRole].actions.includes('RecordFactorFactoryRun'), false);
+    assert.equal(roles.principals[deniedRole].actions.includes('ReviewFactorCandidateAdmission'), false);
+  }
+
+  const recordRunAction = model.action('RecordFactorFactoryRun');
+  assert.ok(recordRunAction.submissionCriteria.some((c) => c.function === 'CanRecordFactorFactoryRun'));
+  const reviewAction = model.action('ReviewFactorCandidateAdmission');
+  assert.ok(reviewAction.submissionCriteria.some((c) => c.function === 'CanReviewFactorCandidateAdmission'));
+  assert.match(reviewAction.submissionCriteria[0].message, /independent_validation_required_for_promotion/);
+
+  const statusFn = document.functionTypes.find((f) => f.apiName === 'QueryFactorFactoryStatus');
+  assert.ok(statusFn);
+  assert.deepEqual(statusFn.parameters.required, ['asOf']);
 });
 
 test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs overshoot classification, DecayWindow markout aggregation, and AgentProfile bindings', async () => {
