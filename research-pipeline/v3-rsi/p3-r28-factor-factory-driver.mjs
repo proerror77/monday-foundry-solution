@@ -234,17 +234,16 @@ export async function buildNextStepResearchQueueFromV3({
   paradigm = 'trend_alpha',
   requestedProductionVersionIds = [],
 }) {
-  const [factoryStatus, factorAssets, knowledgeNetwork, axisRecommendation] = await Promise.all([
-    client.call('QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily }),
-    client.call('QueryFactorAssets', { asOf, datasetFamily, family: factorFamily }),
-    client.call('QueryResearchKnowledgeNetwork', {
-      asOf,
-      paradigm,
-      datasetFamily,
-      queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
-    }),
-    client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily }),
-  ]);
+  // Each Ontology query may use several database connections internally.
+  const factoryStatus = await client.call('QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily });
+  const factorAssets = await client.call('QueryFactorAssets', { asOf, datasetFamily, family: factorFamily });
+  const knowledgeNetwork = await client.call('QueryResearchKnowledgeNetwork', {
+    asOf,
+    paradigm,
+    datasetFamily,
+    queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
+  });
+  const axisRecommendation = await client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily });
   if (!factoryStatus || factoryStatus.schema !== 'monday.v3.factor_factory_status.v1'
     || factoryStatus.boundaryProtectionVerified !== true) {
     throw new Error('Fail-closed: QueryFactorFactoryStatus response lacks verified ProtectedWindowBoundary attestation');
@@ -2734,11 +2733,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     );
 
     // Empirical Check 3: Authorized roles (research-agent, independent-evaluator, operator) calling QueryFactorFactoryStatus -> HTTP 200 + 100% raw JSON parity!
-    const [statusResearch, statusEvaluator, statusOperator] = await Promise.all([
-      clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      clients['independent-evaluator'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      clients.operator.call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-    ]);
+    const statusResearch = await clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const statusEvaluator = await clients['independent-evaluator'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const statusOperator = await clients.operator.call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
     const rawJsonParityAll3Authorized = (
       JSON.stringify(statusOperator) === JSON.stringify(statusResearch)
       && JSON.stringify(statusOperator) === JSON.stringify(statusEvaluator)
@@ -2746,11 +2743,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(rawJsonParityAll3Authorized, true);
 
     // Empirical Check 4: Zero regressions on NBA shock (InspectPreGameShockOpportunities + RelateV3DomainRecords) & P0-P2 queries!
-    const [postShockMkt, postShockRes, postShockEval] = await Promise.all([
-      clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-      clients['research-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-      clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-    ]);
+    const postShockMkt = await clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
+    const postShockRes = await clients['research-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
+    const postShockEval = await clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
     assert.equal(postShockMkt.summary.actionableShadowSnipeCount, 1);
     assert.equal(postShockMkt.opportunities[0].opportunityId, 'src:opp:nba-shock:pre-upgrade-342f5638');
     assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockRes));
@@ -2760,34 +2755,32 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       objectTypes: ['Opportunity'],
     });
 
-    const [knRes, faRes, linRes, apRes, apEvalRes, apOpRes] = await Promise.all([
-      clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
-        asOf: queryAsOf,
-        paradigm: 'trend_alpha',
-        datasetFamily: R28_DATASET_FAMILY,
-        queryText: 'upgrade regression check',
-      }),
-      clients['research-agent'].call('QueryFactorAssets', {
-        asOf: queryAsOf,
-        datasetFamily: R28_DATASET_FAMILY,
-      }),
-      clients['research-agent'].call('QueryModelFactorLineage', {
-        asOf: queryAsOf,
-        datasetFamily: R28_DATASET_FAMILY,
-      }),
-      clients['research-agent'].call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-      clients['independent-evaluator'].call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-      clients.operator.call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-    ]);
+    const knRes = await clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
+      asOf: queryAsOf,
+      paradigm: 'trend_alpha',
+      datasetFamily: R28_DATASET_FAMILY,
+      queryText: 'upgrade regression check',
+    });
+    const faRes = await clients['research-agent'].call('QueryFactorAssets', {
+      asOf: queryAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+    });
+    const linRes = await clients['research-agent'].call('QueryModelFactorLineage', {
+      asOf: queryAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+    });
+    const apRes = await clients['research-agent'].call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    const apEvalRes = await clients['independent-evaluator'].call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    const apOpRes = await clients.operator.call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
     assert.equal(knRes.schema, 'monday.v3.research_knowledge_network.v1');
     assert.equal(faRes.schema, 'monday.v3.factor_assets_lineage.v1');
     assert.equal(linRes.schema, 'monday.v3.model_factor_lineage.v1');
@@ -3389,27 +3382,17 @@ export async function runRealP3FactorFactoryDockerProof({
     // =========================================================================
 
     // Test 1: Two-Stage PIT `asOf` Isolation (August 31, 2026 vs Post-Registration December 2026)
-    const [
-      augFactoryRes, augFactoryOp,
-      augAssetsRes, augAssetsOp,
-      augLineageRes, augLineageOp,
-      decFactoryRes, decFactoryOp,
-      decAssetsRes, decAssetsOp,
-      decLineageRes, decLineageOp,
-    ] = await Promise.all([
-      research.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+    // Read one role pair at a time. Avoid a burst of twelve reads on the shared gateway pool.
+    const readPair = (query, asOf) => Promise.all([
+      research.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
     ]);
+    const [augFactoryRes, augFactoryOp] = await readPair('QueryFactorFactoryStatus', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augAssetsRes, augAssetsOp] = await readPair('QueryFactorAssets', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augLineageRes, augLineageOp] = await readPair('QueryModelFactorLineage', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [decFactoryRes, decFactoryOp] = await readPair('QueryFactorFactoryStatus', postPrimaryRunAsOf);
+    const [decAssetsRes, decAssetsOp] = await readPair('QueryFactorAssets', postPrimaryRunAsOf);
+    const [decLineageRes, decLineageOp] = await readPair('QueryModelFactorLineage', postPrimaryRunAsOf);
 
     assert.equal(JSON.stringify(augFactoryRes), JSON.stringify(augFactoryOp));
     assert.equal(JSON.stringify(augAssetsRes), JSON.stringify(augAssetsOp));
