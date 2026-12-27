@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  loadAndVerifyFrozenP3Rules, runRealP3FactorFactoryDockerProof, verifyP3SummaryPair,
+  loadAndVerifyFrozenP3Rules, publishP3ProofAfterTeardown, runRealP3FactorFactoryDockerProof, verifyP3SummaryPair,
 } from '../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs';
 
 const rules = loadAndVerifyFrozenP3Rules();
@@ -97,4 +100,30 @@ test('P3 rejects stale identities, altered budgets, false stop reasons and denom
     run.codeProvenance.codeDigest = run.codeProvenance.verifiedCommitBlobSha256 = '0'.repeat(64);
   }
   assert.throws(() => verifyP3SummaryPair(...pair));
+});
+
+test('P3 publishes a completed proof only after teardown succeeds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'p3-proof-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'proof.json');
+  const proof = { isolatedDockerMondayV3Readback: { teardownCompleted: false } };
+  const collect = async () => proof;
+  await assert.rejects(publishP3ProofAfterTeardown(collect, async () => {
+    assert.equal(existsSync(output), false);
+    throw new Error('cleanup failed');
+  }, output), /cleanup failed/);
+  assert.equal(existsSync(output), false);
+  assert.equal(proof.isolatedDockerMondayV3Readback.teardownCompleted, false);
+
+  let cleaned = false;
+  await assert.rejects(publishP3ProofAfterTeardown(async () => {
+    throw new Error('readback failed');
+  }, () => { cleaned = true; }, output), /readback failed/);
+  assert.equal(cleaned, true);
+  assert.equal(existsSync(output), false);
+
+  await publishP3ProofAfterTeardown(collect, () => {
+    assert.equal(existsSync(output), false);
+  }, output);
+  assert.equal(JSON.parse(readFileSync(output)).isolatedDockerMondayV3Readback.teardownCompleted, true);
 });
