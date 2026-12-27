@@ -2,7 +2,7 @@
   "schema": "monday.v3.p3_r28_automated_factor_factory_proof.v1",
   "proofCategory": "real_source_isolated_nonsealed_local_cpu_factor_factory",
   "isSyntheticContractFixture": false,
-  "executedAtUtc": "2026-12-26T22:31:34.927Z",
+  "executedAtUtc": "2026-12-27T15:58:35.685Z",
   "frozenEvaluationRules": {
     "rulesFile": "research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json",
     "rulesVersion": "1.0.0",
@@ -28,18 +28,18 @@
     "sealedHoldoutTouched": false
   },
   "codeProvenance": {
-    "codeCommitSha": "2198f4217657f6e9056fed38c3c7c1afa188555c",
-    "codeDigest": "ba5dc7aeb39f586248db371cd40f516d1d28096357c5aae0bc22c35752648250",
+    "codeCommitSha": "1c25656cf67295096c8fe72fb4367beb751abaea",
+    "codeDigest": "43e7d35fa6731934c716a72d63f42039ae087a798cd351c6364a9239aae4f9e1",
     "codePath": "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py",
     "codeProvenanceStatus": "verified",
     "codeRepo": "proerror77/monday-foundry-solution",
-    "declaredCodeCommitSha": "2198f4217657f6e9056fed38c3c7c1afa188555c",
+    "declaredCodeCommitSha": "1c25656cf67295096c8fe72fb4367beb751abaea",
     "gitDirty": false,
-    "gitHeadSha": "2198f4217657f6e9056fed38c3c7c1afa188555c",
+    "gitHeadSha": "1c25656cf67295096c8fe72fb4367beb751abaea",
     "sourceDirty": false,
     "trackedRepoRelativePath": "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py",
     "unverifiedReasons": [],
-    "verifiedCommitBlobSha256": "ba5dc7aeb39f586248db371cd40f516d1d28096357c5aae0bc22c35752648250"
+    "verifiedCommitBlobSha256": "43e7d35fa6731934c716a72d63f42039ae087a798cd351c6364a9239aae4f9e1"
   },
   "computeEnvironment": {
     "device": "cpu",
@@ -55,8 +55,8 @@
     "innerDevSplitId": "gov:split:p3-r28-item212-inner-dev-2026-08-01",
     "stopReason": "completed_queue",
     "budget": {
-      "consumedCpuSeconds": 4.3104,
-      "consumedWallSeconds": 4.3769,
+      "consumedCpuSeconds": 5.6788,
+      "consumedWallSeconds": 6.5892,
       "maxCandidatesGenerated": 12,
       "maxCpuSeconds": 120,
       "maxInnerDevEvaluations": 8,
@@ -108,7 +108,7 @@
         "eliminationStage": "stage1_expression_dedup",
         "expressionKind": "rust_factor_ast",
         "factorCategory": "basis_premium",
-        "immutabilityDigest": "90364dc9c3ad62e743923216a06f44602de054f8e9e4f0c31f70360b3cf5fd9c",
+        "immutabilityDigest": "a98d1fc1da07967008211f130cca8541cffe3eb7a8dbeaf2d849bdf517dc83a9",
         "innerDevEvaluated": false,
         "outcome": "eliminated_pre_eval"
       },
@@ -123,7 +123,7 @@
         "eliminationStage": "stage2_train_rank_corr_dedup",
         "expressionKind": "rust_factor_ast",
         "factorCategory": "price_momentum",
-        "immutabilityDigest": "5fe32a84a2040fb0361648be03fd532f47ad90d1aaf98d1dfb0f9b233953b0f9",
+        "immutabilityDigest": "4776c9e2bda91171a813d2f7ebd519fc0199aaa7e75bbeaf21f949dd3bd53dea",
         "innerDevEvaluated": false,
         "maxAbsTrainSpearmanCorr": 0.957337,
         "outcome": "eliminated_pre_eval"
@@ -144,7 +144,7 @@
         "factorCategory": "funding_carry",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
         "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "immutabilityDigest": "fc52b2a0523fca2de512bee975ad12e07103af0b3ab397afa80010937218e150",
+        "immutabilityDigest": "c1d5a8533180347cd7a1e90d32110446c26923e30a07827328eaa5bff3458987",
         "incrementalNetReturnBps6bp": 152.9,
         "incrementalRankIc24h": 0.01218,
         "innerDevEvaluated": true,
@@ -164,7 +164,7 @@
         "eliminationStage": "stage2_train_rank_corr_dedup",
         "expressionKind": "rust_factor_ast",
         "factorCategory": "basis_premium",
-        "immutabilityDigest": "e52fa267883685817196f89d866368d13d6734bccc068ecc497714dbad8eadd3",
+        "immutabilityDigest": "a3a49a5060fb2b8fb70818980327ba6bbc10c0278ed83fd026d0e63faeb193ad",
         "innerDevEvaluated": false,
         "maxAbsTrainSpearmanCorr": 0.88587,
         "outcome": "eliminated_pre_eval"
@@ -185,7 +185,7 @@
         "factorCategory": "open_interest",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
         "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "immutabilityDigest": "82918d8081d29c7b1ac7d802cea6549367a01593a6011545f117dd91cdf83c75",
+        "immutabilityDigest": "c989d75c4c46be30d066bb2ba8774d7c930751d86e28d4c7ff7ae5c354b2f233",
         "incrementalNetReturnBps6bp": -264.3,
         "incrementalRankIc24h": 0.01366,
         "innerDevEvaluated": true,
@@ -210,7 +210,7 @@
         "factorCategory": "basis_premium",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
         "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "immutabilityDigest": "e5d82aa8256d1c1d9f70d581387eb0f35ffb2f5921319619889deb1ebc784c20",
+        "immutabilityDigest": "a085ce3c7b79de6e9024ada7e359f74b8f86867ca72e7813342eb19abdb6db16",
         "incrementalNetReturnBps6bp": -169.2,
         "incrementalRankIc24h": -0.00632,
         "innerDevEvaluated": true,
@@ -235,7 +235,7 @@
         "factorCategory": "open_interest",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
         "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "immutabilityDigest": "7e2f84b93c2560dcccc7f7d5c17958ed7fcb6880b684f9686d6651c950dcf4ed",
+        "immutabilityDigest": "58b9127e44940bd6dc8862874ae1ce725566ce82e811467772e204ad9a876043",
         "incrementalNetReturnBps6bp": -450.1,
         "incrementalRankIc24h": -0.00993,
         "innerDevEvaluated": true,
@@ -260,7 +260,7 @@
         "factorCategory": "liquidity_microstructure",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
         "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "immutabilityDigest": "c7aaea11c32225afdd62d29b307ec70e6f78ab2799d216c6def2583ee61da56e",
+        "immutabilityDigest": "a31911862f44398a5f9f26b22199b4be51937c4666505597f5d4f6e2d7c368d1",
         "incrementalNetReturnBps6bp": 163.3,
         "incrementalRankIc24h": 0.00541,
         "innerDevEvaluated": true,
@@ -280,7 +280,7 @@
         "eliminationStage": "stage2_train_rank_corr_dedup",
         "expressionKind": "python_panel_transform",
         "factorCategory": "volatility",
-        "immutabilityDigest": "8da72e4983bc01853348dea3d42aa30a8fff4971c5eede69739c904c46bea98b",
+        "immutabilityDigest": "921ffec3e55ff98f4c3b6a2967416ab45b38b16229056200e19695a2e3c72a69",
         "innerDevEvaluated": false,
         "maxAbsTrainSpearmanCorr": 0.885317,
         "outcome": "eliminated_pre_eval"
@@ -655,7 +655,7 @@
           ]
         },
         "hypothesis": "24h minus 72h mean realized funding rate velocity captures short-horizon funding crowding acceleration and carry mean-reversion across perpetuals.",
-        "immutabilityDigest": "fc52b2a0523fca2de512bee975ad12e07103af0b3ab397afa80010937218e150",
+        "immutabilityDigest": "c1d5a8533180347cd7a1e90d32110446c26923e30a07827328eaa5bff3458987",
         "incrementalValue": {
           "baselineFactorCount": 26,
           "evaluateSplit": "inner_dev",
@@ -1260,7 +1260,7 @@
           ]
         },
         "hypothesis": "12h open-interest growth minus 1/6th of 72h open-interest growth isolates sudden speculative leverage surges above baseline 3-day positioning drift.",
-        "immutabilityDigest": "82918d8081d29c7b1ac7d802cea6549367a01593a6011545f117dd91cdf83c75",
+        "immutabilityDigest": "c989d75c4c46be30d066bb2ba8774d7c930751d86e28d4c7ff7ae5c354b2f233",
         "incrementalValue": {
           "baselineFactorCount": 26,
           "evaluateSplit": "inner_dev",
@@ -2302,7 +2302,7 @@
           ]
         },
         "hypothesis": "24h mean mark-index premium minus 8x hourly realized funding measures persistent unarbitraged basis wedge ahead of next settlement convergence.",
-        "immutabilityDigest": "e5d82aa8256d1c1d9f70d581387eb0f35ffb2f5921319619889deb1ebc784c20",
+        "immutabilityDigest": "a085ce3c7b79de6e9024ada7e359f74b8f86867ca72e7813342eb19abdb6db16",
         "incrementalValue": {
           "baselineFactorCount": 26,
           "evaluateSplit": "inner_dev",
@@ -2484,7 +2484,7 @@
           ]
         },
         "hypothesis": "12h signed log-OI x log-price interaction scaled inversely by 72h realized volatility isolates steady leverage-backed trend continuation from noisy liquidation spikes.",
-        "immutabilityDigest": "7e2f84b93c2560dcccc7f7d5c17958ed7fcb6880b684f9686d6651c950dcf4ed",
+        "immutabilityDigest": "58b9127e44940bd6dc8862874ae1ce725566ce82e811467772e204ad9a876043",
         "incrementalValue": {
           "baselineFactorCount": 26,
           "evaluateSplit": "inner_dev",
@@ -2666,7 +2666,7 @@
           ]
         },
         "hypothesis": "24h turnover-weighted hourly return normalized by 24h total turnover and 72h realized volatility captures volume-confirmed directional orderflow conviction.",
-        "immutabilityDigest": "c7aaea11c32225afdd62d29b307ec70e6f78ab2799d216c6def2583ee61da56e",
+        "immutabilityDigest": "a31911862f44398a5f9f26b22199b4be51937c4666505597f5d4f6e2d7c368d1",
         "incrementalValue": {
           "baselineFactorCount": 26,
           "evaluateSplit": "inner_dev",
@@ -2805,8 +2805,8 @@
     "factoryRunId": "gov:factor-factory-run:p3-r28-item212-tight-budget-v1",
     "stopReason": "budget_exhausted",
     "budget": {
-      "consumedCpuSeconds": 3.078,
-      "consumedWallSeconds": 3.1286,
+      "consumedCpuSeconds": 3.9958,
+      "consumedWallSeconds": 4.6065,
       "maxCandidatesGenerated": 12,
       "maxCpuSeconds": 120,
       "maxInnerDevEvaluations": 1,
@@ -2867,27 +2867,27 @@
     }
   ],
   "isolatedDockerMondayV3Readback": {
-    "composeProject": "monday-foundry-v3-p3-r4-clean",
-    "baseUrl": "http://127.0.0.1:3399",
+    "composeProject": "monday-foundry-v3-p3-real-proof",
+    "baseUrl": "http://127.0.0.1:3495",
     "ontology": "MondayV3",
     "liveControlPlaneMutated": false,
     "teardownCompleted": true,
     "anyTimestampBackdatedToAugust2026": false,
     "timestampsUtc": {
-      "runStartedIso": "2026-12-26T22:30:29.037Z",
-      "runCompletedIso": "2026-12-26T22:30:33.414Z",
-      "boundaryGeneratedAt": "2026-12-26T22:29:59.037Z",
-      "studyKnownAt": "2026-12-26T22:30:09.037Z",
-      "trainSplitKnownAt": "2026-12-26T22:30:14.037Z",
-      "innerDevSplitKnownAt": "2026-12-26T22:30:19.037Z",
-      "factorKnownAt": "2026-12-26T22:30:50.688Z",
-      "versionKnownAt": "2026-12-26T22:30:50.788Z",
-      "evalKnownAt": "2026-12-26T22:30:50.888Z",
-      "runKnownAt": "2026-12-26T22:30:50.988Z",
-      "directiveRecordedAt": "2026-12-26T22:30:51.088Z",
-      "reviewAt": "2026-12-26T22:30:51.188Z",
-      "postPrimaryRunAsOf": "2026-12-26T22:30:51.588Z",
-      "finalAsOf": "2026-12-26T22:30:53.088Z"
+      "runStartedIso": "2026-12-27T15:55:11.667Z",
+      "runCompletedIso": "2026-12-27T15:55:18.256Z",
+      "boundaryGeneratedAt": "2026-12-27T15:54:41.667Z",
+      "studyKnownAt": "2026-12-27T15:54:51.667Z",
+      "trainSplitKnownAt": "2026-12-27T15:54:56.667Z",
+      "innerDevSplitKnownAt": "2026-12-27T15:55:01.667Z",
+      "factorKnownAt": "2026-12-27T15:55:49.612Z",
+      "versionKnownAt": "2026-12-27T15:55:49.712Z",
+      "evalKnownAt": "2026-12-27T15:55:49.812Z",
+      "runKnownAt": "2026-12-27T15:55:49.912Z",
+      "directiveRecordedAt": "2026-12-27T15:55:50.012Z",
+      "reviewAt": "2026-12-27T15:55:50.112Z",
+      "postPrimaryRunAsOf": "2026-12-27T15:55:50.512Z",
+      "finalAsOf": "2026-12-27T15:55:52.012Z"
     },
     "registeredObjectIds": {
       "boundaryId": "gov:boundary:p3-r28-item212-live-v3-windows",
@@ -2912,11 +2912,11 @@
         "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1"
       ],
       "evaluationReportIds": [
-        "src:eval:p3-r28-p3-fund-vel-24h-vs-72h-inner-dev",
-        "src:eval:p3-r28-p3-oi-accel-12h-72h-inner-dev",
-        "src:eval:p3-r28-p3-prem-minus-fund-carry-24h-inner-dev",
-        "src:eval:p3-r28-p3-vol-scaled-oi-x-ret-12h-inner-dev",
-        "src:eval:p3-r28-p3-tv-weighted-ret-asym-24h-inner-dev"
+        "src:eval:p3-227c14d93ad5fc5a139924ebc998e6df6461d701253b89047b26251df561123c-inner-dev",
+        "src:eval:p3-407ce1efdf088cb32efdacd946946422cda64e43c22c76020af88fc1cbcfdf8d-inner-dev",
+        "src:eval:p3-16fc1feb6967c9ffd4e3437adc029244bc0f053deb01d464743c05aef6881ead-inner-dev",
+        "src:eval:p3-8599d3502c79db56b5bcc670d422c72efa22ca46dd868f266b945e34b4a247be-inner-dev",
+        "src:eval:p3-8aea9c620252e40335a02d37b68492fa2dbac6d5e1406d58a7ea14426293f9c4-inner-dev"
       ]
     },
     "recordedAdmissionReviews": [
@@ -2924,66 +2924,66 @@
         "canonicalSlug": "r28_p3_fund_vel_24h_vs_72h",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
         "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "reportId": "src:eval:p3-r28-p3-fund-vel-24h-vs-72h-inner-dev",
+        "reportId": "src:eval:p3-227c14d93ad5fc5a139924ebc998e6df6461d701253b89047b26251df561123c-inner-dev",
         "outcome": "falsified_retained",
         "eliminationStage": "inner_dev_full_cost_gate",
         "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-257.70bps (req > 0.0), sharpe6bp=-3.863 (req >= 1.50), fee=51.50bps, slip=25.60bps.",
         "cumulativeTrialsDenominator": 37,
         "deflatedSharpeRatio": 0.000476,
         "bhFdrQValue": 1,
-        "reviewedAt": "2026-12-26T22:30:51.188Z"
+        "reviewedAt": "2026-12-27T15:55:50.112Z"
       },
       {
         "canonicalSlug": "r28_p3_oi_accel_12h_72h",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
         "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "reportId": "src:eval:p3-r28-p3-oi-accel-12h-72h-inner-dev",
+        "reportId": "src:eval:p3-407ce1efdf088cb32efdacd946946422cda64e43c22c76020af88fc1cbcfdf8d-inner-dev",
         "outcome": "falsified_retained",
         "eliminationStage": "inner_dev_full_cost_gate",
         "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-20.90bps (req > 0.0), sharpe6bp=-0.333 (req >= 1.50), fee=61.50bps, slip=30.60bps.",
         "cumulativeTrialsDenominator": 37,
         "deflatedSharpeRatio": 0.012065,
         "bhFdrQValue": 1,
-        "reviewedAt": "2026-12-26T22:30:51.188Z"
+        "reviewedAt": "2026-12-27T15:55:50.112Z"
       },
       {
         "canonicalSlug": "r28_p3_prem_minus_fund_carry_24h",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
         "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "reportId": "src:eval:p3-r28-p3-prem-minus-fund-carry-24h-inner-dev",
+        "reportId": "src:eval:p3-16fc1feb6967c9ffd4e3437adc029244bc0f053deb01d464743c05aef6881ead-inner-dev",
         "outcome": "falsified_retained",
         "eliminationStage": "inner_dev_full_cost_gate",
         "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-277.20bps (req > 0.0), sharpe6bp=-2.761 (req >= 1.50), fee=26.90bps, slip=12.80bps.",
         "cumulativeTrialsDenominator": 37,
         "deflatedSharpeRatio": 0.000625,
         "bhFdrQValue": 1,
-        "reviewedAt": "2026-12-26T22:30:51.188Z"
+        "reviewedAt": "2026-12-27T15:55:50.112Z"
       },
       {
         "canonicalSlug": "r28_p3_vol_scaled_oi_x_ret_12h",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
         "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "reportId": "src:eval:p3-r28-p3-vol-scaled-oi-x-ret-12h-inner-dev",
+        "reportId": "src:eval:p3-8599d3502c79db56b5bcc670d422c72efa22ca46dd868f266b945e34b4a247be-inner-dev",
         "outcome": "falsified_retained",
         "eliminationStage": "inner_dev_full_cost_gate",
         "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-458.70bps (req > 0.0), sharpe6bp=-10.362 (req >= 1.50), fee=55.30bps, slip=27.50bps.",
         "cumulativeTrialsDenominator": 37,
         "deflatedSharpeRatio": 0,
         "bhFdrQValue": 1,
-        "reviewedAt": "2026-12-26T22:30:51.188Z"
+        "reviewedAt": "2026-12-27T15:55:50.112Z"
       },
       {
         "canonicalSlug": "r28_p3_tv_weighted_ret_asym_24h",
         "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
         "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
-        "reportId": "src:eval:p3-r28-p3-tv-weighted-ret-asym-24h-inner-dev",
+        "reportId": "src:eval:p3-8aea9c620252e40335a02d37b68492fa2dbac6d5e1406d58a7ea14426293f9c4-inner-dev",
         "outcome": "falsified_retained",
         "eliminationStage": "inner_dev_full_cost_gate",
         "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-171.30bps (req > 0.0), sharpe6bp=-2.029 (req >= 1.50), fee=49.50bps, slip=33.70bps.",
         "cumulativeTrialsDenominator": 37,
         "deflatedSharpeRatio": 0.002872,
         "bhFdrQValue": 1,
-        "reviewedAt": "2026-12-26T22:30:51.188Z"
+        "reviewedAt": "2026-12-27T15:55:50.112Z"
       }
     ],
     "primaryRunFactoryStatusSummary": {
@@ -3023,7 +3023,7 @@
     },
     "nextStepResearchQueueConsumerOutput": {
       "schema": "monday.v3.p3_next_step_research_consumer.v1",
-      "asOf": "2026-12-26T22:30:53.088Z",
+      "asOf": "2026-12-27T15:55:52.012Z",
       "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
       "factorFamily": "r28_xs_perp",
       "independentEvaluatorReviewQueue": [],
@@ -3199,6 +3199,9 @@
       "denominatorResetOrDecreaseRejected409": true
     },
     "autoPromotionAndRbacBlocks": {
+      "refusalScope": "real_falsified_candidate",
+      "factoryRunId": "gov:factor-factory-run:p3-r28-item212-local-cpu-v1",
+      "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
       "directApprovedForProductionRejected409": true,
       "directPromotedRejected409": true,
       "p01DirectRecordFactorEvaluationPromotionBypassRejected409": true,
@@ -3233,18 +3236,19 @@
     },
     "officialMainlineToP3UpgradeRbacProof": {
       "schema": "monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1",
-      "baselineOriginMainCommit": "74a4bcc828783828c45742e7006460b67a7caeaa",
-      "baselineProvenanceMode": "git_archive_74a4bcc8",
+      "baselineOriginMainCommit": "342f5638c4b074cf30672d295bbbbed5ae26cd56",
+      "baselineProvenanceMode": "git_archive_342f5638",
       "baselineOntologyVersion": "3.11.0",
-      "baselineDefinitionDigest": "73d5a8797586737361807e92a3641680081dd831b722876a60d86b51f1a8055b",
+      "baselineDefinitionDigest": "6a383144dd929b5647b861ea5acc3fcf16460a186a3182c91ed29c7cff7bf825",
       "upgradedOntologyVersion": "3.11.0",
-      "upgradedDefinitionDigest": "2b3f5752868e656855da0e68dc1906b27277756b2d9afd891000c7c241183ca8",
+      "upgradedDefinitionDigest": "99ba0c837381a1bd5eb0920c9ce719de9508a86b8d668b26f5d99af0b8f69e68",
       "upgradedRestrictedFunctionsSha256": "2326b2474b0174c935a5d371c20094ffe84a2c17cb7199c38d9167fd4b6700eb",
       "targetOrganization": "monday-v3-upgrade",
       "targetOntology": "MondayV3Upgrade",
       "dbWipedDuringUpgrade": false,
       "preUpgradeQueryFactorFactoryStatusAbsentVerified": true,
       "preUpgradeNbaShockRecordSurvivedUpgrade": true,
+      "preUpgradeAlphaPilotSourceSurvivedUpgrade": true,
       "upgradeAction": "upgrade-activated",
       "revokedStalePreUpgradeGrantsCount": 17,
       "installerActiveRbacProbes403Verified": "14/14",
@@ -3278,6 +3282,9 @@
         "attemptScopedCasAndZeroResidualSharedStateProofs": {
           "historicalJobsAndAuditReceiptsPreservedOnUpgradeRollbackVerified": true,
           "historicalJobsAndAuditReceiptsPreservedOnFreshQuarantineVerified": true,
+          "sameOntologyPreExistingWorkflowsAndAuditReceiptsPreservedRowByRowVerified": true,
+          "postAutomateFailureDisablesAttemptRulesPreservesImmutableAuditAndReportsIncompleteRecoveryVerified": true,
+          "immutabilityTriggersContinuouslyEnabledVerified": true,
           "missingRecoveryIdentityRefusesAllWritesZeroRowsAlteredVerified": true,
           "concurrentSuccessorReleaseCasConflictRefusesAllWritesOnUpgradeVerified": true,
           "concurrentSuccessorReleaseCasConflictRefusesAllWritesOnFreshQuarantineVerified": true,
@@ -3309,7 +3316,10 @@
           "RelateV3DomainRecords_nbaShockOagSync_marketIntelligenceAgent": 200,
           "QueryResearchKnowledgeNetwork_researchAgent": 200,
           "QueryFactorAssets_researchAgent": 200,
-          "QueryModelFactorLineage_researchAgent": 200
+          "QueryModelFactorLineage_researchAgent": 200,
+          "QueryHistoricalDataSources_researchAgent": 200,
+          "QueryHistoricalDataSources_independentEvaluator": 200,
+          "QueryHistoricalDataSources_operator": 200
         }
       },
       "primaryMondayV3ReconciliationVerified": {
