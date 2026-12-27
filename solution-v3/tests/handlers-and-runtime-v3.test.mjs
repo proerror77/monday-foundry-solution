@@ -12605,6 +12605,20 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
     },
+    'ValidationSplit:gov:split:p4-unit-unfrozen': {
+      splitId: 'gov:split:p4-unit-unfrozen',
+      title: 'P4 Unit Unfrozen Split (P2-R2-1 probe)',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: false,
+      rangeFrom: '2026-07-01T00:00:00.000Z',
+      rangeTo: '2026-07-15T00:00:00.000Z',
+      knownAt: '2026-06-20T00:00:00.000Z',
+      evidenceDigest: SOURCE_UNSEEN,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
     [`ValidationSplit:${sealedSplitId}`]: {
       splitId: sealedSplitId,
       title: 'P4 Unit Sealed Holdout Split',
@@ -12939,6 +12953,12 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     false,
     'P1-3: evalSplitRef with mismatched [rangeFrom, rangeTo] must be rejected',
   );
+  // P2-R2-1: Unfrozen ValidationSplit (frozen: false) must be rejected!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:p2-r2-1-unfrozen', 'gov:researcher:unit:v0', { evalSplitRef: 'gov:split:p4-unit-unfrozen' }), resCtx()),
+    false,
+    'P2-R2-1: evalSplitRef with frozen !== true must be rejected',
+  );
 
   const recordTrajAndEff = async (prefix, verRef, opts = {}) => {
     const t = makeTraj(`gov:traj:${prefix}`, verRef, opts);
@@ -13188,7 +13208,7 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     }, evalCtx()), false, `P1-2 ATTACK_6: bad overlapAuditJson ${badAudit} must fail closed`);
   }
 
-  // Lifecycle: reject -> adopt -> rollback!
+  // Lifecycle: reject -> ATTACK_R2_1 rejected -> adopt -> ATTACK_R2_2 rejected -> rollback!
   await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
     ...baseDec,
     decisionId: 'gov:dec:u-reject',
@@ -13200,6 +13220,26 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     rationale: 'Unforced rejection of v1-bad',
   }, 'independent-evaluator');
   assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T03:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  // P0-R2-1 ATTACK_R2_1: 2-step reject -> rollback promotion hijack (swapped refs: baseline=v1-bad, candidate=v0) -> REJECTED!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:u-attack-r2-1',
+      title: 'ATTACK_R2_1 Reject-Then-Rollback Promotion Hijack',
+      baselineVersionRef: 'gov:researcher:unit:v1-bad',
+      candidateVersionRef: 'gov:researcher:unit:v0',
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+      verdict: 'rollback',
+      rationale: 'Attempt to promote rejected v1-bad by rolling back bootstrap v0',
+      decidedAt: '2026-07-16T03:15:00.000Z',
+      knownAt: '2026-07-16T03:16:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-R2-1 ATTACK_R2_1: reject(v0, v1-bad) -> rollback(baseline=v1-bad, candidate=v0) must fail closed',
+  );
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T03:20:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
 
   await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
     ...baseDec,
@@ -13215,6 +13255,26 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
   }, 'independent-evaluator');
   assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T04:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v1-good');
 
+  // P0-R2-1 ATTACK_R2_2: Rollback targeting previously rejected v1-bad after valid adopt(v0 -> v1-good) -> REJECTED!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:u-attack-r2-2',
+      title: 'ATTACK_R2_2 Rollback to Rejected Candidate After Valid Adopt',
+      baselineVersionRef: 'gov:researcher:unit:v1-bad',
+      candidateVersionRef: 'gov:researcher:unit:v1-good',
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+      verdict: 'rollback',
+      rationale: 'Attempt to activate never-active rejected v1-bad via rollback from v1-good',
+      decidedAt: '2026-07-16T04:15:00.000Z',
+      knownAt: '2026-07-16T04:16:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-R2-1 ATTACK_R2_2: rollback(baseline=v1-bad, candidate=v1-good) must fail closed',
+  );
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T04:20:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v1-good');
+
   await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
     ...baseDec,
     decisionId: 'gov:dec:u-rollback',
@@ -13228,6 +13288,107 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     knownAt: '2026-07-16T05:01:00.000Z',
   }, 'independent-evaluator');
   assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T05:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  // P0-R2-1 Legitimate Chained Rollback: adopt(c0 -> c1) -> adopt(c1 -> c2) -> reject skip(c2 -> c0) -> rollback(c2 -> c1) -> rollback(c1 -> c0)!
+  const chainFam = 'chain_rb_fam';
+  const c0Id = 'gov:researcher:chain:c0';
+  const c1Id = 'gov:researcher:chain:c1';
+  const c2Id = 'gov:researcher:chain:c2';
+  const polC2 = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v2_chained' });
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: c0Id,
+    title: 'Chain Baseline c0',
+    family: chainFam,
+    status: 'active',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  }, 'independent-evaluator');
+  await registerCand(c1Id, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], chainFam, c0Id);
+  await registerCand(c2Id, polC2, cleanLineage(), '2026-06-22T01:00:00.000Z', [priorDirId], chainFam, c1Id);
+  const c0Eff = await recordTrajAndEff('ch-c0', c0Id, { gross: 10.0, validCount: 2, falsifiedCount: 6, repFail: 4, ortho: 1.0 });
+  const c1Eff = await recordTrajAndEff('ch-c1', c1Id, { gross: 14.0, validCount: 4, falsifiedCount: 4, preEval: 2, repFail: 2, ortho: 3.0 });
+  const c2Eff = await recordTrajAndEff('ch-c2', c2Id, { gross: 18.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0 });
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-adopt-c1',
+    title: 'Chain Adopt c0 -> c1',
+    family: chainFam,
+    baselineVersionRef: c0Id,
+    candidateVersionRef: c1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    verdict: 'adopt',
+    rationale: 'Chained adopt step 1',
+    decidedAt: '2026-07-16T06:00:00.000Z',
+    knownAt: '2026-07-16T06:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c1Id);
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-adopt-c2',
+    title: 'Chain Adopt c1 -> c2',
+    family: chainFam,
+    baselineVersionRef: c1Id,
+    candidateVersionRef: c2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+    verdict: 'adopt',
+    rationale: 'Chained adopt step 2',
+    decidedAt: '2026-07-16T06:10:00.000Z',
+    knownAt: '2026-07-16T06:11:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:15:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c2Id);
+  // Skipping intermediate baseline (c2 -> c0 directly) must fail closed
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:ch-skip-c0',
+      title: 'Invalid Skip Rollback c2 -> c0',
+      family: chainFam,
+      baselineVersionRef: c0Id,
+      candidateVersionRef: c2Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+      verdict: 'rollback',
+      rationale: 'Must unwind to exact replaced baseline c1 first',
+      decidedAt: '2026-07-16T06:20:00.000Z',
+      knownAt: '2026-07-16T06:21:00.000Z',
+    }, evalCtx()),
+    false,
+    'Skipping intermediate baseline in chained rollback (c2 -> c0) must fail closed',
+  );
+  // Unwind c2 -> c1 -> c0 cleanly!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-rb-c2-c1',
+    title: 'Chain Rollback c2 -> c1',
+    family: chainFam,
+    baselineVersionRef: c1Id,
+    candidateVersionRef: c2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+    verdict: 'rollback',
+    rationale: 'Chained rollback step 1 (c2 -> c1)',
+    decidedAt: '2026-07-16T06:25:00.000Z',
+    knownAt: '2026-07-16T06:26:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:30:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c1Id);
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-rb-c1-c0',
+    title: 'Chain Rollback c1 -> c0',
+    family: chainFam,
+    baselineVersionRef: c0Id,
+    candidateVersionRef: c1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    verdict: 'rollback',
+    rationale: 'Chained rollback step 2 (c1 -> c0)',
+    decidedAt: '2026-07-16T06:35:00.000Z',
+    knownAt: '2026-07-16T06:36:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:40:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c0Id);
 
   // P0-1 Bi-temporal > 32 GOVERNED transitions (36 transitions = 18 adopt + 18 rollback cycles via RecordImprovementDecision, ZERO statusLedgerJson!)
   const histFam = 'hist36_gov_fam';

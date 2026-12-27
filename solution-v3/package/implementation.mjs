@@ -8502,6 +8502,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (!evalSplitDoc) return false;
     const esp = evalSplitDoc.properties ?? {};
     if (hasRestrictedMarkingGuard(esp)) return false;
+    if (esp.frozen !== true) return false;
     if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(esp.role)) return false;
     if (esp.datasetFamily && esp.datasetFamily !== cleanDatasetFamily) return false;
     if (!esp.datasetFamily) return false;
@@ -8798,6 +8799,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       allStudies,
       allTrajectories,
       allEfficiencies,
+      allDecisions,
     ] = await Promise.all([
       tryReadGuard(objects, { type: 'Study', id: cleanStudy }),
       tryReadGuard(objects, baselineEfficiency),
@@ -8810,6 +8812,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       queryAllGuard(objects, { type: 'Study' }),
       queryAllGuard(objects, { type: 'ResearchTrajectory' }),
       queryAllGuard(objects, { type: 'ResearchEfficiency' }),
+      queryAllGuard(objects, { type: 'ImprovementDecision' }),
     ]);
 
     if (!studyDoc || !baseEffDoc || !candEffDoc) return false;
@@ -8892,6 +8895,39 @@ function createGuards({ machineryTransitions = {} } = {}) {
     } else if (verdict === 'rollback') {
       if (cvp.status !== 'active' || bvp.status !== 'retired') return false;
       if (decidedMs <= baseUpdMs || decidedMs <= candUpdMs) return false;
+
+      // P0-R2-1: Enforce ImprovementDecision lineage on rollback!
+      // A rollback may ONLY unwind the most recent prior `adopt(cleanBaseVer -> cleanCandVer)` in the same family,
+      // and a rejected candidate can NEVER become the target of a rollback (closes 2-step `reject -> rollback` hijack!).
+      const priorFamilyDecisions = [];
+      for (const d of allDecisions ?? []) {
+        const dp = d?.properties ?? d;
+        if (!dp || dp.family !== cleanFamily) continue;
+        const dMs = Date.parse(dp.decidedAt ?? '');
+        if (!Number.isFinite(dMs)) return false;
+        if (dMs < decidedMs) {
+          priorFamilyDecisions.push({ dp, dMs });
+        }
+      }
+      // Defense-in-depth: never allow rolling back to any version that was previously rejected!
+      if (priorFamilyDecisions.some(({ dp }) => dp.verdict === 'reject' && dp.candidateVersionRef === cleanBaseVer)) {
+        return false;
+      }
+      // Require an unambiguous latest prior `adopt` that activated `cleanCandVer` by replacing `cleanBaseVer`
+      const priorAdoptsForCand = priorFamilyDecisions.filter(
+        ({ dp }) => dp.verdict === 'adopt' && dp.candidateVersionRef === cleanCandVer,
+      );
+      if (priorAdoptsForCand.length === 0) return false;
+      const maxAdoptMs = Math.max(...priorAdoptsForCand.map((x) => x.dMs));
+      const latestAdopts = priorAdoptsForCand.filter((x) => x.dMs === maxAdoptMs);
+      const distinctBaselines = new Set(latestAdopts.map((x) => x.dp.baselineVersionRef));
+      if (distinctBaselines.size !== 1) return false;
+      const latestAdopt = latestAdopts[0];
+      if (latestAdopt.dp.baselineVersionRef !== cleanBaseVer) return false;
+      // Reject stale adopt replay if `cleanCandVer` was already rolled back at or after that adopt
+      if (priorFamilyDecisions.some(({ dp, dMs }) => dp.verdict === 'rollback' && dp.candidateVersionRef === cleanCandVer && dMs >= maxAdoptMs)) {
+        return false;
+      }
     }
 
     // Equal-Budget Parity Verification (across baselineEff, candidateEff, and every referenced trajectory!)

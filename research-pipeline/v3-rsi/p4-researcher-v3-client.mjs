@@ -218,6 +218,7 @@ export async function runIsolatedP4Gate1ContractProof({
   const futureDirId = 'gov:dir:p4-synth-future-lesson';
   const sealedSplitId = 'gov:split:p4-synth-sealed-holdout';
   const unseenJulySplitId = 'gov:split:p4-unseen-july';
+  const unfrozenSplitId = 'gov:split:p4-unfrozen-probe';
   const nextRoundSplitId = 'gov:split:p4-next-round';
   const boundaryId = 'gov:boundary:p4-synth-gate1-dataset';
   const benchmarkId = 'p4-synth-unseen-bench-v1';
@@ -278,6 +279,21 @@ export async function runIsolatedP4Gate1ContractProof({
     rangeFrom: '2026-07-01T00:00:00.000Z',
     rangeTo: '2026-07-15T00:00:00.000Z',
     rule: 'Unmarked synthetic non-overlapping eval window (>=24h purge clear of sealed holdout)',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: '2026-06-20T00:00:00.000Z',
+  });
+
+  await research.apply('RegisterValidationSplit', {
+    splitId: unfrozenSplitId,
+    title: 'P4 Synthetic Unfrozen Split (P2-R2-1 negative probe)',
+    studyRef: studyId,
+    datasetFamily,
+    role: 'inner_dev',
+    frozen: false,
+    rangeFrom: '2026-07-01T00:00:00.000Z',
+    rangeTo: '2026-07-15T00:00:00.000Z',
+    rule: 'Unfrozen split that must be rejected by CanRecordResearchTrajectory',
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     markings: [],
     knownAt: '2026-06-20T00:00:00.000Z',
@@ -938,6 +954,16 @@ export async function runIsolatedP4Gate1ContractProof({
     (err) => err.status === 409,
     'P1-3 Live Docker: Window-mismatched evalSplitRef must fail closed 409',
   );
+  // P2-R2-1 Live Docker: Unfrozen ValidationSplit (frozen: false) -> HTTP 409!
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...liveRun1.trajectory,
+      trajectoryId: 'gov:traj:p4-p2-r2-1-unfrozen-split',
+      evalSplitRef: unfrozenSplitId,
+    }),
+    (err) => err.status === 409,
+    'P2-R2-1 Live Docker: Unfrozen evalSplitRef (frozen: false) must fail closed 409',
+  );
 
   // Helper to record synthetic trajectories & efficiency for a candidate across all 3 equal-budget seeds
   const recordSeedSuite = async ({ versionRef, policySpec, prefix, baseTrials = 0, overrideTrialsPlanned = null }) => {
@@ -1184,7 +1210,7 @@ export async function runIsolatedP4Gate1ContractProof({
     );
   }
 
-  // 4B. UNFORCED REJECT of v1_bad -> next-round live runner STILL resolves & runs v0!
+  // 4B. UNFORCED REJECT of v1_bad -> ATTACK_R2_1 rejected 409 -> next-round live runner STILL resolves & runs v0!
   await evaluator.apply('RecordImprovementDecision', {
     decisionId: 'gov:dec:p4-reject-v1-bad',
     title: 'Reject Regressed Candidate v1_bad',
@@ -1203,6 +1229,36 @@ export async function runIsolatedP4Gate1ContractProof({
     decidedAt: '2026-07-16T03:10:00.000Z',
     knownAt: '2026-07-16T03:11:00.000Z',
   });
+
+  // P0-R2-1 Live Docker ATTACK_R2_1: 2-step reject(v0, v1_bad) -> rollback(baseline=v1_bad, candidate=v0) promotion hijack -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-attack-r2-1-reject-rollback',
+      title: 'ATTACK_R2_1 Reject-Then-Rollback Promotion Hijack',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v1BadId,
+      candidateVersionRef: v0Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      verdict: 'rollback',
+      rationale: 'Attempt to hijack active status for rejected v1_bad by rolling back bootstrap v0',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T03:20:00.000Z',
+      knownAt: '2026-07-16T03:21:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-R2-1 Live Docker ATTACK_R2_1: reject -> rollback promotion hijack must fail closed 409',
+  );
+  const resolvedAfterAttackR21 = await research.call('ResolveActiveResearcherVersion', {
+    family: mainFamily,
+    asOf: '2026-07-16T03:25:00.000Z',
+    datasetFamily,
+  });
+  assert.equal(resolvedAfterAttackR21.versionId, v0Id, 'After blocked ATTACK_R2_1, active version MUST remain v0');
 
   const liveRunAfterReject = executeNextRoundFromLiveOntology({
     foundryUrl,
@@ -1278,6 +1334,36 @@ export async function runIsolatedP4Gate1ContractProof({
 
   const adoptedWinnerId = adoptRace[0].status === 'fulfilled' ? v1GoodId : v1Race2Id;
   const adoptedWinnerEffId = adoptRace[0].status === 'fulfilled' ? goodSuite.effId : race2Suite.effId;
+
+  // P0-R2-1 Live Docker ATTACK_R2_2: Rollback targeting rejected v1_bad after valid adopt(v0 -> adoptedWinner) -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-attack-r2-2-rollback-to-rejected',
+      title: 'ATTACK_R2_2 Rollback Targeting Rejected Candidate After Valid Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v1BadId,
+      candidateVersionRef: adoptedWinnerId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: adoptedWinnerEffId },
+      verdict: 'rollback',
+      rationale: 'Attempt to activate never-active rejected v1_bad via rollback after adopt',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T04:15:00.000Z',
+      knownAt: '2026-07-16T04:16:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-R2-1 Live Docker ATTACK_R2_2: rollback targeting rejected v1_bad after valid adopt must fail closed 409',
+  );
+  const resolvedAfterAttackR22 = await research.call('ResolveActiveResearcherVersion', {
+    family: mainFamily,
+    asOf: '2026-07-16T04:20:00.000Z',
+    datasetFamily,
+  });
+  assert.equal(resolvedAfterAttackR22.versionId, adoptedWinnerId, 'After blocked ATTACK_R2_2, active version MUST remain adoptedWinnerId');
 
   // LIVE NEXT-ROUND RUN #3 (after adopt): zero hardcoded version flag -> deterministically switches to adopted v1!
   const liveRunAfterAdopt = executeNextRoundFromLiveOntology({
@@ -1366,6 +1452,231 @@ export async function runIsolatedP4Gate1ContractProof({
   assert.equal(pitBeforeAdopt.versionId, v0Id);
   assert.equal(pitDuringAdopt.versionId, adoptedWinnerId);
   assert.equal(pitAfterRollback.versionId, v0Id);
+
+  // 4D-2. LIVE DOCKER LEGITIMATE CHAINED ROLLBACK: adopt(c0 -> c1) -> adopt(c1 -> c2) -> reject skip(c2 -> c0) 409 -> rollback(c2 -> c1) 200 -> rollback(c1 -> c0) 200!
+  const chainFamily = 'p4_chain_rollback_family';
+  const chainC0Id = 'gov:researcher:p4-chain:c0';
+  const chainC1Id = 'gov:researcher:p4-chain:c1';
+  const chainC2Id = 'gov:researcher:p4-chain:c2';
+  const chainC0Pol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'chain_c0' });
+  const chainC1Pol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'chain_c1' });
+  const chainC2Pol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'chain_c2' });
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: chainC0Id,
+    title: 'Chain Rollback Baseline c0',
+    family: chainFamily,
+    status: 'active',
+    policySpecJson: chainC0Pol,
+    configDigest: computeResearcherConfigDigest(chainC0Pol),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage,
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  });
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: chainC1Id,
+    title: 'Chain Rollback Candidate c1',
+    family: chainFamily,
+    parentVersionRef: chainC0Id,
+    status: 'candidate',
+    policySpecJson: chainC1Pol,
+    configDigest: computeResearcherConfigDigest(chainC1Pol),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-06-22T00:30:00.000Z',
+    knownAt: '2026-06-22T00:30:00.000Z',
+    effectiveAt: '2026-06-22T00:30:00.000Z',
+    updatedAt: '2026-06-22T00:30:00.000Z',
+  });
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: chainC2Id,
+    title: 'Chain Rollback Candidate c2',
+    family: chainFamily,
+    parentVersionRef: chainC1Id,
+    status: 'candidate',
+    policySpecJson: chainC2Pol,
+    configDigest: computeResearcherConfigDigest(chainC2Pol),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-06-22T00:45:00.000Z',
+    knownAt: '2026-06-22T00:45:00.000Z',
+    effectiveAt: '2026-06-22T00:45:00.000Z',
+    updatedAt: '2026-06-22T00:45:00.000Z',
+  });
+  const recordChainEff = async (verRef, tag, { gross, validCount, falsifiedCount, preEval, repFail, ortho }) => {
+    const fee = 6.0;
+    const slip = 2.0;
+    const net = Number((gross - fee - slip).toFixed(6));
+    const traj = {
+      trajectoryId: `gov:traj:p4-chain-${tag}`,
+      title: `Chain Rollback Traj ${tag}`,
+      studyRef: studyId,
+      researcherVersionRef: verRef,
+      datasetFamily,
+      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+      datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
+      evalSplitRef: unseenJulySplitId,
+      evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
+      evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      seed: seeds[0],
+      trialsPlanned: 8,
+      trialsExecuted: 8,
+      validCount,
+      falsifiedCount,
+      preEvalEliminatedCount: preEval,
+      repeatedFailureCount: repFail,
+      cpuSecondsUsed: 10.0,
+      cpuSecondsCap: 30.0,
+      wallClockSecondsUsed: 12.0,
+      wallClockSecondsCap: 45.0,
+      stopReason: 'completed_queue',
+      costAccountingJson: JSON.stringify({
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: gross,
+        feeBps: fee,
+        slippageBps: slip,
+        totalCostBps: 8.0,
+        netReturnBps: net,
+        residualBps: 0,
+      }),
+      netReturnBps: net,
+      orthogonalizedIncrementalNetBps: ortho,
+      cumulativeTrialsDenominator: 8,
+      startedAt: '2026-07-16T01:00:00.000Z',
+      completedAt: '2026-07-16T01:05:00.000Z',
+      knownAt: '2026-07-16T01:06:00.000Z',
+    };
+    await research.apply('RecordResearchTrajectory', traj);
+    const effId = `gov:eff:p4-chain-${tag}`;
+    await evaluator.apply('RecordResearchEfficiency', buildEfficiencyInput({
+      efficiencyId: effId,
+      title: `Chain Rollback Eff ${tag}`,
+      studyRef: studyId,
+      researcherVersionRef: verRef,
+      baselineVersionRef: verRef === chainC0Id ? undefined : chainC0Id,
+      datasetFamily,
+      benchmarkId: 'p4-synth-chain-bench',
+      frozenProtocolDigest,
+      trajectories: [traj],
+      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      evaluatedAt: '2026-07-16T02:00:00.000Z',
+      knownAt: '2026-07-16T02:01:00.000Z',
+    }));
+    return effId;
+  };
+  const chainC0Eff = await recordChainEff(chainC0Id, 'c0', { gross: 10.0, validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 4, ortho: 1.0 });
+  const chainC1Eff = await recordChainEff(chainC1Id, 'c1', { gross: 14.0, validCount: 4, falsifiedCount: 4, preEval: 2, repFail: 2, ortho: 3.0 });
+  const chainC2Eff = await recordChainEff(chainC2Id, 'c2', { gross: 18.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0 });
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-chain-adopt-c1',
+    title: 'Live Chain Adopt c0 -> c1',
+    studyRef: studyId,
+    family: chainFamily,
+    datasetFamily,
+    benchmarkId: 'p4-synth-chain-bench',
+    frozenProtocolDigest,
+    baselineVersionRef: chainC0Id,
+    candidateVersionRef: chainC1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: chainC0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: chainC1Eff },
+    verdict: 'adopt',
+    rationale: 'Live Docker chained adopt step 1 (c0 -> c1)',
+    overlapAuditJson: overlapAuditOkJson,
+    decidedAt: '2026-07-16T05:10:00.000Z',
+    knownAt: '2026-07-16T05:11:00.000Z',
+  });
+  assert.equal((await research.call('ResolveActiveResearcherVersion', { family: chainFamily, asOf: '2026-07-16T05:12:00.000Z', datasetFamily })).versionId, chainC1Id);
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-chain-adopt-c2',
+    title: 'Live Chain Adopt c1 -> c2',
+    studyRef: studyId,
+    family: chainFamily,
+    datasetFamily,
+    benchmarkId: 'p4-synth-chain-bench',
+    frozenProtocolDigest,
+    baselineVersionRef: chainC1Id,
+    candidateVersionRef: chainC2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: chainC1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: chainC2Eff },
+    verdict: 'adopt',
+    rationale: 'Live Docker chained adopt step 2 (c1 -> c2)',
+    overlapAuditJson: overlapAuditOkJson,
+    decidedAt: '2026-07-16T05:15:00.000Z',
+    knownAt: '2026-07-16T05:16:00.000Z',
+  });
+  assert.equal((await research.call('ResolveActiveResearcherVersion', { family: chainFamily, asOf: '2026-07-16T05:17:00.000Z', datasetFamily })).versionId, chainC2Id);
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-chain-skip-c0',
+      title: 'Live Chain Invalid Skip Rollback c2 -> c0',
+      studyRef: studyId,
+      family: chainFamily,
+      datasetFamily,
+      benchmarkId: 'p4-synth-chain-bench',
+      frozenProtocolDigest,
+      baselineVersionRef: chainC0Id,
+      candidateVersionRef: chainC2Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: chainC0Eff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: chainC2Eff },
+      verdict: 'rollback',
+      rationale: 'Must fail closed because c2 replaced c1, not c0',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T05:20:00.000Z',
+      knownAt: '2026-07-16T05:21:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-R2-1 Live Docker: Skipping intermediate baseline in chained rollback (c2 -> c0) must fail closed 409',
+  );
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-chain-rb-c2-c1',
+    title: 'Live Chain Rollback c2 -> c1',
+    studyRef: studyId,
+    family: chainFamily,
+    datasetFamily,
+    benchmarkId: 'p4-synth-chain-bench',
+    frozenProtocolDigest,
+    baselineVersionRef: chainC1Id,
+    candidateVersionRef: chainC2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: chainC1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: chainC2Eff },
+    verdict: 'rollback',
+    rationale: 'Live Docker chained rollback step 1 (c2 -> c1)',
+    overlapAuditJson: overlapAuditOkJson,
+    decidedAt: '2026-07-16T05:25:00.000Z',
+    knownAt: '2026-07-16T05:26:00.000Z',
+  });
+  assert.equal((await research.call('ResolveActiveResearcherVersion', { family: chainFamily, asOf: '2026-07-16T05:27:00.000Z', datasetFamily })).versionId, chainC1Id);
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-chain-rb-c1-c0',
+    title: 'Live Chain Rollback c1 -> c0',
+    studyRef: studyId,
+    family: chainFamily,
+    datasetFamily,
+    benchmarkId: 'p4-synth-chain-bench',
+    frozenProtocolDigest,
+    baselineVersionRef: chainC0Id,
+    candidateVersionRef: chainC1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: chainC0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: chainC1Eff },
+    verdict: 'rollback',
+    rationale: 'Live Docker chained rollback step 2 (c1 -> c0)',
+    overlapAuditJson: overlapAuditOkJson,
+    decidedAt: '2026-07-16T05:30:00.000Z',
+    knownAt: '2026-07-16T05:31:00.000Z',
+  });
+  assert.equal((await research.call('ResolveActiveResearcherVersion', { family: chainFamily, asOf: '2026-07-16T05:32:00.000Z', datasetFamily })).versionId, chainC0Id);
 
   // 4E. POST-ROLLBACK LIVE DOCKER REGRESSIONS FOR ATTACK_1B (rolled_back revival) + ATTACK_3D + ATTACK_3B + ATTACK_3A
   const waitApplied = async (batchId) => {
