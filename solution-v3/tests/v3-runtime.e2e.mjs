@@ -402,7 +402,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 32);
+    assert.equal(applied.manifest.operations.objectViews.saved, 36);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -437,7 +437,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 32);
+    assert.equal(rerun.operations.objectViews.unchanged, 36);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -3174,7 +3174,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.revokedStalePreUpgradeGrantsCount, 17);
-    assert.equal(upgradeProof.installerActiveRbacProbes403Verified, '14/14');
+    assert.equal(upgradeProof.installerActiveRbacProbes403Verified, '42/42');
     assert.deepEqual(upgradeProof.liveHttpChecks.unauthorizedQueryFactorFactoryStatusHttpStatuses, {
       'trading-operations-agent': 403,
       'market-intelligence-agent': 403,
@@ -3241,5 +3241,75 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   } finally {
     p3Env.reset({ quiet: true });
     rmSync(p3Backups, { recursive: true, force: true });
+  }
+});
+
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 4f1df458->P4 upgrade', { timeout: 900_000 }, async () => {
+  env.reset({ quiet: true });
+  const {
+    runIsolatedP4Gate1ContractProof,
+    runOfficialMainline4f1df458ToP4UpgradeProof,
+  } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
+
+  // Solo throwaway Compose stack so at most ONE Compose stack runs at a time inside Docker Desktop's VM.
+  const p4Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p4-e2e-backups-'));
+  const p4Env = environment('monday-foundry-v3-p4-e2e', 3494, { backups: p4Backups });
+  try {
+    p4Env.reset({ quiet: true });
+    await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
+
+    // 1. Official in-place upgrade from origin/main @ 4f1df458 -> P4 HEAD (42/42 restrictedFunctions 403 probes + zero regressions)
+    const upgradeProof = await runOfficialMainline4f1df458ToP4UpgradeProof({
+      env: p4Env,
+      project: p4Env.project,
+      port: p4Env.port,
+      unifiedClient,
+    });
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_4f1df458_proof.v1');
+    assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
+    assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
+    assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
+    assert.equal(upgradeProof.zeroRegressionsVerified, true);
+
+    // 2. Full synthetic P4 Gate-1 contract proof on isolated live Docker MondayV3
+    const [opTok, resTok, evalTok, opsTok, mktTok, riskTok, depTok] = await Promise.all([
+      p4Env.token('operator'),
+      p4Env.token('research-agent'),
+      p4Env.token('independent-evaluator'),
+      p4Env.token('trading-operations-agent'),
+      p4Env.token('market-intelligence-agent'),
+      p4Env.token('portfolio-risk-agent'),
+      p4Env.token('strategy-deployment-agent'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p4Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP4Gate1ContractProof({
+      foundryUrl: p4Env.base,
+      researchToken: resTok,
+      organization: 'monday',
+      ontology: 'MondayV3',
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      tradingOps: mk(opsTok),
+      marketIntel: mk(mktTok),
+      portfolioRisk: mk(riskTok),
+      strategyDeploy: mk(depTok),
+    });
+    assert.equal(proof.schema, 'monday.v3.p4_gate1_synthetic_contract_proof.v1');
+    assert.equal(proof.isSyntheticContractFixture, true);
+    assert.equal(proof.bitemporalTransitionsVerified, 35);
+    assert.equal(proof.singleActiveConcurrencyVerified, true);
+    assert.equal(proof.antiOverlapAndCausalityRejectionsVerified, 5);
+    assert.equal(proof.lifecycleRejectAdoptRollbackVerified, true);
+    assert.equal(proof.rbacAndMacZeroTaintVerified, true);
+    assert.equal(proof.rawJsonParityVerified, true);
+  } finally {
+    p4Env.reset({ quiet: true });
+    rmSync(p4Backups, { recursive: true, force: true });
   }
 });

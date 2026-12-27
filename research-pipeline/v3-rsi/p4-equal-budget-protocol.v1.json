@@ -1,0 +1,59 @@
+{
+  "schema": "monday.v3.p4_equal_budget_protocol.v1",
+  "version": "1.0.0",
+  "gateMode": "gate1_pure_code_and_synthetic_contract_only",
+  "realDataExecutionAuthorized": false,
+  "unseenTaskAndSourceIndependence": {
+    "minPurgeHours": 24,
+    "requireStrictPreWindowFeedbackCausality": true,
+    "causalityRule": "Every directive, study, factor factory run, evaluation report, and consumed interval in candidateVersion.feedbackLineageJson or addressedDirectiveRefsJson MUST satisfy knownAt <= evalCoverageFrom AND knownAt <= decidedAt.",
+    "overlapRule": "Evaluation label coverage [evalCoverageFrom, evalCoverageTo + evalLabelHorizonHours] with >= 24h purge margin MUST have zero overlap with any prior consumed interval on the same datasetSourceDigest, any transitive feedback lineage split, or any active ProtectedWindowBoundary window.",
+    "missingEvidencePolicy": "fail_closed_409_missing_independence_evidence",
+    "forbiddenDisqualifiedWindows": [
+      {
+        "sourceDigestPrefix": "ab8290ad",
+        "windowDescription": "Bybit 1h bars 1464..2159 (including sub-slice 1704..2159 already consumed by P2/P3 factor discovery and inner_dev evaluation)",
+        "reason": "100% overlap with P2/P3 consumed research window"
+      }
+    ],
+    "forbiddenMonolithicShardDigests": [
+      "955cf24264f478d5e4306cc44b4870b5c0c98830d6f0009b42718f54f85a6f33"
+    ],
+    "sealedHoldoutFloorUtc": "2026-09-01T00:00:00.000Z"
+  },
+  "equalBudgetCaps": {
+    "seeds": [
+      "p4-synth-seed-101",
+      "p4-synth-seed-202",
+      "p4-synth-seed-303"
+    ],
+    "maxCandidatesPerSeed": 12,
+    "trialsPlannedPerSeed": 8,
+    "cpuSecondsCapPerSeed": 30.0,
+    "wallClockSecondsCapPerSeed": 45.0,
+    "allowedStopReasons": [
+      "completed_queue",
+      "budget_exhausted",
+      "wall_timeout",
+      "fail_closed_gate_error"
+    ]
+  },
+  "costAccountingContract": {
+    "grossAccountingBasis": "pre_all_costs",
+    "identityFormula": "grossReturnBps - feeBps - slippageBps == netReturnBps",
+    "maxResidualAbs": 1e-6,
+    "requireZeroResidual": true,
+    "requireMonotonicCumulativeTrialsDenominator": true
+  },
+  "independentEvaluatorThresholds": {
+    "zeroForcedPromotion": true,
+    "minAbsoluteNetReturnBps": 0.0,
+    "minNetLiftBps": 2.0,
+    "requireNonRegressingOrthogonalizedIncrementalNetBps": true,
+    "requireNonRegressingRepeatedFailureRate": true,
+    "minRepeatedFailureReductionAbs": 0.05,
+    "minValidYieldLiftFallback": 0.05,
+    "maxWallClockRatio": 1.25,
+    "metricDriftTolerance": 1e-5
+  }
+}

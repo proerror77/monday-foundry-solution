@@ -568,6 +568,16 @@ const V3_DOMAIN_RELATIONS = [
     "sourceBacked": false
   },
   {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "improvementDecisionRef",
+    "link": "OperationalReviewImprovementDecision",
+    "name": "improvementDecision",
+    "to": "ImprovementDecision",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
     "domain": "Research",
     "type": "Study",
     "key": "addressedDirectiveRefs",
@@ -824,6 +834,66 @@ const V3_DOMAIN_RELATIONS = [
     "link": "FactorFactoryRunStudy",
     "name": "study",
     "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ResearcherVersion",
+    "key": "parentVersionRef",
+    "link": "ResearcherVersionParent",
+    "name": "parentVersion",
+    "to": "ResearcherVersion",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ResearchTrajectory",
+    "key": "studyRef",
+    "link": "ResearchTrajectoryStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ResearchEfficiency",
+    "key": "studyRef",
+    "link": "ResearchEfficiencyStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ImprovementDecision",
+    "key": "studyRef",
+    "link": "ImprovementDecisionStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ImprovementDecision",
+    "key": "baselineEfficiencyRef",
+    "link": "ImprovementDecisionBaseEff",
+    "name": "baselineEfficiency",
+    "to": "ResearchEfficiency",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "ImprovementDecision",
+    "key": "candidateEfficiencyRef",
+    "link": "ImprovementDecisionCandEff",
+    "name": "candidateEfficiency",
+    "to": "ResearchEfficiency",
     "many": false,
     "sourceBacked": false
   },
@@ -3468,9 +3538,873 @@ function compareFactorCombinedStateEvents(a, b) {
     || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState);
 }
 
+// --- researcher-improvement-validator.mjs ---
+// Pure, zero-import MondayV3 P4 Researcher Self-Improvement validator, canonicalizer,
+// efficiency recomputation, anti-overlap / anti-feedback-leakage / anti-future-knowledge engine,
+// and pre-registered adoption threshold evaluator.
+// Bundled verbatim into `solution-v3/package/implementation.mjs` by `scripts/build.mjs`.
+
+
+
+const RESEARCHER_VERSION_STATUSES = new Set([
+  'candidate',
+  'active',
+  'retired',
+  'rolled_back',
+]);
+
+const RESEARCH_TRAJECTORY_STOP_REASONS = new Set([
+  'completed_queue',
+  'budget_exhausted',
+  'wall_timeout',
+  'fail_closed_gate_error',
+]);
+
+const IMPROVEMENT_DECISION_VERDICTS = new Set([
+  'adopt',
+  'reject',
+  'rollback',
+]);
+
+const P4_MIN_PURGE_HOURS = 24;
+const P4_MAX_DIRECTIVE_REFS = 64;
+const P4_MAX_CONSUMED_INTERVALS = 256;
+const P4_MAX_TRAJECTORIES_PER_EFFICIENCY = 64;
+const P4_SHA256_RE = /^[a-f0-9]{64}$/;
+const P4_COMMIT_SHA_RE = /^[a-f0-9]{7,64}$/;
+const P4_STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const P4_LOCAL_PATH_RE = /(?:^|[\s"'`])(?:\/Users\/|\/home\/|[A-Za-z]:\\Users\\)/;
+
+const P4_ADOPTION_THRESHOLDS = Object.freeze({
+  minNetLiftBps: 2.0,
+  minAbsoluteNetReturnBps: 0.0,
+  minRepeatedFailureReductionAbs: 0.05,
+  minValidYieldLiftFallback: 0.05,
+  maxWallClockRatio: 1.25,
+  maxCostResidualAbs: 1e-6,
+  metricDriftTolerance: 1e-5,
+});
+
+function isStrictIsoP4(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!P4_STRICT_ISO_UTC_RE.test(trimmed)) return false;
+  return Number.isFinite(Date.parse(trimmed));
+}
+
+function normIsoP4(raw) {
+  return new Date(Date.parse(String(raw).trim())).toISOString();
+}
+
+function roundP4(val, digits = 6) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return Number.NaN;
+  const factor = 10 ** digits;
+  const r = Math.round(val * factor) / factor;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function canonicalizeJsonStringP4(raw) {
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  return canonicalJsonBoundary(parsed);
+}
+
+function computeResearcherConfigDigest(policySpecJson) {
+  return sha256HexBoundary(canonicalizeJsonStringP4(policySpecJson));
+}
+
+function computeResearchTrajectoryDigest(payload) {
+  return sha256HexBoundary(canonicalJsonBoundary({
+    schema: 'monday.v3.research_trajectory.v1',
+    trajectoryId: payload.trajectoryId,
+    studyRef: payload.studyRef,
+    researcherVersionRef: payload.researcherVersionRef,
+    factoryRunRef: payload.factoryRunRef ?? null,
+    datasetFamily: payload.datasetFamily,
+    datasetSourceDigest: payload.datasetSourceDigest,
+    datasetSourceUri: payload.datasetSourceUri,
+    evalSplitRef: payload.evalSplitRef,
+    evalLabelRangeFrom: payload.evalLabelRangeFrom,
+    evalLabelRangeTo: payload.evalLabelRangeTo,
+    evalLabelHorizonHours: payload.evalLabelHorizonHours,
+    evalPurgeHours: payload.evalPurgeHours,
+    seed: payload.seed,
+    trialsPlanned: payload.trialsPlanned,
+    trialsExecuted: payload.trialsExecuted,
+    validCount: payload.validCount,
+    falsifiedCount: payload.falsifiedCount,
+    preEvalEliminatedCount: payload.preEvalEliminatedCount,
+    repeatedFailureCount: payload.repeatedFailureCount,
+    cpuSecondsUsed: payload.cpuSecondsUsed,
+    cpuSecondsCap: payload.cpuSecondsCap,
+    wallClockSecondsUsed: payload.wallClockSecondsUsed,
+    wallClockSecondsCap: payload.wallClockSecondsCap,
+    stopReason: payload.stopReason,
+    costAccounting: payload.costAccounting,
+    netReturnBps: payload.netReturnBps,
+    orthogonalizedIncrementalNetBps: payload.orthogonalizedIncrementalNetBps,
+    cumulativeTrialsDenominator: payload.cumulativeTrialsDenominator,
+    startedAt: payload.startedAt,
+    completedAt: payload.completedAt,
+    knownAt: payload.knownAt,
+  }));
+}
+
+function computeResearchEfficiencyDigest(payload) {
+  return sha256HexBoundary(canonicalJsonBoundary({
+    schema: 'monday.v3.research_efficiency.v1',
+    efficiencyId: payload.efficiencyId,
+    studyRef: payload.studyRef,
+    researcherVersionRef: payload.researcherVersionRef,
+    baselineVersionRef: payload.baselineVersionRef ?? null,
+    datasetFamily: payload.datasetFamily,
+    benchmarkId: payload.benchmarkId,
+    frozenProtocolDigest: payload.frozenProtocolDigest,
+    trajectoryRefs: payload.trajectoryRefs,
+    datasetSourceDigest: payload.datasetSourceDigest,
+    evalCoverageFrom: payload.evalCoverageFrom,
+    evalCoverageTo: payload.evalCoverageTo,
+    evalLabelHorizonHours: payload.evalLabelHorizonHours,
+    evalPurgeHours: payload.evalPurgeHours,
+    seedCount: payload.seedCount,
+    totalTrialsExecuted: payload.totalTrialsExecuted,
+    validYieldPerTrial: payload.validYieldPerTrial,
+    validYieldPerCpuSec: payload.validYieldPerCpuSec,
+    repeatedFailureRate: payload.repeatedFailureRate,
+    preEvalWasteRate: payload.preEvalWasteRate,
+    meanNetReturnBps: payload.meanNetReturnBps,
+    meanOrthogonalizedIncrementalNetBps: payload.meanOrthogonalizedIncrementalNetBps,
+    totalCpuSeconds: payload.totalCpuSeconds,
+    totalWallClockSeconds: payload.totalWallClockSeconds,
+    cumulativeTrialsDenominator: payload.cumulativeTrialsDenominator,
+    evaluatedAt: payload.evaluatedAt,
+    knownAt: payload.knownAt,
+  }));
+}
+
+function computeImprovementDecisionDigest(payload) {
+  return sha256HexBoundary(canonicalJsonBoundary({
+    schema: 'monday.v3.improvement_decision.v1',
+    decisionId: payload.decisionId,
+    studyRef: payload.studyRef,
+    family: payload.family,
+    datasetFamily: payload.datasetFamily,
+    benchmarkId: payload.benchmarkId,
+    frozenProtocolDigest: payload.frozenProtocolDigest,
+    baselineVersionRef: payload.baselineVersionRef,
+    candidateVersionRef: payload.candidateVersionRef,
+    baselineEfficiencyRef: payload.baselineEfficiencyRef,
+    candidateEfficiencyRef: payload.candidateEfficiencyRef,
+    verdict: payload.verdict,
+    rationale: payload.rationale,
+    overlapAudit: payload.overlapAudit,
+    decidedAt: payload.decidedAt,
+    knownAt: payload.knownAt,
+  }));
+}
+
+function validateResearcherPolicySpecJson(raw) {
+  if (typeof raw !== 'string' || raw.length < 2 || raw.length > 65536) {
+    return { ok: false, reason: 'invalid_policy_spec_json_length' };
+  }
+  if (P4_LOCAL_PATH_RE.test(raw)) {
+    return { ok: false, reason: 'local_path_forbidden_in_policy_spec' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'malformed_policy_spec_json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'policy_spec_must_be_object' };
+  }
+  if (Object.keys(parsed).length === 0 || Object.keys(parsed).length > 64) {
+    return { ok: false, reason: 'policy_spec_key_count_invalid' };
+  }
+  if (detectInlineMatrixOrWeightBlob(parsed)) {
+    return { ok: false, reason: 'inline_blob_forbidden_in_policy_spec' };
+  }
+  if (typeof parsed.policySchema !== 'string' || !parsed.policySchema.trim()) {
+    return { ok: false, reason: 'missing_policy_schema' };
+  }
+  const canonicalJsonStr = canonicalJsonBoundary(parsed);
+  return {
+    ok: true,
+    value: parsed,
+    canonicalJson: canonicalJsonStr,
+    configDigest: sha256HexBoundary(canonicalJsonStr),
+  };
+}
+
+function validateAddressedDirectiveRefsJson(raw) {
+  if (typeof raw !== 'string' || raw.length < 2 || raw.length > 16384) {
+    return { ok: false, reason: 'invalid_addressed_directive_refs_json' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'malformed_addressed_directive_refs_json' };
+  }
+  if (!Array.isArray(parsed) || parsed.length > P4_MAX_DIRECTIVE_REFS) {
+    return { ok: false, reason: 'addressed_directive_refs_must_be_bounded_array' };
+  }
+  const seen = new Set();
+  const clean = [];
+  for (const item of parsed) {
+    if (typeof item !== 'string' || !item.trim() || item.trim().length > 200) {
+      return { ok: false, reason: 'invalid_directive_ref_entry' };
+    }
+    const id = item.trim();
+    if (seen.has(id)) return { ok: false, reason: 'duplicate_directive_ref_entry' };
+    seen.add(id);
+    clean.push(id);
+  }
+  clean.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    ok: true,
+    refs: clean,
+    canonicalJson: JSON.stringify(clean),
+  };
+}
+
+function validateFeedbackLineageJson(raw, { requireCompleteForAdoption = false } = {}) {
+  if (typeof raw !== 'string' || raw.length < 2 || raw.length > 65536) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+  if (P4_LOCAL_PATH_RE.test(raw)) {
+    return { ok: false, reason: 'local_path_forbidden_in_feedback_lineage' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+  if (detectInlineMatrixOrWeightBlob(parsed)) {
+    return { ok: false, reason: 'inline_blob_forbidden_in_feedback_lineage' };
+  }
+  const datasetFamily = typeof parsed.datasetFamily === 'string' && parsed.datasetFamily.trim()
+    ? parsed.datasetFamily.trim()
+    : null;
+  if (!datasetFamily) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+
+  const parseIdList = (arr, fieldName) => {
+    if (!Array.isArray(arr) || arr.length > 128) return { ok: false, reason: `invalid_${fieldName}` };
+    const set = new Set();
+    for (const v of arr) {
+      if (typeof v !== 'string' || !v.trim() || v.trim().length > 200) {
+        return { ok: false, reason: `invalid_${fieldName}_entry` };
+      }
+      set.add(v.trim());
+    }
+    return { ok: true, values: [...set].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
+  };
+
+  const studyRefs = parseIdList(parsed.studyRefs, 'studyRefs');
+  const factoryRunRefs = parseIdList(parsed.factoryRunRefs, 'factoryRunRefs');
+  const evaluationReportRefs = parseIdList(parsed.evaluationReportRefs, 'evaluationReportRefs');
+  const directiveRefs = parseIdList(parsed.directiveRefs, 'directiveRefs');
+  if (!studyRefs.ok || !factoryRunRefs.ok || !evaluationReportRefs.ok || !directiveRefs.ok) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+
+  if (!Array.isArray(parsed.consumedIntervals) || parsed.consumedIntervals.length > P4_MAX_CONSUMED_INTERVALS) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+  const normalizedIntervals = [];
+  for (const iv of parsed.consumedIntervals) {
+    if (!iv || typeof iv !== 'object' || Array.isArray(iv)) {
+      return { ok: false, reason: 'missing_independence_evidence' };
+    }
+    const digest = typeof iv.datasetSourceDigest === 'string' ? iv.datasetSourceDigest.trim().toLowerCase() : '';
+    if (!P4_SHA256_RE.test(digest)) {
+      return { ok: false, reason: 'missing_independence_evidence' };
+    }
+    if (!isStrictIsoP4(iv.rangeFrom) || !isStrictIsoP4(iv.rangeTo) || !isStrictIsoP4(iv.knownAt)) {
+      return { ok: false, reason: 'missing_independence_evidence' };
+    }
+    const fromMs = Date.parse(iv.rangeFrom.trim());
+    const toMs = Date.parse(iv.rangeTo.trim());
+    const knownMs = Date.parse(iv.knownAt.trim());
+    if (fromMs >= toMs) {
+      return { ok: false, reason: 'invalid_consumed_interval_range' };
+    }
+    const horizonHours = Number(iv.labelHorizonHours);
+    const purgeHours = Number(iv.purgeHours);
+    if (!Number.isFinite(horizonHours) || horizonHours <= 0 || !Number.isFinite(purgeHours) || purgeHours < 0) {
+      return { ok: false, reason: 'invalid_consumed_interval_horizon_or_purge' };
+    }
+    const sourceUri = typeof iv.datasetSourceUri === 'string' && iv.datasetSourceUri.trim()
+      ? iv.datasetSourceUri.trim()
+      : null;
+    if (sourceUri && !validateReferenceUriOnly(sourceUri).ok) {
+      return { ok: false, reason: 'invalid_consumed_interval_source_uri' };
+    }
+    normalizedIntervals.push({
+      datasetSourceDigest: digest,
+      ...(sourceUri ? { datasetSourceUri: sourceUri } : {}),
+      ...(typeof iv.marketScope === 'string' && iv.marketScope.trim() ? { marketScope: iv.marketScope.trim() } : {}),
+      rangeFrom: normIsoP4(iv.rangeFrom),
+      rangeTo: normIsoP4(iv.rangeTo),
+      labelHorizonHours: horizonHours,
+      purgeHours,
+      knownAt: normIsoP4(iv.knownAt),
+      fromMs,
+      toMs,
+      knownMs,
+    });
+  }
+
+  const isBaselineZeroPriorFeedback = parsed.isBaselineZeroPriorFeedback === true;
+  const hasAnyLineage = (
+    studyRefs.values.length > 0
+    || factoryRunRefs.values.length > 0
+    || evaluationReportRefs.values.length > 0
+    || directiveRefs.values.length > 0
+    || normalizedIntervals.length > 0
+  );
+
+  let latestFeedbackKnownAt = null;
+  if (parsed.latestFeedbackKnownAt !== undefined && parsed.latestFeedbackKnownAt !== null) {
+    if (!isStrictIsoP4(parsed.latestFeedbackKnownAt)) {
+      return { ok: false, reason: 'invalid_latest_feedback_known_at' };
+    }
+    latestFeedbackKnownAt = normIsoP4(parsed.latestFeedbackKnownAt);
+  }
+
+  if (requireCompleteForAdoption && !isBaselineZeroPriorFeedback && !hasAnyLineage) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+  if (hasAnyLineage && !latestFeedbackKnownAt) {
+    return { ok: false, reason: 'missing_independence_evidence' };
+  }
+
+  const canonicalObj = {
+    datasetFamily,
+    isBaselineZeroPriorFeedback,
+    studyRefs: studyRefs.values,
+    factoryRunRefs: factoryRunRefs.values,
+    evaluationReportRefs: evaluationReportRefs.values,
+    directiveRefs: directiveRefs.values,
+    consumedIntervals: normalizedIntervals.map(({ fromMs: _f, toMs: _t, knownMs: _k, ...rest }) => rest),
+    ...(latestFeedbackKnownAt ? { latestFeedbackKnownAt } : {}),
+  };
+
+  return {
+    ok: true,
+    value: {
+      ...canonicalObj,
+      intervalsWithMs: normalizedIntervals,
+    },
+    canonicalJson: canonicalJsonBoundary(canonicalObj),
+  };
+}
+
+function validateResearchTrajectoryCostAccountingJson(raw, expectedNetReturnBps) {
+  if (typeof raw !== 'string' || raw.length < 2 || raw.length > 16384) {
+    return { ok: false, reason: 'invalid_cost_accounting_json' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'malformed_cost_accounting_json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'cost_accounting_must_be_object' };
+  }
+  if (parsed.grossAccountingBasis !== 'pre_all_costs') {
+    return { ok: false, reason: 'cost_accounting_must_be_pre_all_costs' };
+  }
+  const gross = Number(parsed.grossReturnBps);
+  const fee = Number(parsed.feeBps);
+  const slippage = Number(parsed.slippageBps);
+  const totalCost = Number(parsed.totalCostBps);
+  const net = Number(parsed.netReturnBps);
+  const residual = Number(parsed.residualBps);
+  if (![gross, fee, slippage, totalCost, net, residual].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return { ok: false, reason: 'non_finite_cost_accounting_field' };
+  }
+  if (fee < 0 || slippage < 0 || totalCost < 0) {
+    return { ok: false, reason: 'negative_friction_cost_forbidden' };
+  }
+  if (Math.abs((fee + slippage) - totalCost) > P4_ADOPTION_THRESHOLDS.maxCostResidualAbs) {
+    return { ok: false, reason: 'cost_sum_mismatch' };
+  }
+  const computedResidual = (gross - fee - slippage) - net;
+  if (Math.abs(computedResidual) > P4_ADOPTION_THRESHOLDS.maxCostResidualAbs) {
+    return { ok: false, reason: 'pre_all_costs_identity_violation' };
+  }
+  if (Math.abs(residual) > P4_ADOPTION_THRESHOLDS.maxCostResidualAbs || residual !== 0) {
+    return { ok: false, reason: 'non_zero_cost_residual' };
+  }
+  if (typeof expectedNetReturnBps === 'number' && Number.isFinite(expectedNetReturnBps)) {
+    if (Math.abs(net - expectedNetReturnBps) > P4_ADOPTION_THRESHOLDS.maxCostResidualAbs) {
+      return { ok: false, reason: 'net_return_bps_mismatch' };
+    }
+  }
+  const canonicalObj = {
+    grossAccountingBasis: 'pre_all_costs',
+    grossReturnBps: gross,
+    feeBps: fee,
+    slippageBps: slippage,
+    totalCostBps: totalCost,
+    netReturnBps: net,
+    residualBps: 0,
+  };
+  return {
+    ok: true,
+    value: canonicalObj,
+    canonicalJson: canonicalJsonBoundary(canonicalObj),
+  };
+}
+
+function recomputeResearchEfficiencyFromTrajectories(trajectories) {
+  if (!Array.isArray(trajectories) || trajectories.length === 0) {
+    return { ok: false, reason: 'empty_trajectories' };
+  }
+  let totalTrialsExecuted = 0;
+  let totalValid = 0;
+  let totalFalsified = 0;
+  let totalPreEvalElim = 0;
+  let totalRepeatedFail = 0;
+  let totalCpuSeconds = 0;
+  let totalWallClockSeconds = 0;
+  let sumNetBps = 0;
+  let sumOrthoBps = 0;
+  let maxCumulativeTrials = 0;
+  let minCoverageFromMs = Number.POSITIVE_INFINITY;
+  let maxCoverageToMs = Number.NEGATIVE_INFINITY;
+  let maxCompletedOrKnownMs = Number.NEGATIVE_INFINITY;
+  const seeds = new Set();
+
+  for (const t of trajectories) {
+    const p = t?.properties ?? t;
+    if (!p || typeof p !== 'object') return { ok: false, reason: 'invalid_trajectory_row' };
+    const seed = typeof p.seed === 'string' ? p.seed.trim() : '';
+    if (!seed || seeds.has(seed)) return { ok: false, reason: 'duplicate_or_missing_seed' };
+    seeds.add(seed);
+
+    const trialsExec = Number(p.trialsExecuted);
+    const valid = Number(p.validCount);
+    const falsified = Number(p.falsifiedCount);
+    const preEval = Number(p.preEvalEliminatedCount);
+    const repeated = Number(p.repeatedFailureCount);
+    const cpu = Number(p.cpuSecondsUsed);
+    const wall = Number(p.wallClockSecondsUsed);
+    const netBps = Number(p.netReturnBps);
+    const orthoBps = Number(p.orthogonalizedIncrementalNetBps);
+    const cumTrials = Number(p.cumulativeTrialsDenominator);
+    if (![trialsExec, valid, falsified, preEval, repeated, cpu, wall, netBps, orthoBps, cumTrials].every((n) => Number.isFinite(n))) {
+      return { ok: false, reason: 'non_finite_trajectory_metric' };
+    }
+    if (valid + falsified !== trialsExec) return { ok: false, reason: 'trajectory_funnel_mismatch' };
+    totalTrialsExecuted += trialsExec;
+    totalValid += valid;
+    totalFalsified += falsified;
+    totalPreEvalElim += preEval;
+    totalRepeatedFail += repeated;
+    totalCpuSeconds += cpu;
+    totalWallClockSeconds += wall;
+    sumNetBps += netBps;
+    sumOrthoBps += orthoBps;
+    if (cumTrials > maxCumulativeTrials) maxCumulativeTrials = cumTrials;
+
+    const fMs = Date.parse(p.evalLabelRangeFrom ?? '');
+    const tMs = Date.parse(p.evalLabelRangeTo ?? '');
+    const cMs = Date.parse(p.completedAt ?? '');
+    const kMs = Date.parse(p.knownAt ?? '');
+    if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || !Number.isFinite(cMs) || !Number.isFinite(kMs)) {
+      return { ok: false, reason: 'invalid_trajectory_timestamps' };
+    }
+    if (fMs < minCoverageFromMs) minCoverageFromMs = fMs;
+    if (tMs > maxCoverageToMs) maxCoverageToMs = tMs;
+    if (Math.max(cMs, kMs) > maxCompletedOrKnownMs) maxCompletedOrKnownMs = Math.max(cMs, kMs);
+  }
+
+  const seedCount = trajectories.length;
+  const totalElims = totalFalsified + totalPreEvalElim;
+  const totalCandidatesSeen = totalTrialsExecuted + totalPreEvalElim;
+
+  return {
+    ok: true,
+    metrics: {
+      seedCount,
+      seedsSorted: [...seeds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      totalTrialsExecuted,
+      validYieldPerTrial: totalTrialsExecuted > 0 ? roundP4(totalValid / totalTrialsExecuted, 6) : 0,
+      validYieldPerCpuSec: totalCpuSeconds > 0 ? roundP4(totalValid / totalCpuSeconds, 6) : 0,
+      repeatedFailureRate: totalElims > 0 ? roundP4(totalRepeatedFail / totalElims, 6) : 0,
+      preEvalWasteRate: totalCandidatesSeen > 0 ? roundP4(totalPreEvalElim / totalCandidatesSeen, 6) : 0,
+      meanNetReturnBps: roundP4(sumNetBps / seedCount, 6),
+      meanOrthogonalizedIncrementalNetBps: roundP4(sumOrthoBps / seedCount, 6),
+      totalCpuSeconds: roundP4(totalCpuSeconds, 6),
+      totalWallClockSeconds: roundP4(totalWallClockSeconds, 6),
+      cumulativeTrialsDenominator: maxCumulativeTrials,
+      evalCoverageFrom: new Date(minCoverageFromMs).toISOString(),
+      evalCoverageTo: new Date(maxCoverageToMs).toISOString(),
+      maxCompletedOrKnownMs,
+    },
+  };
+}
+
+function intervalsOverlapWithPurgeP4(aStartMs, aEffectiveEndMs, aPurgeMs, bStartMs, bEffectiveEndMs, bPurgeMs) {
+  const effPurgeMs = Math.max(aPurgeMs, bPurgeMs);
+  return aStartMs < (bEffectiveEndMs + effPurgeMs) && bStartMs < (aEffectiveEndMs + effPurgeMs);
+}
+
+function evaluateP4OverlapAndCausality({
+  candidateLineage,
+  candidateAddressedDirectiveRefs = [],
+  evalCoverageFrom,
+  evalCoverageTo,
+  evalLabelHorizonHours,
+  evalPurgeHours,
+  datasetSourceDigest,
+  datasetFamily,
+  decidedAt,
+  studyById = new Map(),
+  factoryRunById = new Map(),
+  evalReportById = new Map(),
+  splitById = new Map(),
+  directiveById = new Map(),
+  allFactoryRuns = [],
+  allEvalReports = [],
+  dynamicProtectedWindows = [],
+}) {
+  if (!candidateLineage || typeof candidateLineage !== 'object') {
+    return { ok: false, reason: 'missing_independence_evidence', overlaps: [], futureKnowledgeLeaks: [] };
+  }
+  const evalStartMs = Date.parse(evalCoverageFrom ?? '');
+  const evalEndMs = Date.parse(evalCoverageTo ?? '');
+  const decidedMs = Date.parse(decidedAt ?? '');
+  const horizonHours = Number(evalLabelHorizonHours);
+  const purgeHours = Number(evalPurgeHours);
+  const normSourceDigest = typeof datasetSourceDigest === 'string' ? datasetSourceDigest.trim().toLowerCase() : '';
+  if (
+    !Number.isFinite(evalStartMs)
+    || !Number.isFinite(evalEndMs)
+    || !Number.isFinite(decidedMs)
+    || evalStartMs >= evalEndMs
+    || !Number.isFinite(horizonHours) || horizonHours <= 0
+    || !Number.isFinite(purgeHours) || purgeHours < P4_MIN_PURGE_HOURS
+    || !P4_SHA256_RE.test(normSourceDigest)
+    || FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normSourceDigest)
+  ) {
+    return { ok: false, reason: 'missing_independence_evidence', overlaps: [], futureKnowledgeLeaks: [] };
+  }
+
+  const evalHorizonMs = horizonHours * 3600_000;
+  const evalPurgeMs = Math.max(P4_MIN_PURGE_HOURS, purgeHours) * 3600_000;
+  const evalEffectiveEndMs = evalEndMs + evalHorizonMs;
+
+  const overlaps = [];
+  const futureKnowledgeLeaks = [];
+
+  // 1. Check ProtectedWindowBoundary with 24h minimum purge floor on [evalStartMs, evalEffectiveEndMs]
+  const dynCheck = windowViolatesDynamicBoundaries(
+    evalStartMs,
+    evalEffectiveEndMs,
+    Math.round(evalPurgeMs / 1000),
+    dynamicProtectedWindows,
+  );
+  if (dynCheck.violated) {
+    overlaps.push({
+      source: 'protected_window_boundary',
+      refId: dynCheck.window?.windowId ?? 'unknown',
+      kind: dynCheck.kind,
+    });
+  }
+
+  // 2. Check candidateLineage.latestFeedbackKnownAt <= evalStartMs and <= decidedMs
+  if (candidateLineage.latestFeedbackKnownAt) {
+    const lfMs = Date.parse(candidateLineage.latestFeedbackKnownAt);
+    if (!Number.isFinite(lfMs) || lfMs > evalStartMs || lfMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'latestFeedbackKnownAt',
+        refId: 'feedbackLineage.latestFeedbackKnownAt',
+        knownAt: candidateLineage.latestFeedbackKnownAt,
+        evalCoverageFrom,
+      });
+    }
+  }
+
+  // 3. Check explicit consumedIntervals in candidateLineage
+  for (let idx = 0; idx < (candidateLineage.intervalsWithMs ?? []).length; idx += 1) {
+    const iv = candidateLineage.intervalsWithMs[idx];
+    if (iv.knownMs > evalStartMs || iv.knownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'consumedInterval',
+        refId: `consumedIntervals[${idx}]`,
+        knownAt: iv.knownAt,
+        evalCoverageFrom,
+      });
+    }
+    const ivEffEndMs = iv.toMs + (iv.labelHorizonHours * 3600_000);
+    const ivPurgeMs = Math.max(P4_MIN_PURGE_HOURS, iv.purgeHours) * 3600_000;
+    if (iv.datasetSourceDigest === normSourceDigest) {
+      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, iv.fromMs, ivEffEndMs, ivPurgeMs)) {
+        overlaps.push({
+          source: 'feedback_lineage_consumed_interval',
+          refId: `consumedIntervals[${idx}]`,
+          datasetSourceDigest: iv.datasetSourceDigest,
+          rangeFrom: iv.rangeFrom,
+          rangeTo: iv.rangeTo,
+        });
+      }
+    }
+  }
+
+  // 4. Transitive check of referenced LearningDirectives (from addressedDirectiveRefs AND feedbackLineage.directiveRefs)
+  const allDirIds = new Set([
+    ...(candidateAddressedDirectiveRefs ?? []),
+    ...(candidateLineage.directiveRefs ?? []),
+  ]);
+  for (const dirId of allDirIds) {
+    const dirDoc = directiveById.get(dirId);
+    if (!dirDoc) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const dp = dirDoc.properties ?? dirDoc;
+    const rawTs = dp.recordedAt ?? dp.knownAt;
+    const dirKnownMs = isStrictIsoP4(rawTs) ? Date.parse(rawTs.trim()) : Number.NaN;
+    if (!Number.isFinite(dirKnownMs)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    if (dirKnownMs > evalStartMs || dirKnownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'LearningDirective',
+        refId: dirId,
+        knownAt: new Date(dirKnownMs).toISOString(),
+        evalCoverageFrom,
+      });
+    }
+  }
+
+  // Helper to check a ValidationSplit interval against eval window
+  const checkSplitOverlap = (splitId, sourceKind, sourceRefId, knownSourceDigest = null) => {
+    const spDoc = splitById.get(splitId);
+    if (!spDoc) return { missing: true };
+    const sp = spDoc.properties ?? spDoc;
+    const sFromMs = Date.parse(sp.rangeFrom ?? '');
+    const sToMs = Date.parse(sp.rangeTo ?? '');
+    if (!Number.isFinite(sFromMs) || !Number.isFinite(sToMs)) return { missing: true };
+    const spDigest = typeof knownSourceDigest === 'string' && P4_SHA256_RE.test(knownSourceDigest.toLowerCase())
+      ? knownSourceDigest.toLowerCase()
+      : (typeof sp.evidenceDigest === 'string' && P4_SHA256_RE.test(sp.evidenceDigest.toLowerCase())
+        ? sp.evidenceDigest.toLowerCase()
+        : null);
+    const sameSourceOrFamily = spDigest
+      ? spDigest === normSourceDigest
+      : (Boolean(datasetFamily) && sp.datasetFamily === datasetFamily);
+    if (sameSourceOrFamily) {
+      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, sFromMs, sToMs, evalPurgeMs)) {
+        overlaps.push({
+          source: sourceKind,
+          refId: sourceRefId,
+          splitId,
+          rangeFrom: sp.rangeFrom,
+          rangeTo: sp.rangeTo,
+        });
+      }
+    }
+    return { missing: false };
+  };
+
+  // 5. Transitive check of referenced Studies
+  for (const stId of candidateLineage.studyRefs ?? []) {
+    const stDoc = studyById.get(stId);
+    if (!stDoc) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const stp = stDoc.properties ?? stDoc;
+    if (isStrictIsoP4(stp.knownAt)) {
+      const stKnownMs = Date.parse(stp.knownAt.trim());
+      if (stKnownMs > evalStartMs || stKnownMs > decidedMs) {
+        futureKnowledgeLeaks.push({
+          kind: 'Study',
+          refId: stId,
+          knownAt: normIsoP4(stp.knownAt),
+          evalCoverageFrom,
+        });
+      }
+    }
+    if (stp.periodFrom && stp.periodTo) {
+      const pFromMs = Date.parse(stp.periodFrom);
+      const pToMs = Date.parse(stp.periodTo);
+      if (Number.isFinite(pFromMs) && Number.isFinite(pToMs)) {
+        if (!stp.datasetFamily || stp.datasetFamily === datasetFamily) {
+          if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, pFromMs, pToMs, evalPurgeMs)) {
+            overlaps.push({
+              source: 'feedback_lineage_study',
+              refId: stId,
+              rangeFrom: stp.periodFrom,
+              rangeTo: stp.periodTo,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Transitive check of referenced FactorFactoryRuns
+  for (const runId of candidateLineage.factoryRunRefs ?? []) {
+    const runDoc = factoryRunById.get(runId);
+    if (!runDoc) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const rp = runDoc.properties ?? runDoc;
+    const runKnownMs = isStrictIsoP4(rp.knownAt) ? Date.parse(rp.knownAt.trim()) : Number.NaN;
+    if (!Number.isFinite(runKnownMs)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    if (runKnownMs > evalStartMs || runKnownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'FactorFactoryRun',
+        refId: runId,
+        knownAt: normIsoP4(rp.knownAt),
+        evalCoverageFrom,
+      });
+    }
+    if (rp.trainSplitRef) checkSplitOverlap(rp.trainSplitRef, 'feedback_lineage_factory_run_train', runId, rp.sourceShardDigest);
+    if (rp.innerDevSplitRef) checkSplitOverlap(rp.innerDevSplitRef, 'feedback_lineage_factory_run_inner_dev', runId, rp.sourceShardDigest);
+  }
+
+  // 7. Transitive check of referenced EvaluationReports
+  for (const repId of candidateLineage.evaluationReportRefs ?? []) {
+    const repDoc = evalReportById.get(repId);
+    if (!repDoc) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const ep = repDoc.properties ?? repDoc;
+    const repKnownMs = isStrictIsoP4(ep.knownAt) ? Date.parse(ep.knownAt.trim()) : Number.NaN;
+    if (!Number.isFinite(repKnownMs)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    if (repKnownMs > evalStartMs || repKnownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'EvaluationReport',
+        refId: repId,
+        knownAt: normIsoP4(ep.knownAt),
+        evalCoverageFrom,
+      });
+    }
+    if (ep.splitRef) checkSplitOverlap(ep.splitRef, 'feedback_lineage_eval_report', repId, null);
+  }
+
+  // 8. Scan ALL prior unmarked FactorFactoryRuns & EvaluationReports on the SAME datasetSourceDigest (knownAt <= decidedMs)
+  for (const runDoc of allFactoryRuns ?? []) {
+    const rp = runDoc?.properties ?? runDoc;
+    const runId = runDoc?.ref?.id ?? rp?.factoryRunId ?? 'unknown';
+    if (!rp || typeof rp.sourceShardDigest !== 'string') continue;
+    if (rp.sourceShardDigest.trim().toLowerCase() !== normSourceDigest) continue;
+    const rkMs = Date.parse(rp.knownAt ?? '');
+    if (Number.isFinite(rkMs) && rkMs > decidedMs) continue;
+    if (rp.trainSplitRef) checkSplitOverlap(rp.trainSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
+    if (rp.innerDevSplitRef) checkSplitOverlap(rp.innerDevSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
+  }
+
+  for (const repDoc of allEvalReports ?? []) {
+    const ep = repDoc?.properties ?? repDoc;
+    const repId = repDoc?.ref?.id ?? ep?.reportId ?? 'unknown';
+    if (!ep || !ep.splitRef) continue;
+    const rkMs = Date.parse(ep.knownAt ?? '');
+    if (Number.isFinite(rkMs) && rkMs > decidedMs) continue;
+    const spDoc = splitById.get(ep.splitRef);
+    const sp = spDoc?.properties ?? spDoc;
+    if (!sp) continue;
+    const spDigest = typeof sp.evidenceDigest === 'string' ? sp.evidenceDigest.trim().toLowerCase() : '';
+    if (spDigest !== normSourceDigest) continue;
+    checkSplitOverlap(ep.splitRef, 'prior_eval_report_same_source', repId, spDigest);
+  }
+
+  if (overlaps.length > 0) {
+    return {
+      ok: false,
+      reason: 'eval_window_overlaps_prior_or_feedback_lineage',
+      overlaps,
+      futureKnowledgeLeaks,
+    };
+  }
+  if (futureKnowledgeLeaks.length > 0) {
+    return {
+      ok: false,
+      reason: 'future_knowledge_leak_in_candidate_lineage',
+      overlaps,
+      futureKnowledgeLeaks,
+    };
+  }
+  return {
+    ok: true,
+    reason: null,
+    overlaps: [],
+    futureKnowledgeLeaks: [],
+  };
+}
+
+function evaluateP4AdoptionThresholds(baselineEff, candidateEff, thresholds = P4_ADOPTION_THRESHOLDS) {
+  const bp = baselineEff?.properties ?? baselineEff;
+  const cp = candidateEff?.properties ?? candidateEff;
+  const failures = [];
+  if (!bp || !cp) {
+    return { ok: false, failures: ['missing_efficiency_records'] };
+  }
+  const baseNet = Number(bp.meanNetReturnBps);
+  const candNet = Number(cp.meanNetReturnBps);
+  const baseOrtho = Number(bp.meanOrthogonalizedIncrementalNetBps);
+  const candOrtho = Number(cp.meanOrthogonalizedIncrementalNetBps);
+  const baseRepFail = Number(bp.repeatedFailureRate);
+  const candRepFail = Number(cp.repeatedFailureRate);
+  const baseYield = Number(bp.validYieldPerTrial);
+  const candYield = Number(cp.validYieldPerTrial);
+  const baseWall = Number(bp.totalWallClockSeconds);
+  const candWall = Number(cp.totalWallClockSeconds);
+
+  if (![baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail, baseYield, candYield, baseWall, candWall].every((n) => Number.isFinite(n))) {
+    return { ok: false, failures: ['non_finite_efficiency_metrics'] };
+  }
+  if (!(candNet > thresholds.minAbsoluteNetReturnBps)) {
+    failures.push(`candidate_net_return_non_positive:${candNet}`);
+  }
+  if (candNet < (baseNet + thresholds.minNetLiftBps - 1e-9)) {
+    failures.push(`insufficient_net_lift_bps:${roundP4(candNet - baseNet, 4)}<${thresholds.minNetLiftBps}`);
+  }
+  if (candOrtho < (baseOrtho - 1e-9)) {
+    failures.push(`orthogonalized_incremental_net_regressed:${candOrtho}<${baseOrtho}`);
+  }
+  if (candRepFail > (baseRepFail + 1e-9)) {
+    failures.push(`repeated_failure_rate_regressed:${candRepFail}>${baseRepFail}`);
+  }
+  const repFailReduction = baseRepFail - candRepFail;
+  const yieldLift = candYield - baseYield;
+  if (
+    repFailReduction < (thresholds.minRepeatedFailureReductionAbs - 1e-9)
+    && yieldLift < (thresholds.minValidYieldLiftFallback - 1e-9)
+  ) {
+    failures.push(`insufficient_efficiency_improvement:repFailReduction=${roundP4(repFailReduction, 4)},yieldLift=${roundP4(yieldLift, 4)}`);
+  }
+  if (baseWall > 0) {
+    const wallRatio = candWall / baseWall;
+    if (wallRatio > (thresholds.maxWallClockRatio + 1e-9)) {
+      failures.push(`wall_clock_ratio_exceeded:${roundP4(wallRatio, 4)}>${thresholds.maxWallClockRatio}`);
+    }
+  }
+  return {
+    ok: failures.length === 0,
+    failures,
+  };
+}
+
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+
 
 
 
@@ -3527,7 +4461,7 @@ function isAuthorizedP3ActionGuardPrincipal(principal, objects, allowedRoles, re
 }
 
 const REVIEWABLE_TYPES = new Set([
-  'VenueApiSurface', 'VenueApiChangeNotice', 'HistoricalDataSource',
+  'VenueApiSurface', 'VenueApiChangeNotice', 'HistoricalDataSource', 'ImprovementDecision',
   'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
@@ -7016,6 +7950,775 @@ function createGuards({ machineryTransitions = {} } = {}) {
     }
     return true;
   },
+
+  // ===========================================================================
+  // P4 Researcher Self-Improvement Governance Guards
+  // ===========================================================================
+  async CanRegisterResearcherVersion(
+    {
+      versionId, title, family, parentVersionRef, status,
+      policySpecJson, configDigest, codeCommitSha, codeDigest,
+      addressedDirectiveRefsJson, feedbackLineageJson,
+      knownAt, effectiveAt, createdAt, updatedAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['independent-evaluator', 'operator']),
+      'RegisterResearcherVersion',
+    )) {
+      return false;
+    }
+    if (typeof versionId !== 'string' || !versionId.trim() || SOURCE_MIRROR_KEY_RE.test(versionId.trim())) {
+      return false;
+    }
+    if (typeof title !== 'string' || !title.trim()) return false;
+    if (typeof family !== 'string' || !family.trim() || family.trim().length > 200) return false;
+    if (!RESEARCHER_VERSION_STATUSES.has(status)) return false;
+    if (typeof configDigest !== 'string' || !P4_SHA256_RE.test(configDigest.trim().toLowerCase())) return false;
+    if (typeof codeCommitSha !== 'string' || !P4_COMMIT_SHA_RE.test(codeCommitSha.trim().toLowerCase())) return false;
+    if (typeof codeDigest !== 'string' || !P4_SHA256_RE.test(codeDigest.trim().toLowerCase())) return false;
+    if (!isValidStrictIsoUtcGuard(knownAt) || !isValidStrictIsoUtcGuard(effectiveAt)) return false;
+    if (createdAt !== undefined && createdAt !== null && !isValidStrictIsoUtcGuard(createdAt)) return false;
+    if (updatedAt !== undefined && updatedAt !== null && !isValidStrictIsoUtcGuard(updatedAt)) return false;
+
+    const cleanId = versionId.trim();
+    const cleanFamily = family.trim();
+    const cleanParentRef = typeof parentVersionRef === 'string' && parentVersionRef.trim() ? parentVersionRef.trim() : null;
+    if (cleanParentRef && (cleanParentRef === cleanId || SOURCE_MIRROR_KEY_RE.test(cleanParentRef))) {
+      return false;
+    }
+
+    const policyVerdict = validateResearcherPolicySpecJson(policySpecJson);
+    if (!policyVerdict.ok) return false;
+    if (policyVerdict.configDigest !== configDigest.trim().toLowerCase()) return false;
+
+    const dirRefsVerdict = validateAddressedDirectiveRefsJson(addressedDirectiveRefsJson);
+    if (!dirRefsVerdict.ok) return false;
+
+    const lineageVerdict = validateFeedbackLineageJson(feedbackLineageJson, { requireCompleteForAdoption: false });
+    if (!lineageVerdict.ok) return false;
+
+    const normKnownAt = new Date(Date.parse(knownAt.trim())).toISOString();
+    const normEffectiveAt = new Date(Date.parse(effectiveAt.trim())).toISOString();
+    const normUpdatedAt = updatedAt ? new Date(Date.parse(updatedAt.trim())).toISOString() : normEffectiveAt;
+    const normCreatedAt = createdAt ? new Date(Date.parse(createdAt.trim())).toISOString() : normKnownAt;
+    const knownMs = Date.parse(normKnownAt);
+    const effectiveMs = Date.parse(normEffectiveAt);
+    const updatedMs = Date.parse(normUpdatedAt);
+    const createdMs = Date.parse(normCreatedAt);
+    if (createdMs > knownMs || updatedMs < createdMs || effectiveMs < createdMs) return false;
+
+    const [allVersions, unmarkedSplits, unmarkedDirs] = await Promise.all([
+      queryAllGuard(objects, { type: 'ResearcherVersion' }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD }),
+    ]);
+
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(lineageVerdict.value.datasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const textBlob = [cleanId, title, cleanFamily, policySpecJson, addressedDirectiveRefsJson, feedbackLineageJson].join('\n');
+    if (
+      SEALED_LEAKAGE_TEXT_RE_GUARD.test(textBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(textBlob)
+      || P4_LOCAL_PATH_RE.test(textBlob)
+      || textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)
+    ) {
+      return false;
+    }
+
+    // Verify all addressed directives exist, are unmarked, and not quarantined
+    const dirById = new Map();
+    for (const d of unmarkedDirs) {
+      const did = d.ref?.id ?? d.properties?.directiveId;
+      if (did && !hasRestrictedMarkingGuard(d.properties)) dirById.set(did, d);
+    }
+    for (const dirId of dirRefsVerdict.refs) {
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(dirId)) return false;
+      if (!dirById.has(dirId)) return false;
+    }
+
+    const versionById = new Map();
+    for (const v of allVersions) {
+      const vid = v.ref?.id ?? v.properties?.versionId;
+      if (vid) versionById.set(vid, v);
+    }
+
+    if (cleanParentRef) {
+      const parentDoc = versionById.get(cleanParentRef);
+      if (!parentDoc) return false;
+      if (parentDoc.properties?.family !== cleanFamily) return false;
+    }
+
+    const existingDoc = versionById.get(cleanId) ?? null;
+    if (existingDoc) {
+      const ep = existingDoc.properties ?? {};
+      if (ep.family !== cleanFamily) return false;
+      const sameReplay = (
+        ep.title === title.trim()
+        && (ep.parentVersionRef ?? null) === cleanParentRef
+        && ep.status === status
+        && ep.configDigest === policyVerdict.configDigest
+        && ep.codeCommitSha === codeCommitSha.trim().toLowerCase()
+        && ep.codeDigest === codeDigest.trim().toLowerCase()
+        && ep.addressedDirectiveRefsJson === dirRefsVerdict.canonicalJson
+        && ep.feedbackLineageJson === lineageVerdict.canonicalJson
+        && ep.knownAt === normKnownAt
+        && ep.effectiveAt === normEffectiveAt
+        && ep.updatedAt === normUpdatedAt
+      );
+      if (sameReplay) return true;
+      // Bi-temporal update/transition: effectiveAt & updatedAt must strictly advance!
+      const prevEffMs = Date.parse(ep.effectiveAt ?? '');
+      const prevUpdMs = Date.parse(ep.updatedAt ?? '');
+      const prevKnownMs = Date.parse(ep.knownAt ?? '');
+      if (!Number.isFinite(prevEffMs) || effectiveMs <= prevEffMs) return false;
+      if (!Number.isFinite(prevUpdMs) || updatedMs <= prevUpdMs) return false;
+      if (Number.isFinite(prevKnownMs) && knownMs < prevKnownMs) return false;
+    }
+
+    // Single-Active Concurrency Invariant (re-evaluated serially under engine write lock):
+    // At most ONE ResearcherVersion per family may hold status === 'active'!
+    if (status === 'active') {
+      for (const [vid, vDoc] of versionById.entries()) {
+        if (vid === cleanId) continue;
+        if (vDoc.properties?.family === cleanFamily && vDoc.properties?.status === 'active') {
+          return false;
+        }
+      }
+    }
+    return true;
+  },
+
+  async CanRecordResearchTrajectory(
+    {
+      trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
+      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
+      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      preEvalEliminatedCount, repeatedFailureCount,
+      cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
+      stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
+      cumulativeTrialsDenominator, trajectoryDigest, startedAt, completedAt, knownAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['research-agent', 'operator']),
+      'RecordResearchTrajectory',
+    )) {
+      return false;
+    }
+    if (typeof trajectoryId !== 'string' || !trajectoryId.trim() || SOURCE_MIRROR_KEY_RE.test(trajectoryId.trim())) {
+      return false;
+    }
+    if (typeof title !== 'string' || !title.trim()) return false;
+    if (typeof studyRef !== 'string' || !studyRef.trim() || QUARANTINED_STUDY_IDS_GUARD.has(studyRef.trim())) return false;
+    if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
+    if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
+    if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
+    const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+    if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normSourceDigest)) return false;
+    if (typeof datasetSourceUri !== 'string' || !validateReferenceUriOnly(datasetSourceUri).ok) return false;
+    if (P4_LOCAL_PATH_RE.test(datasetSourceUri)) return false;
+    if (typeof evalSplitRef !== 'string' || !evalSplitRef.trim()) return false;
+    if (typeof seed !== 'string' || !seed.trim()) return false;
+    if (!RESEARCH_TRAJECTORY_STOP_REASONS.has(stopReason)) return false;
+
+    if (!isValidStrictIsoUtcGuard(evalLabelRangeFrom) || !isValidStrictIsoUtcGuard(evalLabelRangeTo)) return false;
+    if (!isValidStrictIsoUtcGuard(startedAt) || !isValidStrictIsoUtcGuard(completedAt) || !isValidStrictIsoUtcGuard(knownAt)) {
+      return false;
+    }
+    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours <= 0) {
+      return false;
+    }
+    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < P4_MIN_PURGE_HOURS) {
+      return false;
+    }
+
+    // Hard budget caps & funnel conservation
+    const intCounts = [
+      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      preEvalEliminatedCount, repeatedFailureCount, cumulativeTrialsDenominator,
+    ];
+    if (!intCounts.every((n) => Number.isInteger(n) && n >= 0)) return false;
+    if (trialsPlanned < 1 || trialsExecuted > trialsPlanned) return false;
+    if (validCount + falsifiedCount !== trialsExecuted) return false;
+    if (repeatedFailureCount > (falsifiedCount + preEvalEliminatedCount)) return false;
+    if (cumulativeTrialsDenominator < trialsExecuted) return false;
+
+    if (typeof cpuSecondsCap !== 'number' || !Number.isFinite(cpuSecondsCap) || cpuSecondsCap <= 0) return false;
+    if (typeof cpuSecondsUsed !== 'number' || !Number.isFinite(cpuSecondsUsed) || cpuSecondsUsed < 0 || cpuSecondsUsed > cpuSecondsCap) {
+      return false;
+    }
+    if (typeof wallClockSecondsCap !== 'number' || !Number.isFinite(wallClockSecondsCap) || wallClockSecondsCap <= 0) return false;
+    if (typeof wallClockSecondsUsed !== 'number' || !Number.isFinite(wallClockSecondsUsed) || wallClockSecondsUsed < 0 || wallClockSecondsUsed > wallClockSecondsCap) {
+      return false;
+    }
+    if (typeof netReturnBps !== 'number' || !Number.isFinite(netReturnBps)) return false;
+    if (typeof orthogonalizedIncrementalNetBps !== 'number' || !Number.isFinite(orthogonalizedIncrementalNetBps)) return false;
+
+    // Exact pre_all_costs identity (gross - fee - slippage == net, residual == 0)
+    const costVerdict = validateResearchTrajectoryCostAccountingJson(costAccountingJson, netReturnBps);
+    if (!costVerdict.ok) return false;
+
+    const normFrom = new Date(Date.parse(evalLabelRangeFrom.trim())).toISOString();
+    const normTo = new Date(Date.parse(evalLabelRangeTo.trim())).toISOString();
+    const normStarted = new Date(Date.parse(startedAt.trim())).toISOString();
+    const normCompleted = new Date(Date.parse(completedAt.trim())).toISOString();
+    const normKnown = new Date(Date.parse(knownAt.trim())).toISOString();
+    const fromMs = Date.parse(normFrom);
+    const toMs = Date.parse(normTo);
+    const startedMs = Date.parse(normStarted);
+    const completedMs = Date.parse(normCompleted);
+    const knownMs = Date.parse(normKnown);
+    if (fromMs >= toMs) return false;
+    if (startedMs < toMs || completedMs < startedMs || knownMs < completedMs) return false;
+
+    const cleanId = trajectoryId.trim();
+    const cleanStudy = studyRef.trim();
+    const cleanVersion = researcherVersionRef.trim();
+    const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
+    const cleanDatasetFamily = datasetFamily.trim();
+
+    const expectedDigest = computeResearchTrajectoryDigest({
+      trajectoryId: cleanId,
+      studyRef: cleanStudy,
+      researcherVersionRef: cleanVersion,
+      factoryRunRef: cleanFactoryRun,
+      datasetFamily: cleanDatasetFamily,
+      datasetSourceDigest: normSourceDigest,
+      datasetSourceUri: datasetSourceUri.trim(),
+      evalSplitRef: evalSplitRef.trim(),
+      evalLabelRangeFrom: normFrom,
+      evalLabelRangeTo: normTo,
+      evalLabelHorizonHours,
+      evalPurgeHours,
+      seed: seed.trim(),
+      trialsPlanned,
+      trialsExecuted,
+      validCount,
+      falsifiedCount,
+      preEvalEliminatedCount,
+      repeatedFailureCount,
+      cpuSecondsUsed,
+      cpuSecondsCap,
+      wallClockSecondsUsed,
+      wallClockSecondsCap,
+      stopReason,
+      costAccounting: costVerdict.value,
+      netReturnBps,
+      orthogonalizedIncrementalNetBps,
+      cumulativeTrialsDenominator,
+      startedAt: normStarted,
+      completedAt: normCompleted,
+      knownAt: normKnown,
+    });
+    if (trajectoryDigest !== undefined && trajectoryDigest !== null) {
+      if (typeof trajectoryDigest !== 'string' || trajectoryDigest.trim().toLowerCase() !== expectedDigest) {
+        return false;
+      }
+    }
+
+    const [studyDoc, rvDoc, existingDoc, unmarkedSplits] = await Promise.all([
+      tryReadGuard(objects, { type: 'Study', id: cleanStudy }),
+      tryReadGuard(objects, { type: 'ResearcherVersion', id: cleanVersion }),
+      tryReadGuard(objects, { type: 'ResearchTrajectory', id: cleanId }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+    ]);
+    if (!studyDoc || !rvDoc) return false;
+    if (hasRestrictedMarkingGuard(studyDoc.properties) || hasRestrictedMarkingGuard(rvDoc.properties)) return false;
+
+    if (cleanFactoryRun) {
+      const frDoc = await tryReadGuard(objects, { type: 'FactorFactoryRun', id: cleanFactoryRun });
+      if (!frDoc || hasRestrictedMarkingGuard(frDoc.properties)) return false;
+    }
+
+    // Fail-closed ProtectedWindowBoundary check + clearance for [evalLabelRangeFrom, evalLabelRangeTo + horizon] with purge >= 24h
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(cleanDatasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const textBlob = [cleanId, title, datasetSourceUri, evalSplitRef, costAccountingJson].join('\n');
+    if (
+      SEALED_LEAKAGE_TEXT_RE_GUARD.test(textBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(textBlob)
+      || textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)
+    ) {
+      return false;
+    }
+
+    const evalEffectiveEndMs = toMs + (evalLabelHorizonHours * 3600_000);
+    const dynViolation = windowViolatesDynamicBoundaries(
+      fromMs,
+      evalEffectiveEndMs,
+      Math.round(Math.max(P4_MIN_PURGE_HOURS, evalPurgeHours) * 3600),
+      boundaryRes.windows,
+    );
+    if (dynViolation.violated) return false;
+
+    // Exact idempotent replay vs conflicting replay (409)
+    if (existingDoc) {
+      const ep = existingDoc.properties ?? {};
+      return ep.trajectoryDigest === expectedDigest && ep.title === title.trim();
+    }
+    return true;
+  },
+
+  async CanRecordResearchEfficiency(
+    {
+      efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
+      evalLabelHorizonHours, evalPurgeHours,
+      seedCount, totalTrialsExecuted, validYieldPerTrial, validYieldPerCpuSec,
+      repeatedFailureRate, preEvalWasteRate, meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps, totalCpuSeconds, totalWallClockSeconds,
+      cumulativeTrialsDenominator, efficiencyDigest, evaluatedAt, knownAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['independent-evaluator', 'operator']),
+      'RecordResearchEfficiency',
+    )) {
+      return false;
+    }
+    if (typeof efficiencyId !== 'string' || !efficiencyId.trim() || SOURCE_MIRROR_KEY_RE.test(efficiencyId.trim())) {
+      return false;
+    }
+    if (typeof title !== 'string' || !title.trim()) return false;
+    if (typeof studyRef !== 'string' || !studyRef.trim() || QUARANTINED_STUDY_IDS_GUARD.has(studyRef.trim())) return false;
+    if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
+    if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
+    if (typeof benchmarkId !== 'string' || !benchmarkId.trim()) return false;
+    if (typeof frozenProtocolDigest !== 'string' || !P4_SHA256_RE.test(frozenProtocolDigest.trim().toLowerCase())) return false;
+    if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
+    if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(datasetSourceDigest.trim().toLowerCase())) return false;
+    if (!isValidStrictIsoUtcGuard(evalCoverageFrom) || !isValidStrictIsoUtcGuard(evalCoverageTo)) return false;
+    if (!isValidStrictIsoUtcGuard(evaluatedAt) || !isValidStrictIsoUtcGuard(knownAt)) return false;
+    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours <= 0) return false;
+    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < P4_MIN_PURGE_HOURS) return false;
+
+    let trajRefs;
+    try {
+      trajRefs = JSON.parse(trajectoryRefsJson);
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(trajRefs) || trajRefs.length < 1 || trajRefs.length > P4_MAX_TRAJECTORIES_PER_EFFICIENCY) {
+      return false;
+    }
+    const cleanTrajRefs = [];
+    const seenTraj = new Set();
+    for (const r of trajRefs) {
+      if (typeof r !== 'string' || !r.trim() || seenTraj.has(r.trim())) return false;
+      seenTraj.add(r.trim());
+      cleanTrajRefs.push(r.trim());
+    }
+    cleanTrajRefs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    const cleanId = efficiencyId.trim();
+    const cleanStudy = studyRef.trim();
+    const cleanVersion = researcherVersionRef.trim();
+    const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
+    const cleanDatasetFamily = datasetFamily.trim();
+    const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+    const normEvalFrom = new Date(Date.parse(evalCoverageFrom.trim())).toISOString();
+    const normEvalTo = new Date(Date.parse(evalCoverageTo.trim())).toISOString();
+    const normEvaluatedAt = new Date(Date.parse(evaluatedAt.trim())).toISOString();
+    const normKnownAt = new Date(Date.parse(knownAt.trim())).toISOString();
+    const evaluatedMs = Date.parse(normEvaluatedAt);
+    const knownMs = Date.parse(normKnownAt);
+    if (knownMs < evaluatedMs) return false;
+
+    const [studyDoc, rvDoc, existingDoc, unmarkedSplits, ...trajDocs] = await Promise.all([
+      tryReadGuard(objects, { type: 'Study', id: cleanStudy }),
+      tryReadGuard(objects, { type: 'ResearcherVersion', id: cleanVersion }),
+      tryReadGuard(objects, { type: 'ResearchEfficiency', id: cleanId }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      ...cleanTrajRefs.map((tid) => tryReadGuard(objects, { type: 'ResearchTrajectory', id: tid })),
+    ]);
+    if (!studyDoc || !rvDoc) return false;
+    if (cleanBaseVersion) {
+      const baseDoc = await tryReadGuard(objects, { type: 'ResearcherVersion', id: cleanBaseVersion });
+      if (!baseDoc) return false;
+    }
+
+    const { hasCorruptedProjection: hasCorruptedBoundaryProjection } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(cleanDatasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    if (trajDocs.some((d) => !d || hasRestrictedMarkingGuard(d.properties))) return false;
+    for (const td of trajDocs) {
+      const tp = td.properties ?? {};
+      if (tp.studyRef !== cleanStudy) return false;
+      if (tp.researcherVersionRef !== cleanVersion) return false;
+      if (tp.datasetFamily !== cleanDatasetFamily) return false;
+      if (tp.datasetSourceDigest !== normSourceDigest) return false;
+      if (Number(tp.evalLabelHorizonHours) !== evalLabelHorizonHours) return false;
+      if (Number(tp.evalPurgeHours) !== evalPurgeHours) return false;
+    }
+
+    // Deterministically recompute EVERY aggregate metric from the referenced unmarked trajectories (reject drift 409!)
+    const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+    if (!recomp.ok) return false;
+    const m = recomp.metrics;
+    const tol = P4_ADOPTION_THRESHOLDS.metricDriftTolerance;
+    if (seedCount !== m.seedCount) return false;
+    if (totalTrialsExecuted !== m.totalTrialsExecuted) return false;
+    if (cumulativeTrialsDenominator !== m.cumulativeTrialsDenominator) return false;
+    if (m.evalCoverageFrom !== normEvalFrom || m.evalCoverageTo !== normEvalTo) return false;
+    if (evaluatedMs < m.maxCompletedOrKnownMs) return false;
+    const floatChecks = [
+      [validYieldPerTrial, m.validYieldPerTrial],
+      [validYieldPerCpuSec, m.validYieldPerCpuSec],
+      [repeatedFailureRate, m.repeatedFailureRate],
+      [preEvalWasteRate, m.preEvalWasteRate],
+      [meanNetReturnBps, m.meanNetReturnBps],
+      [meanOrthogonalizedIncrementalNetBps, m.meanOrthogonalizedIncrementalNetBps],
+      [totalCpuSeconds, m.totalCpuSeconds],
+      [totalWallClockSeconds, m.totalWallClockSeconds],
+    ];
+    for (const [supplied, expected] of floatChecks) {
+      if (typeof supplied !== 'number' || !Number.isFinite(supplied) || Math.abs(supplied - expected) > tol) {
+        return false;
+      }
+    }
+
+    const expectedDigest = computeResearchEfficiencyDigest({
+      efficiencyId: cleanId,
+      studyRef: cleanStudy,
+      researcherVersionRef: cleanVersion,
+      baselineVersionRef: cleanBaseVersion,
+      datasetFamily: cleanDatasetFamily,
+      benchmarkId: benchmarkId.trim(),
+      frozenProtocolDigest: normProtocolDigest,
+      trajectoryRefs: cleanTrajRefs,
+      datasetSourceDigest: normSourceDigest,
+      evalCoverageFrom: normEvalFrom,
+      evalCoverageTo: normEvalTo,
+      evalLabelHorizonHours,
+      evalPurgeHours,
+      seedCount: m.seedCount,
+      totalTrialsExecuted: m.totalTrialsExecuted,
+      validYieldPerTrial: m.validYieldPerTrial,
+      validYieldPerCpuSec: m.validYieldPerCpuSec,
+      repeatedFailureRate: m.repeatedFailureRate,
+      preEvalWasteRate: m.preEvalWasteRate,
+      meanNetReturnBps: m.meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+      totalCpuSeconds: m.totalCpuSeconds,
+      totalWallClockSeconds: m.totalWallClockSeconds,
+      cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+      evaluatedAt: normEvaluatedAt,
+      knownAt: normKnownAt,
+    });
+    if (efficiencyDigest !== undefined && efficiencyDigest !== null) {
+      if (typeof efficiencyDigest !== 'string' || efficiencyDigest.trim().toLowerCase() !== expectedDigest) {
+        return false;
+      }
+    }
+
+    if (existingDoc) {
+      const ep = existingDoc.properties ?? {};
+      return ep.efficiencyDigest === expectedDigest && ep.title === title.trim();
+    }
+    return true;
+  },
+
+  async CanRecordImprovementDecision(
+    {
+      decisionId, title, studyRef, family, datasetFamily, benchmarkId,
+      frozenProtocolDigest, baselineVersionRef, candidateVersionRef,
+      baselineEfficiency, candidateEfficiency,
+      verdict, rationale, overlapAuditJson, decisionDigest, decidedAt, knownAt,
+    },
+    { objects, principal } = {},
+  ) {
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['independent-evaluator', 'operator']),
+      'RecordImprovementDecision',
+    )) {
+      return false;
+    }
+    if (typeof decisionId !== 'string' || !decisionId.trim() || SOURCE_MIRROR_KEY_RE.test(decisionId.trim())) {
+      return false;
+    }
+    if (typeof title !== 'string' || !title.trim()) return false;
+    if (typeof studyRef !== 'string' || !studyRef.trim() || QUARANTINED_STUDY_IDS_GUARD.has(studyRef.trim())) return false;
+    if (typeof family !== 'string' || !family.trim()) return false;
+    if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
+    if (typeof benchmarkId !== 'string' || !benchmarkId.trim()) return false;
+    if (typeof frozenProtocolDigest !== 'string' || !P4_SHA256_RE.test(frozenProtocolDigest.trim().toLowerCase())) return false;
+    if (typeof baselineVersionRef !== 'string' || !baselineVersionRef.trim()) return false;
+    if (typeof candidateVersionRef !== 'string' || !candidateVersionRef.trim()) return false;
+    if (baselineVersionRef.trim() === candidateVersionRef.trim()) return false;
+    if (!baselineEfficiency?.id || !candidateEfficiency?.id) return false;
+    if (baselineEfficiency.id === candidateEfficiency.id) return false;
+    if (!IMPROVEMENT_DECISION_VERDICTS.has(verdict)) return false;
+    if (typeof rationale !== 'string' || !rationale.trim()) return false;
+    if (!isValidStrictIsoUtcGuard(decidedAt) || !isValidStrictIsoUtcGuard(knownAt)) return false;
+
+    let parsedOverlapAudit;
+    try {
+      parsedOverlapAudit = JSON.parse(overlapAuditJson);
+    } catch {
+      return false;
+    }
+    if (!parsedOverlapAudit || typeof parsedOverlapAudit !== 'object' || Array.isArray(parsedOverlapAudit)) {
+      return false;
+    }
+
+    const cleanId = decisionId.trim();
+    const cleanStudy = studyRef.trim();
+    const cleanFamily = family.trim();
+    const cleanDatasetFamily = datasetFamily.trim();
+    const cleanBenchmarkId = benchmarkId.trim();
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+    const cleanBaseVer = baselineVersionRef.trim();
+    const cleanCandVer = candidateVersionRef.trim();
+    const normDecidedAt = new Date(Date.parse(decidedAt.trim())).toISOString();
+    const normKnownAt = new Date(Date.parse(knownAt.trim())).toISOString();
+    const decidedMs = Date.parse(normDecidedAt);
+    const knownMs = Date.parse(normKnownAt);
+    if (knownMs < decidedMs) return false;
+
+    const expectedDecisionDigest = computeImprovementDecisionDigest({
+      decisionId: cleanId,
+      studyRef: cleanStudy,
+      family: cleanFamily,
+      datasetFamily: cleanDatasetFamily,
+      benchmarkId: cleanBenchmarkId,
+      frozenProtocolDigest: normProtocolDigest,
+      baselineVersionRef: cleanBaseVer,
+      candidateVersionRef: cleanCandVer,
+      baselineEfficiencyRef: baselineEfficiency.id,
+      candidateEfficiencyRef: candidateEfficiency.id,
+      verdict,
+      rationale: rationale.trim(),
+      overlapAudit: parsedOverlapAudit,
+      decidedAt: normDecidedAt,
+      knownAt: normKnownAt,
+    });
+    if (decisionDigest !== undefined && decisionDigest !== null) {
+      if (typeof decisionDigest !== 'string' || decisionDigest.trim().toLowerCase() !== expectedDecisionDigest) {
+        return false;
+      }
+    }
+
+    // Check exact idempotent replay BEFORE checking version transition state!
+    const existingDecision = await tryReadGuard(objects, { type: 'ImprovementDecision', id: cleanId });
+    if (existingDecision) {
+      const ep = existingDecision.properties ?? {};
+      return ep.decisionDigest === expectedDecisionDigest && ep.title === title.trim();
+    }
+
+    const [
+      studyDoc,
+      baseEffDoc,
+      candEffDoc,
+      allVersions,
+      unmarkedSplits,
+      allFactoryRuns,
+      unmarkedEvals,
+      unmarkedDirs,
+      allStudies,
+    ] = await Promise.all([
+      tryReadGuard(objects, { type: 'Study', id: cleanStudy }),
+      tryReadGuard(objects, baselineEfficiency),
+      tryReadGuard(objects, candidateEfficiency),
+      queryAllGuard(objects, { type: 'ResearcherVersion' }),
+      queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'FactorFactoryRun' }),
+      queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'Study' }),
+    ]);
+
+    if (!studyDoc || !baseEffDoc || !candEffDoc) return false;
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(cleanDatasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const textBlob = [cleanId, title, rationale, overlapAuditJson].join('\n');
+    if (
+      SEALED_LEAKAGE_TEXT_RE_GUARD.test(textBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(textBlob)
+      || P4_LOCAL_PATH_RE.test(textBlob)
+      || textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)
+    ) {
+      return false;
+    }
+
+    const versionById = new Map();
+    const activeInFamily = [];
+    for (const v of allVersions) {
+      const vid = v.ref?.id ?? v.properties?.versionId;
+      if (!vid) continue;
+      versionById.set(vid, v);
+      if (v.properties?.family === cleanFamily && v.properties?.status === 'active') {
+        activeInFamily.push(vid);
+      }
+    }
+    const baseVerDoc = versionById.get(cleanBaseVer);
+    const candVerDoc = versionById.get(cleanCandVer);
+    if (!baseVerDoc || !candVerDoc) return false;
+    const bvp = baseVerDoc.properties ?? {};
+    const cvp = candVerDoc.properties ?? {};
+    if (bvp.family !== cleanFamily || cvp.family !== cleanFamily) return false;
+
+    // Single-Active Precondition Enforcement under write lock!
+    if (activeInFamily.length !== 1) return false;
+    const baseEffP = baseEffDoc.properties ?? {};
+    const candEffP = candEffDoc.properties ?? {};
+    if (baseEffP.studyRef !== cleanStudy || candEffP.studyRef !== cleanStudy) return false;
+    if (baseEffP.datasetFamily !== cleanDatasetFamily || candEffP.datasetFamily !== cleanDatasetFamily) return false;
+    if (baseEffP.researcherVersionRef !== cleanBaseVer || candEffP.researcherVersionRef !== cleanCandVer) return false;
+
+    const minDecisionTsMs = Math.max(
+      Date.parse(baseEffP.evaluatedAt ?? ''),
+      Date.parse(baseEffP.knownAt ?? ''),
+      Date.parse(candEffP.evaluatedAt ?? ''),
+      Date.parse(candEffP.knownAt ?? ''),
+    );
+    if (!Number.isFinite(minDecisionTsMs) || decidedMs < minDecisionTsMs) return false;
+
+    const baseUpdMs = Date.parse(bvp.updatedAt ?? bvp.effectiveAt ?? '');
+    const candUpdMs = Date.parse(cvp.updatedAt ?? cvp.effectiveAt ?? '');
+    if (!Number.isFinite(baseUpdMs) || !Number.isFinite(candUpdMs)) return false;
+
+    if (verdict === 'adopt') {
+      if (bvp.status !== 'active' || cvp.status !== 'candidate') return false;
+      if (decidedMs <= baseUpdMs || decidedMs <= candUpdMs) return false;
+    } else if (verdict === 'reject') {
+      if (bvp.status !== 'active' || cvp.status !== 'candidate') return false;
+      if (decidedMs <= candUpdMs) return false;
+    } else if (verdict === 'rollback') {
+      if (cvp.status !== 'active' || bvp.status !== 'retired') return false;
+      if (decidedMs <= baseUpdMs || decidedMs <= candUpdMs) return false;
+    }
+
+    // Equal-Budget Parity Verification (across baselineEff, candidateEff, and every referenced trajectory!)
+    if (baseEffP.benchmarkId !== cleanBenchmarkId || candEffP.benchmarkId !== cleanBenchmarkId) return false;
+    if (baseEffP.frozenProtocolDigest !== normProtocolDigest || candEffP.frozenProtocolDigest !== normProtocolDigest) return false;
+    if (baseEffP.datasetSourceDigest !== candEffP.datasetSourceDigest) return false;
+    if (baseEffP.evalCoverageFrom !== candEffP.evalCoverageFrom || baseEffP.evalCoverageTo !== candEffP.evalCoverageTo) return false;
+    if (Number(baseEffP.evalLabelHorizonHours) !== Number(candEffP.evalLabelHorizonHours)) return false;
+    if (Number(baseEffP.evalPurgeHours) !== Number(candEffP.evalPurgeHours)) return false;
+    if (Number(baseEffP.seedCount) !== Number(candEffP.seedCount)) return false;
+
+    let baseTrajIds;
+    let candTrajIds;
+    try {
+      baseTrajIds = JSON.parse(baseEffP.trajectoryRefsJson ?? '[]');
+      candTrajIds = JSON.parse(candEffP.trajectoryRefsJson ?? '[]');
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(baseTrajIds) || !Array.isArray(candTrajIds) || baseTrajIds.length < 1 || baseTrajIds.length !== candTrajIds.length) {
+      return false;
+    }
+    const [baseTrajDocs, candTrajDocs] = await Promise.all([
+      Promise.all(baseTrajIds.map((id) => tryReadGuard(objects, { type: 'ResearchTrajectory', id }))),
+      Promise.all(candTrajIds.map((id) => tryReadGuard(objects, { type: 'ResearchTrajectory', id }))),
+    ]);
+    if (baseTrajDocs.some((d) => !d) || candTrajDocs.some((d) => !d)) return false;
+
+    const baseBySeed = new Map();
+    for (const d of baseTrajDocs) {
+      const tp = d.properties ?? {};
+      if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
+      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
+      baseBySeed.set(tp.seed, tp);
+    }
+    const candBySeed = new Map();
+    for (const d of candTrajDocs) {
+      const tp = d.properties ?? {};
+      if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
+      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
+      candBySeed.set(tp.seed, tp);
+    }
+    if (baseBySeed.size !== candBySeed.size) return false;
+    for (const [seedKey, btp] of baseBySeed.entries()) {
+      const ctp = candBySeed.get(seedKey);
+      if (!ctp) return false;
+      if (
+        Number(btp.trialsPlanned) !== Number(ctp.trialsPlanned)
+        || Number(btp.cpuSecondsCap) !== Number(ctp.cpuSecondsCap)
+        || Number(btp.wallClockSecondsCap) !== Number(ctp.wallClockSecondsCap)
+        || btp.datasetSourceDigest !== ctp.datasetSourceDigest
+        || btp.evalLabelRangeFrom !== ctp.evalLabelRangeFrom
+        || btp.evalLabelRangeTo !== ctp.evalLabelRangeTo
+      ) {
+        return false;
+      }
+    }
+
+    // For verdict === 'adopt', enforce ALL strict independence, anti-overlap, anti-future-knowledge & threshold gates!
+    if (verdict === 'adopt') {
+      const baseLineage = validateFeedbackLineageJson(bvp.feedbackLineageJson, { requireCompleteForAdoption: false });
+      const candLineage = validateFeedbackLineageJson(cvp.feedbackLineageJson, { requireCompleteForAdoption: true });
+      const candDirRefs = validateAddressedDirectiveRefsJson(cvp.addressedDirectiveRefsJson);
+      if (!baseLineage.ok || !candLineage.ok || !candDirRefs.ok) return false;
+
+      const studyById = new Map(allStudies.map((s) => [s.ref?.id ?? s.properties?.studyId, s]));
+      const factoryRunById = new Map(allFactoryRuns.map((r) => [r.ref?.id ?? r.properties?.factoryRunId, r]));
+      const evalReportById = new Map(unmarkedEvals.map((e) => [e.ref?.id ?? e.properties?.reportId, e]));
+      const splitById = new Map(unmarkedSplits.map((sp) => [sp.ref?.id ?? sp.properties?.splitId, sp]));
+      const directiveById = new Map(unmarkedDirs.map((d) => [d.ref?.id ?? d.properties?.directiveId, d]));
+
+      const overlapVerdict = evaluateP4OverlapAndCausality({
+        candidateLineage: candLineage.value,
+        candidateAddressedDirectiveRefs: candDirRefs.refs,
+        evalCoverageFrom: candEffP.evalCoverageFrom,
+        evalCoverageTo: candEffP.evalCoverageTo,
+        evalLabelHorizonHours: candEffP.evalLabelHorizonHours,
+        evalPurgeHours: candEffP.evalPurgeHours,
+        datasetSourceDigest: candEffP.datasetSourceDigest,
+        datasetFamily: cleanDatasetFamily,
+        decidedAt: normDecidedAt,
+        studyById,
+        factoryRunById,
+        evalReportById,
+        splitById,
+        directiveById,
+        allFactoryRuns,
+        allEvalReports: unmarkedEvals,
+        dynamicProtectedWindows: boundaryRes.windows,
+      });
+      if (!overlapVerdict.ok) return false;
+
+      const thresholdVerdict = evaluateP4AdoptionThresholds(baseEffP, candEffP);
+      if (!thresholdVerdict.ok) return false;
+    }
+
+    return true;
+  },
   };
   for (const fn of Object.values(guardHandlers)) {
     if (typeof fn === 'function') fn.scenarioEvaluation = true;
@@ -9525,6 +11228,67 @@ function throwPermissionDeniedQuery(objects, message) {
   err.status = 403;
   err.code = 'FORBIDDEN';
   throw err;
+}
+
+function assertAuthorizedResearcherImprovementQueryPrincipal(context = {}, fnName = 'QueryResearcherImprovementStatus') {
+  const objects = context?.objects;
+  const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const canRecordTrajectory = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordResearchTrajectory`,
+    });
+    const canRecordDecision = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordImprovementDecision`,
+    });
+    if (!canRecordTrajectory && !canRecordDecision) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): ${fnName} is restricted to operator, research-agent, and independent-evaluator`,
+      );
+    }
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    if (!hasLiveAccess) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): ${fnName} requires an authenticated principal`,
+      );
+    }
+    return;
+  }
+  if (typeof p.role === 'string' && p.role.trim()) {
+    if (!allowed.has(p.role.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal role "${p.role}" is not permitted to execute ${fnName}`,
+      );
+    }
+    return;
+  }
+  if (typeof p.subject === 'string' && p.subject.trim()) {
+    if (!allowed.has(p.subject.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal subject "${p.subject}" is not permitted to execute ${fnName}`,
+      );
+    }
+    return;
+  }
+  const ownerId = String(p.actorOwner ?? p.owner ?? '').trim();
+  if (!hasLiveAccess && (!ownerId || ownerId.startsWith('org:') || !allowed.has(ownerId.toLowerCase()))) {
+    throwPermissionDeniedQuery(
+      objects,
+      `Permission denied (403): principal is not permitted to execute ${fnName}`,
+    );
+  }
 }
 
 function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
@@ -16914,12 +18678,372 @@ const queries = {
       recentEventCheckpoints: recentEventCheckpoints.slice(0, limit),
     };
   }),
+
+  // ===========================================================================
+  // P4 Researcher Self-Improvement Bi-Temporal Status & Active Version Resolver
+  // ===========================================================================
+  QueryResearcherImprovementStatus: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    assertAuthorizedResearcherImprovementQueryPrincipal(context, 'QueryResearcherImprovementStatus');
+    const {
+      family = null,
+      asOf = null,
+      studyId = null,
+      datasetFamily = null,
+    } = input ?? {};
+
+    if (typeof family !== 'string' || !family.trim()) {
+      throw new Error('Fail-closed: QueryResearcherImprovementStatus requires a non-empty family');
+    }
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryResearcherImprovementStatus requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const reqFamily = family.trim();
+    const reqStudyId = typeof studyId === 'string' && studyId.trim() ? studyId.trim() : null;
+    const reqDatasetFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+
+    const UNMARKED_SQL_FILTER_P4_QUERY = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const [pitVersions, allTrajectories, allEfficiencies, allDecisions, unmarkedSplits] = await Promise.all([
+      isScenarioView
+        ? queryAllQuery(objects, { type: 'ResearcherVersion' })
+        : queryAllQuery(objects, { type: 'ResearcherVersion', asOf: { validAt: asOfNormalized } }),
+      queryAllQuery(objects, { type: 'ResearchTrajectory' }),
+      queryAllQuery(objects, { type: 'ResearchEfficiency' }),
+      queryAllQuery(objects, { type: 'ImprovementDecision' }),
+      queryAllQuery(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_P4_QUERY }),
+    ]);
+
+    const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
+      datasetFamily: reqDatasetFamily,
+      wallNowMs: Date.now(),
+      requireActiveWhenUnscoped: true,
+    });
+    if (boundaryState.globalBoundaryUnavailable) {
+      const reason = boundaryState.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryResearcherImprovementStatus blocked (${reason})`,
+      );
+    }
+
+    const versions = [];
+    const versionIdsInFamily = new Set();
+    for (const row of pitVersions) {
+      const vp = row?.properties ?? {};
+      const vid = row?.ref?.id ?? vp.versionId ?? '';
+      if (!vid || vp.family !== reqFamily) continue;
+      const effMs = parseStrictIsoMsKnowledgeQuery(vp.effectiveAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(vp.knownAt);
+      const updMs = parseStrictIsoMsKnowledgeQuery(vp.updatedAt ?? vp.effectiveAt);
+      if (!Number.isFinite(effMs) || !Number.isFinite(knownMs) || !Number.isFinite(updMs)) continue;
+      if (effMs > asOfMs || knownMs > asOfMs || updMs > asOfMs) continue;
+      let parsedLineage = null;
+      try { parsedLineage = JSON.parse(vp.feedbackLineageJson ?? '{}'); } catch { parsedLineage = null; }
+      const vDatasetFamily = parsedLineage?.datasetFamily ?? null;
+      if (reqDatasetFamily && vDatasetFamily && vDatasetFamily !== reqDatasetFamily) continue;
+      if (vDatasetFamily && !boundaryState.isFamilyBoundaryOk(vDatasetFamily)) {
+        throwConflictQuery(
+          objects,
+          `Fail-closed (409): QueryResearcherImprovementStatus blocked (protected_window_boundary_missing_or_expired:${vDatasetFamily})`,
+        );
+      }
+      versionIdsInFamily.add(vid);
+      versions.push({
+        versionId: vid,
+        title: vp.title,
+        family: vp.family,
+        parentVersionRef: vp.parentVersionRef ?? null,
+        status: vp.status,
+        policySpecJson: vp.policySpecJson,
+        configDigest: vp.configDigest,
+        codeCommitSha: vp.codeCommitSha,
+        codeDigest: vp.codeDigest,
+        addressedDirectiveRefsJson: vp.addressedDirectiveRefsJson,
+        feedbackLineageJson: vp.feedbackLineageJson,
+        knownAt: new Date(knownMs).toISOString(),
+        effectiveAt: new Date(effMs).toISOString(),
+        createdAt: vp.createdAt,
+        updatedAt: new Date(updMs).toISOString(),
+      });
+    }
+    versions.sort((a, b) => cmpCodepointFactor(a.versionId, b.versionId));
+
+    const activeVersions = versions.filter((v) => v.status === 'active');
+    if (activeVersions.length > 1) {
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryResearcherImprovementStatus detected multiple active versions in family ${reqFamily}`,
+      );
+    }
+    const activeVersion = activeVersions[0] ?? null;
+
+    const trajectories = [];
+    for (const row of allTrajectories) {
+      const tp = row?.properties ?? {};
+      const tid = row?.ref?.id ?? tp.trajectoryId ?? '';
+      if (!tid || !versionIdsInFamily.has(tp.researcherVersionRef)) continue;
+      if (reqStudyId && tp.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && tp.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(tp.knownAt);
+      const compMs = parseStrictIsoMsKnowledgeQuery(tp.completedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(compMs) || knownMs > asOfMs || compMs > asOfMs) continue;
+      trajectories.push({
+        trajectoryId: tid,
+        title: tp.title,
+        studyRef: tp.studyRef,
+        researcherVersionRef: tp.researcherVersionRef,
+        factoryRunRef: tp.factoryRunRef ?? null,
+        datasetFamily: tp.datasetFamily,
+        datasetSourceDigest: tp.datasetSourceDigest,
+        datasetSourceUri: tp.datasetSourceUri,
+        evalSplitRef: tp.evalSplitRef,
+        evalLabelRangeFrom: tp.evalLabelRangeFrom,
+        evalLabelRangeTo: tp.evalLabelRangeTo,
+        evalLabelHorizonHours: tp.evalLabelHorizonHours,
+        evalPurgeHours: tp.evalPurgeHours,
+        seed: tp.seed,
+        trialsPlanned: tp.trialsPlanned,
+        trialsExecuted: tp.trialsExecuted,
+        validCount: tp.validCount,
+        falsifiedCount: tp.falsifiedCount,
+        preEvalEliminatedCount: tp.preEvalEliminatedCount,
+        repeatedFailureCount: tp.repeatedFailureCount,
+        cpuSecondsUsed: tp.cpuSecondsUsed,
+        cpuSecondsCap: tp.cpuSecondsCap,
+        wallClockSecondsUsed: tp.wallClockSecondsUsed,
+        wallClockSecondsCap: tp.wallClockSecondsCap,
+        stopReason: tp.stopReason,
+        costAccountingJson: tp.costAccountingJson,
+        netReturnBps: tp.netReturnBps,
+        orthogonalizedIncrementalNetBps: tp.orthogonalizedIncrementalNetBps,
+        cumulativeTrialsDenominator: tp.cumulativeTrialsDenominator,
+        trajectoryDigest: tp.trajectoryDigest,
+        startedAt: tp.startedAt,
+        completedAt: tp.completedAt,
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    trajectories.sort((a, b) => cmpCodepointFactor(a.trajectoryId, b.trajectoryId));
+
+    const efficiencies = [];
+    for (const row of allEfficiencies) {
+      const ep = row?.properties ?? {};
+      const eid = row?.ref?.id ?? ep.efficiencyId ?? '';
+      if (!eid || !versionIdsInFamily.has(ep.researcherVersionRef)) continue;
+      if (reqStudyId && ep.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && ep.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(ep.knownAt);
+      const evalMs = parseStrictIsoMsKnowledgeQuery(ep.evaluatedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(evalMs) || knownMs > asOfMs || evalMs > asOfMs) continue;
+      efficiencies.push({
+        efficiencyId: eid,
+        title: ep.title,
+        studyRef: ep.studyRef,
+        researcherVersionRef: ep.researcherVersionRef,
+        baselineVersionRef: ep.baselineVersionRef ?? null,
+        datasetFamily: ep.datasetFamily,
+        benchmarkId: ep.benchmarkId,
+        frozenProtocolDigest: ep.frozenProtocolDigest,
+        trajectoryRefsJson: ep.trajectoryRefsJson,
+        datasetSourceDigest: ep.datasetSourceDigest,
+        evalCoverageFrom: ep.evalCoverageFrom,
+        evalCoverageTo: ep.evalCoverageTo,
+        evalLabelHorizonHours: ep.evalLabelHorizonHours,
+        evalPurgeHours: ep.evalPurgeHours,
+        seedCount: ep.seedCount,
+        totalTrialsExecuted: ep.totalTrialsExecuted,
+        validYieldPerTrial: ep.validYieldPerTrial,
+        validYieldPerCpuSec: ep.validYieldPerCpuSec,
+        repeatedFailureRate: ep.repeatedFailureRate,
+        preEvalWasteRate: ep.preEvalWasteRate,
+        meanNetReturnBps: ep.meanNetReturnBps,
+        meanOrthogonalizedIncrementalNetBps: ep.meanOrthogonalizedIncrementalNetBps,
+        totalCpuSeconds: ep.totalCpuSeconds,
+        totalWallClockSeconds: ep.totalWallClockSeconds,
+        cumulativeTrialsDenominator: ep.cumulativeTrialsDenominator,
+        efficiencyDigest: ep.efficiencyDigest,
+        evaluatedAt: new Date(evalMs).toISOString(),
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    efficiencies.sort((a, b) => cmpCodepointFactor(a.efficiencyId, b.efficiencyId));
+
+    const decisions = [];
+    for (const row of allDecisions) {
+      const dp = row?.properties ?? {};
+      const did = row?.ref?.id ?? dp.decisionId ?? '';
+      if (!did || dp.family !== reqFamily) continue;
+      if (reqStudyId && dp.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && dp.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(dp.knownAt);
+      const decMs = parseStrictIsoMsKnowledgeQuery(dp.decidedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(decMs) || knownMs > asOfMs || decMs > asOfMs) continue;
+      decisions.push({
+        decisionId: did,
+        title: dp.title,
+        studyRef: dp.studyRef,
+        family: dp.family,
+        datasetFamily: dp.datasetFamily,
+        benchmarkId: dp.benchmarkId,
+        frozenProtocolDigest: dp.frozenProtocolDigest,
+        baselineVersionRef: dp.baselineVersionRef,
+        candidateVersionRef: dp.candidateVersionRef,
+        baselineEfficiencyRef: dp.baselineEfficiencyRef,
+        candidateEfficiencyRef: dp.candidateEfficiencyRef,
+        verdict: dp.verdict,
+        rationale: dp.rationale,
+        overlapAuditJson: dp.overlapAuditJson,
+        decisionDigest: dp.decisionDigest,
+        decidedAt: new Date(decMs).toISOString(),
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    decisions.sort((a, b) =>
+      cmpCodepointFactor(a.decidedAt, b.decidedAt)
+      || cmpCodepointFactor(a.decisionId, b.decisionId));
+
+    return {
+      schema: 'monday.v3.researcher_improvement_status.v1',
+      family: reqFamily,
+      asOf: asOfNormalized,
+      studyId: reqStudyId,
+      datasetFamily: reqDatasetFamily,
+      boundaryProtectionVerified: true,
+      activeVersion,
+      nextRoundPolicyDigest: activeVersion?.configDigest ?? null,
+      versions,
+      trajectories,
+      efficiencies,
+      decisions,
+      governanceOnly: true,
+    };
+  }),
+
+  ResolveActiveResearcherVersion: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    assertAuthorizedResearcherImprovementQueryPrincipal(context, 'ResolveActiveResearcherVersion');
+    const {
+      family = null,
+      asOf = null,
+      datasetFamily = null,
+    } = input ?? {};
+
+    if (typeof family !== 'string' || !family.trim()) {
+      throw new Error('Fail-closed: ResolveActiveResearcherVersion requires a non-empty family');
+    }
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: ResolveActiveResearcherVersion requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const reqFamily = family.trim();
+    const reqDatasetFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+
+    const UNMARKED_SQL_FILTER_P4_RESOLVE = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const [pitVersions, unmarkedSplits] = await Promise.all([
+      isScenarioView
+        ? queryAllQuery(objects, { type: 'ResearcherVersion' })
+        : queryAllQuery(objects, { type: 'ResearcherVersion', asOf: { validAt: asOfNormalized } }),
+      queryAllQuery(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_P4_RESOLVE }),
+    ]);
+
+    const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
+      datasetFamily: reqDatasetFamily,
+      wallNowMs: Date.now(),
+      requireActiveWhenUnscoped: true,
+    });
+    if (boundaryState.globalBoundaryUnavailable) {
+      const reason = boundaryState.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): ResolveActiveResearcherVersion blocked (${reason})`,
+      );
+    }
+
+    const active = [];
+    for (const row of pitVersions) {
+      const vp = row?.properties ?? {};
+      const vid = row?.ref?.id ?? vp.versionId ?? '';
+      if (!vid || vp.family !== reqFamily || vp.status !== 'active') continue;
+      const effMs = parseStrictIsoMsKnowledgeQuery(vp.effectiveAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(vp.knownAt);
+      const updMs = parseStrictIsoMsKnowledgeQuery(vp.updatedAt ?? vp.effectiveAt);
+      if (!Number.isFinite(effMs) || !Number.isFinite(knownMs) || !Number.isFinite(updMs)) continue;
+      if (effMs > asOfMs || knownMs > asOfMs || updMs > asOfMs) continue;
+      let parsedLineage = null;
+      try { parsedLineage = JSON.parse(vp.feedbackLineageJson ?? '{}'); } catch { parsedLineage = null; }
+      const vDatasetFamily = parsedLineage?.datasetFamily ?? null;
+      if (reqDatasetFamily && vDatasetFamily && vDatasetFamily !== reqDatasetFamily) continue;
+      if (vDatasetFamily && !boundaryState.isFamilyBoundaryOk(vDatasetFamily)) {
+        throwConflictQuery(
+          objects,
+          `Fail-closed (409): ResolveActiveResearcherVersion blocked (protected_window_boundary_missing_or_expired:${vDatasetFamily})`,
+        );
+      }
+      active.push({
+        versionId: vid,
+        title: vp.title,
+        family: vp.family,
+        parentVersionRef: vp.parentVersionRef ?? null,
+        status: vp.status,
+        policySpecJson: vp.policySpecJson,
+        configDigest: vp.configDigest,
+        codeCommitSha: vp.codeCommitSha,
+        codeDigest: vp.codeDigest,
+        addressedDirectiveRefsJson: vp.addressedDirectiveRefsJson,
+        feedbackLineageJson: vp.feedbackLineageJson,
+        knownAt: new Date(knownMs).toISOString(),
+        effectiveAt: new Date(effMs).toISOString(),
+        createdAt: vp.createdAt,
+        updatedAt: new Date(updMs).toISOString(),
+      });
+    }
+
+    if (active.length !== 1) {
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): ResolveActiveResearcherVersion expected exactly 1 active version for family "${reqFamily}" at ${asOfNormalized}, found ${active.length}`,
+      );
+    }
+    const chosen = active[0];
+    return {
+      schema: 'monday.v3.active_researcher_version.v1',
+      family: reqFamily,
+      asOf: asOfNormalized,
+      boundaryProtectionVerified: true,
+      ...chosen,
+      governanceOnly: true,
+    };
+  }),
 };
 
 // --- edits.mjs ---
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+
 
 
 
@@ -16985,6 +19109,7 @@ const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
   VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
   HistoricalDataSource: { prop: 'historicalDataSourceRef', link: 'OperationalReviewHistoricalDataSource', label: '历史外部数据源目录异常复核' },
+  ImprovementDecision: { prop: 'improvementDecisionRef', link: 'OperationalReviewImprovementDecision', label: '研究策略改进裁定复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -19292,6 +21417,414 @@ function createEdits({ domainRelations }) {
                 'falsifyingDirective',
                 latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
               );
+            }
+          }
+        }
+      });
+    },
+
+    // =========================================================================
+    // P4 Researcher Self-Improvement Governance Edits
+    // =========================================================================
+    RegisterResearcherVersion({
+      versionId, title, family, parentVersionRef, status,
+      policySpecJson, configDigest, codeCommitSha, codeDigest,
+      addressedDirectiveRefsJson, feedbackLineageJson,
+      knownAt, effectiveAt, createdAt, updatedAt,
+    }, context) {
+      const cleanId = versionId.trim();
+      assertGovernanceKey('ResearcherVersion', cleanId);
+      const cleanFamily = family.trim();
+      const cleanParentRef = typeof parentVersionRef === 'string' && parentVersionRef.trim() ? parentVersionRef.trim() : null;
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.knownAt', knownAt);
+      const normEffectiveAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.effectiveAt', effectiveAt);
+      const normUpdatedAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.updatedAt', updatedAt) ?? normEffectiveAt;
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.createdAt', createdAt) ?? normKnownAt;
+      const policyVerdict = validateResearcherPolicySpecJson(policySpecJson);
+      const dirRefsVerdict = validateAddressedDirectiveRefsJson(addressedDirectiveRefsJson);
+      const lineageVerdict = validateFeedbackLineageJson(feedbackLineageJson, { requireCompleteForAdoption: false });
+      const versionRef = { type: 'ResearcherVersion', id: cleanId };
+
+      return context.edit(versionRef, async (graph) => {
+        const existing = await tryReadEdit(graph, versionRef);
+        const effCreatedAt = existing?.properties?.createdAt ?? normCreatedAt;
+        const desiredProps = {
+          versionId: cleanId,
+          title: title.trim(),
+          family: cleanFamily,
+          ...(cleanParentRef ? { parentVersionRef: cleanParentRef } : {}),
+          status,
+          policySpecJson: policyVerdict.canonicalJson,
+          configDigest: policyVerdict.configDigest,
+          codeCommitSha: codeCommitSha.trim().toLowerCase(),
+          codeDigest: codeDigest.trim().toLowerCase(),
+          addressedDirectiveRefsJson: dirRefsVerdict.canonicalJson,
+          feedbackLineageJson: lineageVerdict.canonicalJson,
+          knownAt: normKnownAt,
+          effectiveAt: normEffectiveAt,
+          createdAt: effCreatedAt,
+          updatedAt: normUpdatedAt,
+        };
+
+        if (existing) {
+          const ep = existing.properties ?? {};
+          const sameReplay = (
+            ep.title === desiredProps.title
+            && (ep.parentVersionRef ?? null) === cleanParentRef
+            && ep.status === desiredProps.status
+            && ep.configDigest === desiredProps.configDigest
+            && ep.codeCommitSha === desiredProps.codeCommitSha
+            && ep.codeDigest === desiredProps.codeDigest
+            && ep.addressedDirectiveRefsJson === desiredProps.addressedDirectiveRefsJson
+            && ep.feedbackLineageJson === desiredProps.feedbackLineageJson
+            && ep.knownAt === desiredProps.knownAt
+            && ep.effectiveAt === desiredProps.effectiveAt
+            && ep.updatedAt === desiredProps.updatedAt
+          );
+          if (sameReplay) return;
+        }
+
+        // Defense-in-depth Single-Active enforcement under the write lock
+        if (status === 'active') {
+          const existingFamilyVersions = await queryAllEdit(graph, { type: 'ResearcherVersion' });
+          for (const v of existingFamilyVersions) {
+            const vid = v.ref?.id ?? v.properties?.versionId;
+            if (vid && vid !== cleanId && v.properties?.family === cleanFamily && v.properties?.status === 'active') {
+              throw new Error(`Conflict (409): family ${cleanFamily} already has active ResearcherVersion ${vid}`);
+            }
+          }
+        }
+
+        // Engine-native bi-temporal write: valid_from = normEffectiveAt (zero embedded history array!)
+        if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+          await graph.ingestBatch([{ ref: versionRef, properties: desiredProps }], 'researcher-version', normEffectiveAt);
+        } else if (existing) {
+          await graph.edit(versionRef, existing.revision, desiredProps);
+        } else {
+          await graph.create(versionRef, desiredProps);
+        }
+
+        if (cleanParentRef) {
+          await replaceSingleLinkEdit(
+            graph,
+            'ResearcherVersionParent',
+            versionRef,
+            'parentVersion',
+            { type: 'ResearcherVersion', id: cleanParentRef },
+          );
+        }
+      });
+    },
+
+    RecordResearchTrajectory({
+      trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
+      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
+      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      preEvalEliminatedCount, repeatedFailureCount,
+      cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
+      stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
+      cumulativeTrialsDenominator, startedAt, completedAt, knownAt,
+    }, context) {
+      const cleanId = trajectoryId.trim();
+      assertGovernanceKey('ResearchTrajectory', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanVersion = researcherVersionRef.trim();
+      const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
+      const cleanDatasetFamily = datasetFamily.trim();
+      const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+      const normFrom = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeFrom', evalLabelRangeFrom);
+      const normTo = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeTo', evalLabelRangeTo);
+      const normStarted = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.startedAt', startedAt);
+      const normCompleted = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.completedAt', completedAt);
+      const normKnown = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.knownAt', knownAt);
+      const costVerdict = validateResearchTrajectoryCostAccountingJson(costAccountingJson, netReturnBps);
+
+      const computedDigest = computeResearchTrajectoryDigest({
+        trajectoryId: cleanId,
+        studyRef: cleanStudy,
+        researcherVersionRef: cleanVersion,
+        factoryRunRef: cleanFactoryRun,
+        datasetFamily: cleanDatasetFamily,
+        datasetSourceDigest: normSourceDigest,
+        datasetSourceUri: datasetSourceUri.trim(),
+        evalSplitRef: evalSplitRef.trim(),
+        evalLabelRangeFrom: normFrom,
+        evalLabelRangeTo: normTo,
+        evalLabelHorizonHours,
+        evalPurgeHours,
+        seed: seed.trim(),
+        trialsPlanned,
+        trialsExecuted,
+        validCount,
+        falsifiedCount,
+        preEvalEliminatedCount,
+        repeatedFailureCount,
+        cpuSecondsUsed,
+        cpuSecondsCap,
+        wallClockSecondsUsed,
+        wallClockSecondsCap,
+        stopReason,
+        costAccounting: costVerdict.value,
+        netReturnBps,
+        orthogonalizedIncrementalNetBps,
+        cumulativeTrialsDenominator,
+        startedAt: normStarted,
+        completedAt: normCompleted,
+        knownAt: normKnown,
+      });
+
+      const ref = { type: 'ResearchTrajectory', id: cleanId };
+      return context.edit(ref, async (graph) => {
+        const existing = await tryReadEdit(graph, ref);
+        if (existing) return;
+        await graph.create(ref, {
+          trajectoryId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          ...(cleanFactoryRun ? { factoryRunRef: cleanFactoryRun } : {}),
+          datasetFamily: cleanDatasetFamily,
+          datasetSourceDigest: normSourceDigest,
+          datasetSourceUri: datasetSourceUri.trim(),
+          evalSplitRef: evalSplitRef.trim(),
+          evalLabelRangeFrom: normFrom,
+          evalLabelRangeTo: normTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seed: seed.trim(),
+          trialsPlanned,
+          trialsExecuted,
+          validCount,
+          falsifiedCount,
+          preEvalEliminatedCount,
+          repeatedFailureCount,
+          cpuSecondsUsed,
+          cpuSecondsCap,
+          wallClockSecondsUsed,
+          wallClockSecondsCap,
+          stopReason,
+          costAccountingJson: costVerdict.canonicalJson,
+          netReturnBps,
+          orthogonalizedIncrementalNetBps,
+          cumulativeTrialsDenominator,
+          trajectoryDigest: computedDigest,
+          startedAt: normStarted,
+          completedAt: normCompleted,
+          knownAt: normKnown,
+        });
+        await ensureLinked(graph, 'ResearchTrajectoryStudy', ref, 'study', { type: 'Study', id: cleanStudy });
+      });
+    },
+
+    RecordResearchEfficiency({
+      efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
+      evalLabelHorizonHours, evalPurgeHours,
+      evaluatedAt, knownAt,
+    }, context) {
+      const cleanId = efficiencyId.trim();
+      assertGovernanceKey('ResearchEfficiency', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanVersion = researcherVersionRef.trim();
+      const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
+      const cleanDatasetFamily = datasetFamily.trim();
+      const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const normEvalFrom = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageFrom', evalCoverageFrom);
+      const normEvalTo = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageTo', evalCoverageTo);
+      const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evaluatedAt', evaluatedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.knownAt', knownAt);
+      const cleanTrajRefs = [...new Set(JSON.parse(trajectoryRefsJson).map((r) => r.trim()))]
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+      const ref = { type: 'ResearchEfficiency', id: cleanId };
+      return context.edit(ref, async (graph) => {
+        const existing = await tryReadEdit(graph, ref);
+        if (existing) return;
+        const trajDocs = await Promise.all(cleanTrajRefs.map((tid) => graph.read({ type: 'ResearchTrajectory', id: tid })));
+        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+        if (!recomp.ok) {
+          throw new Error(`Fail-closed: ResearchEfficiency recomputation failed (${recomp.reason})`);
+        }
+        const m = recomp.metrics;
+        const computedDigest = computeResearchEfficiencyDigest({
+          efficiencyId: cleanId,
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          baselineVersionRef: cleanBaseVersion,
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: benchmarkId.trim(),
+          frozenProtocolDigest: normProtocolDigest,
+          trajectoryRefs: cleanTrajRefs,
+          datasetSourceDigest: normSourceDigest,
+          evalCoverageFrom: normEvalFrom,
+          evalCoverageTo: normEvalTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seedCount: m.seedCount,
+          totalTrialsExecuted: m.totalTrialsExecuted,
+          validYieldPerTrial: m.validYieldPerTrial,
+          validYieldPerCpuSec: m.validYieldPerCpuSec,
+          repeatedFailureRate: m.repeatedFailureRate,
+          preEvalWasteRate: m.preEvalWasteRate,
+          meanNetReturnBps: m.meanNetReturnBps,
+          meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+          totalCpuSeconds: m.totalCpuSeconds,
+          totalWallClockSeconds: m.totalWallClockSeconds,
+          cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+          evaluatedAt: normEvaluatedAt,
+          knownAt: normKnownAt,
+        });
+        await graph.create(ref, {
+          efficiencyId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          ...(cleanBaseVersion ? { baselineVersionRef: cleanBaseVersion } : {}),
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: benchmarkId.trim(),
+          frozenProtocolDigest: normProtocolDigest,
+          trajectoryRefsJson: JSON.stringify(cleanTrajRefs),
+          datasetSourceDigest: normSourceDigest,
+          evalCoverageFrom: normEvalFrom,
+          evalCoverageTo: normEvalTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seedCount: m.seedCount,
+          totalTrialsExecuted: m.totalTrialsExecuted,
+          validYieldPerTrial: m.validYieldPerTrial,
+          validYieldPerCpuSec: m.validYieldPerCpuSec,
+          repeatedFailureRate: m.repeatedFailureRate,
+          preEvalWasteRate: m.preEvalWasteRate,
+          meanNetReturnBps: m.meanNetReturnBps,
+          meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+          totalCpuSeconds: m.totalCpuSeconds,
+          totalWallClockSeconds: m.totalWallClockSeconds,
+          cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+          efficiencyDigest: computedDigest,
+          evaluatedAt: normEvaluatedAt,
+          knownAt: normKnownAt,
+        });
+        await ensureLinked(graph, 'ResearchEfficiencyStudy', ref, 'study', { type: 'Study', id: cleanStudy });
+      });
+    },
+
+    RecordImprovementDecision({
+      decisionId, title, studyRef, family, datasetFamily, benchmarkId,
+      frozenProtocolDigest, baselineVersionRef, candidateVersionRef,
+      baselineEfficiency, candidateEfficiency,
+      verdict, rationale, overlapAuditJson, decidedAt, knownAt,
+    }, context) {
+      const cleanId = decisionId.trim();
+      assertGovernanceKey('ImprovementDecision', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanFamily = family.trim();
+      const cleanDatasetFamily = datasetFamily.trim();
+      const cleanBenchmarkId = benchmarkId.trim();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const cleanBaseVer = baselineVersionRef.trim();
+      const cleanCandVer = candidateVersionRef.trim();
+      const normDecidedAt = assertOptionalStrictIsoUtcEdit('ImprovementDecision.decidedAt', decidedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ImprovementDecision.knownAt', knownAt);
+      const parsedOverlapAudit = JSON.parse(overlapAuditJson);
+      const canonicalOverlapAuditJson = canonicalJson(parsedOverlapAudit);
+
+      const computedDigest = computeImprovementDecisionDigest({
+        decisionId: cleanId,
+        studyRef: cleanStudy,
+        family: cleanFamily,
+        datasetFamily: cleanDatasetFamily,
+        benchmarkId: cleanBenchmarkId,
+        frozenProtocolDigest: normProtocolDigest,
+        baselineVersionRef: cleanBaseVer,
+        candidateVersionRef: cleanCandVer,
+        baselineEfficiencyRef: baselineEfficiency.id,
+        candidateEfficiencyRef: candidateEfficiency.id,
+        verdict,
+        rationale: rationale.trim(),
+        overlapAudit: parsedOverlapAudit,
+        decidedAt: normDecidedAt,
+        knownAt: normKnownAt,
+      });
+
+      const decisionRef = { type: 'ImprovementDecision', id: cleanId };
+      return context.edit(decisionRef, async (graph) => {
+        const existing = await tryReadEdit(graph, decisionRef);
+        if (existing) return;
+
+        await graph.create(decisionRef, {
+          decisionId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          baselineEfficiencyRef: baselineEfficiency.id,
+          candidateEfficiencyRef: candidateEfficiency.id,
+          family: cleanFamily,
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: cleanBenchmarkId,
+          frozenProtocolDigest: normProtocolDigest,
+          baselineVersionRef: cleanBaseVer,
+          candidateVersionRef: cleanCandVer,
+          verdict,
+          rationale: rationale.trim(),
+          overlapAuditJson: canonicalOverlapAuditJson,
+          decisionDigest: computedDigest,
+          decidedAt: normDecidedAt,
+          knownAt: normKnownAt,
+        });
+        await ensureLinked(graph, 'ImprovementDecisionStudy', decisionRef, 'study', { type: 'Study', id: cleanStudy });
+        await ensureLinked(graph, 'ImprovementDecisionBaseEff', decisionRef, 'baselineEfficiency', baselineEfficiency);
+        await ensureLinked(graph, 'ImprovementDecisionCandEff', decisionRef, 'candidateEfficiency', candidateEfficiency);
+
+        // Atomic Bi-Temporal Active-Version Transition under the same write lock!
+        const baseRef = { type: 'ResearcherVersion', id: cleanBaseVer };
+        const candRef = { type: 'ResearcherVersion', id: cleanCandVer };
+        const [baseDoc, candDoc] = await Promise.all([graph.read(baseRef), graph.read(candRef)]);
+        const baseProps = { ...(baseDoc.properties ?? {}) };
+        const candProps = { ...(candDoc.properties ?? {}) };
+
+        const batchUpdates = [];
+        if (verdict === 'adopt') {
+          batchUpdates.push({
+            ref: baseRef,
+            revision: baseDoc.revision,
+            properties: { ...baseProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        } else if (verdict === 'reject') {
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        } else if (verdict === 'rollback') {
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'rolled_back', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+          batchUpdates.push({
+            ref: baseRef,
+            revision: baseDoc.revision,
+            properties: { ...baseProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        }
+
+        if (batchUpdates.length > 0) {
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch(
+              batchUpdates.map(({ ref, properties }) => ({ ref, properties })),
+              'researcher-version',
+              normDecidedAt,
+            );
+          } else {
+            for (const u of batchUpdates) {
+              await graph.edit(u.ref, u.revision, u.properties);
             }
           }
         }

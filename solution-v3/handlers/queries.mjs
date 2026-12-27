@@ -2517,6 +2517,67 @@ function throwPermissionDeniedQuery(objects, message) {
   throw err;
 }
 
+function assertAuthorizedResearcherImprovementQueryPrincipal(context = {}, fnName = 'QueryResearcherImprovementStatus') {
+  const objects = context?.objects;
+  const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const canRecordTrajectory = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordResearchTrajectory`,
+    });
+    const canRecordDecision = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordImprovementDecision`,
+    });
+    if (!canRecordTrajectory && !canRecordDecision) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): ${fnName} is restricted to operator, research-agent, and independent-evaluator`,
+      );
+    }
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    if (!hasLiveAccess) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): ${fnName} requires an authenticated principal`,
+      );
+    }
+    return;
+  }
+  if (typeof p.role === 'string' && p.role.trim()) {
+    if (!allowed.has(p.role.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal role "${p.role}" is not permitted to execute ${fnName}`,
+      );
+    }
+    return;
+  }
+  if (typeof p.subject === 'string' && p.subject.trim()) {
+    if (!allowed.has(p.subject.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal subject "${p.subject}" is not permitted to execute ${fnName}`,
+      );
+    }
+    return;
+  }
+  const ownerId = String(p.actorOwner ?? p.owner ?? '').trim();
+  if (!hasLiveAccess && (!ownerId || ownerId.startsWith('org:') || !allowed.has(ownerId.toLowerCase()))) {
+    throwPermissionDeniedQuery(
+      objects,
+      `Permission denied (403): principal is not permitted to execute ${fnName}`,
+    );
+  }
+}
+
 function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
   const objects = context?.objects;
   const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
@@ -9902,6 +9963,365 @@ export const queries = {
       },
       opportunities: matchedOpps.slice(0, limit),
       recentEventCheckpoints: recentEventCheckpoints.slice(0, limit),
+    };
+  }),
+
+  // ===========================================================================
+  // P4 Researcher Self-Improvement Bi-Temporal Status & Active Version Resolver
+  // ===========================================================================
+  QueryResearcherImprovementStatus: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    assertAuthorizedResearcherImprovementQueryPrincipal(context, 'QueryResearcherImprovementStatus');
+    const {
+      family = null,
+      asOf = null,
+      studyId = null,
+      datasetFamily = null,
+    } = input ?? {};
+
+    if (typeof family !== 'string' || !family.trim()) {
+      throw new Error('Fail-closed: QueryResearcherImprovementStatus requires a non-empty family');
+    }
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryResearcherImprovementStatus requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const reqFamily = family.trim();
+    const reqStudyId = typeof studyId === 'string' && studyId.trim() ? studyId.trim() : null;
+    const reqDatasetFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+
+    const UNMARKED_SQL_FILTER_P4_QUERY = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const [pitVersions, allTrajectories, allEfficiencies, allDecisions, unmarkedSplits] = await Promise.all([
+      isScenarioView
+        ? queryAll(objects, { type: 'ResearcherVersion' })
+        : queryAll(objects, { type: 'ResearcherVersion', asOf: { validAt: asOfNormalized } }),
+      queryAll(objects, { type: 'ResearchTrajectory' }),
+      queryAll(objects, { type: 'ResearchEfficiency' }),
+      queryAll(objects, { type: 'ImprovementDecision' }),
+      queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_P4_QUERY }),
+    ]);
+
+    const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
+      datasetFamily: reqDatasetFamily,
+      wallNowMs: Date.now(),
+      requireActiveWhenUnscoped: true,
+    });
+    if (boundaryState.globalBoundaryUnavailable) {
+      const reason = boundaryState.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryResearcherImprovementStatus blocked (${reason})`,
+      );
+    }
+
+    const versions = [];
+    const versionIdsInFamily = new Set();
+    for (const row of pitVersions) {
+      const vp = row?.properties ?? {};
+      const vid = row?.ref?.id ?? vp.versionId ?? '';
+      if (!vid || vp.family !== reqFamily) continue;
+      const effMs = parseStrictIsoMsKnowledgeQuery(vp.effectiveAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(vp.knownAt);
+      const updMs = parseStrictIsoMsKnowledgeQuery(vp.updatedAt ?? vp.effectiveAt);
+      if (!Number.isFinite(effMs) || !Number.isFinite(knownMs) || !Number.isFinite(updMs)) continue;
+      if (effMs > asOfMs || knownMs > asOfMs || updMs > asOfMs) continue;
+      let parsedLineage = null;
+      try { parsedLineage = JSON.parse(vp.feedbackLineageJson ?? '{}'); } catch { parsedLineage = null; }
+      const vDatasetFamily = parsedLineage?.datasetFamily ?? null;
+      if (reqDatasetFamily && vDatasetFamily && vDatasetFamily !== reqDatasetFamily) continue;
+      if (vDatasetFamily && !boundaryState.isFamilyBoundaryOk(vDatasetFamily)) {
+        throwConflictQuery(
+          objects,
+          `Fail-closed (409): QueryResearcherImprovementStatus blocked (protected_window_boundary_missing_or_expired:${vDatasetFamily})`,
+        );
+      }
+      versionIdsInFamily.add(vid);
+      versions.push({
+        versionId: vid,
+        title: vp.title,
+        family: vp.family,
+        parentVersionRef: vp.parentVersionRef ?? null,
+        status: vp.status,
+        policySpecJson: vp.policySpecJson,
+        configDigest: vp.configDigest,
+        codeCommitSha: vp.codeCommitSha,
+        codeDigest: vp.codeDigest,
+        addressedDirectiveRefsJson: vp.addressedDirectiveRefsJson,
+        feedbackLineageJson: vp.feedbackLineageJson,
+        knownAt: new Date(knownMs).toISOString(),
+        effectiveAt: new Date(effMs).toISOString(),
+        createdAt: vp.createdAt,
+        updatedAt: new Date(updMs).toISOString(),
+      });
+    }
+    versions.sort((a, b) => cmpCodepointFactor(a.versionId, b.versionId));
+
+    const activeVersions = versions.filter((v) => v.status === 'active');
+    if (activeVersions.length > 1) {
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryResearcherImprovementStatus detected multiple active versions in family ${reqFamily}`,
+      );
+    }
+    const activeVersion = activeVersions[0] ?? null;
+
+    const trajectories = [];
+    for (const row of allTrajectories) {
+      const tp = row?.properties ?? {};
+      const tid = row?.ref?.id ?? tp.trajectoryId ?? '';
+      if (!tid || !versionIdsInFamily.has(tp.researcherVersionRef)) continue;
+      if (reqStudyId && tp.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && tp.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(tp.knownAt);
+      const compMs = parseStrictIsoMsKnowledgeQuery(tp.completedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(compMs) || knownMs > asOfMs || compMs > asOfMs) continue;
+      trajectories.push({
+        trajectoryId: tid,
+        title: tp.title,
+        studyRef: tp.studyRef,
+        researcherVersionRef: tp.researcherVersionRef,
+        factoryRunRef: tp.factoryRunRef ?? null,
+        datasetFamily: tp.datasetFamily,
+        datasetSourceDigest: tp.datasetSourceDigest,
+        datasetSourceUri: tp.datasetSourceUri,
+        evalSplitRef: tp.evalSplitRef,
+        evalLabelRangeFrom: tp.evalLabelRangeFrom,
+        evalLabelRangeTo: tp.evalLabelRangeTo,
+        evalLabelHorizonHours: tp.evalLabelHorizonHours,
+        evalPurgeHours: tp.evalPurgeHours,
+        seed: tp.seed,
+        trialsPlanned: tp.trialsPlanned,
+        trialsExecuted: tp.trialsExecuted,
+        validCount: tp.validCount,
+        falsifiedCount: tp.falsifiedCount,
+        preEvalEliminatedCount: tp.preEvalEliminatedCount,
+        repeatedFailureCount: tp.repeatedFailureCount,
+        cpuSecondsUsed: tp.cpuSecondsUsed,
+        cpuSecondsCap: tp.cpuSecondsCap,
+        wallClockSecondsUsed: tp.wallClockSecondsUsed,
+        wallClockSecondsCap: tp.wallClockSecondsCap,
+        stopReason: tp.stopReason,
+        costAccountingJson: tp.costAccountingJson,
+        netReturnBps: tp.netReturnBps,
+        orthogonalizedIncrementalNetBps: tp.orthogonalizedIncrementalNetBps,
+        cumulativeTrialsDenominator: tp.cumulativeTrialsDenominator,
+        trajectoryDigest: tp.trajectoryDigest,
+        startedAt: tp.startedAt,
+        completedAt: tp.completedAt,
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    trajectories.sort((a, b) => cmpCodepointFactor(a.trajectoryId, b.trajectoryId));
+
+    const efficiencies = [];
+    for (const row of allEfficiencies) {
+      const ep = row?.properties ?? {};
+      const eid = row?.ref?.id ?? ep.efficiencyId ?? '';
+      if (!eid || !versionIdsInFamily.has(ep.researcherVersionRef)) continue;
+      if (reqStudyId && ep.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && ep.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(ep.knownAt);
+      const evalMs = parseStrictIsoMsKnowledgeQuery(ep.evaluatedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(evalMs) || knownMs > asOfMs || evalMs > asOfMs) continue;
+      efficiencies.push({
+        efficiencyId: eid,
+        title: ep.title,
+        studyRef: ep.studyRef,
+        researcherVersionRef: ep.researcherVersionRef,
+        baselineVersionRef: ep.baselineVersionRef ?? null,
+        datasetFamily: ep.datasetFamily,
+        benchmarkId: ep.benchmarkId,
+        frozenProtocolDigest: ep.frozenProtocolDigest,
+        trajectoryRefsJson: ep.trajectoryRefsJson,
+        datasetSourceDigest: ep.datasetSourceDigest,
+        evalCoverageFrom: ep.evalCoverageFrom,
+        evalCoverageTo: ep.evalCoverageTo,
+        evalLabelHorizonHours: ep.evalLabelHorizonHours,
+        evalPurgeHours: ep.evalPurgeHours,
+        seedCount: ep.seedCount,
+        totalTrialsExecuted: ep.totalTrialsExecuted,
+        validYieldPerTrial: ep.validYieldPerTrial,
+        validYieldPerCpuSec: ep.validYieldPerCpuSec,
+        repeatedFailureRate: ep.repeatedFailureRate,
+        preEvalWasteRate: ep.preEvalWasteRate,
+        meanNetReturnBps: ep.meanNetReturnBps,
+        meanOrthogonalizedIncrementalNetBps: ep.meanOrthogonalizedIncrementalNetBps,
+        totalCpuSeconds: ep.totalCpuSeconds,
+        totalWallClockSeconds: ep.totalWallClockSeconds,
+        cumulativeTrialsDenominator: ep.cumulativeTrialsDenominator,
+        efficiencyDigest: ep.efficiencyDigest,
+        evaluatedAt: new Date(evalMs).toISOString(),
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    efficiencies.sort((a, b) => cmpCodepointFactor(a.efficiencyId, b.efficiencyId));
+
+    const decisions = [];
+    for (const row of allDecisions) {
+      const dp = row?.properties ?? {};
+      const did = row?.ref?.id ?? dp.decisionId ?? '';
+      if (!did || dp.family !== reqFamily) continue;
+      if (reqStudyId && dp.studyRef !== reqStudyId) continue;
+      if (reqDatasetFamily && dp.datasetFamily !== reqDatasetFamily) continue;
+      const knownMs = parseStrictIsoMsKnowledgeQuery(dp.knownAt);
+      const decMs = parseStrictIsoMsKnowledgeQuery(dp.decidedAt);
+      if (!Number.isFinite(knownMs) || !Number.isFinite(decMs) || knownMs > asOfMs || decMs > asOfMs) continue;
+      decisions.push({
+        decisionId: did,
+        title: dp.title,
+        studyRef: dp.studyRef,
+        family: dp.family,
+        datasetFamily: dp.datasetFamily,
+        benchmarkId: dp.benchmarkId,
+        frozenProtocolDigest: dp.frozenProtocolDigest,
+        baselineVersionRef: dp.baselineVersionRef,
+        candidateVersionRef: dp.candidateVersionRef,
+        baselineEfficiencyRef: dp.baselineEfficiencyRef,
+        candidateEfficiencyRef: dp.candidateEfficiencyRef,
+        verdict: dp.verdict,
+        rationale: dp.rationale,
+        overlapAuditJson: dp.overlapAuditJson,
+        decisionDigest: dp.decisionDigest,
+        decidedAt: new Date(decMs).toISOString(),
+        knownAt: new Date(knownMs).toISOString(),
+      });
+    }
+    decisions.sort((a, b) =>
+      cmpCodepointFactor(a.decidedAt, b.decidedAt)
+      || cmpCodepointFactor(a.decisionId, b.decisionId));
+
+    return {
+      schema: 'monday.v3.researcher_improvement_status.v1',
+      family: reqFamily,
+      asOf: asOfNormalized,
+      studyId: reqStudyId,
+      datasetFamily: reqDatasetFamily,
+      boundaryProtectionVerified: true,
+      activeVersion,
+      nextRoundPolicyDigest: activeVersion?.configDigest ?? null,
+      versions,
+      trajectories,
+      efficiencies,
+      decisions,
+      governanceOnly: true,
+    };
+  }),
+
+  ResolveActiveResearcherVersion: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    assertAuthorizedResearcherImprovementQueryPrincipal(context, 'ResolveActiveResearcherVersion');
+    const {
+      family = null,
+      asOf = null,
+      datasetFamily = null,
+    } = input ?? {};
+
+    if (typeof family !== 'string' || !family.trim()) {
+      throw new Error('Fail-closed: ResolveActiveResearcherVersion requires a non-empty family');
+    }
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: ResolveActiveResearcherVersion requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const reqFamily = family.trim();
+    const reqDatasetFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+
+    const UNMARKED_SQL_FILTER_P4_RESOLVE = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const [pitVersions, unmarkedSplits] = await Promise.all([
+      isScenarioView
+        ? queryAll(objects, { type: 'ResearcherVersion' })
+        : queryAll(objects, { type: 'ResearcherVersion', asOf: { validAt: asOfNormalized } }),
+      queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_P4_RESOLVE }),
+    ]);
+
+    const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
+      datasetFamily: reqDatasetFamily,
+      wallNowMs: Date.now(),
+      requireActiveWhenUnscoped: true,
+    });
+    if (boundaryState.globalBoundaryUnavailable) {
+      const reason = boundaryState.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): ResolveActiveResearcherVersion blocked (${reason})`,
+      );
+    }
+
+    const active = [];
+    for (const row of pitVersions) {
+      const vp = row?.properties ?? {};
+      const vid = row?.ref?.id ?? vp.versionId ?? '';
+      if (!vid || vp.family !== reqFamily || vp.status !== 'active') continue;
+      const effMs = parseStrictIsoMsKnowledgeQuery(vp.effectiveAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(vp.knownAt);
+      const updMs = parseStrictIsoMsKnowledgeQuery(vp.updatedAt ?? vp.effectiveAt);
+      if (!Number.isFinite(effMs) || !Number.isFinite(knownMs) || !Number.isFinite(updMs)) continue;
+      if (effMs > asOfMs || knownMs > asOfMs || updMs > asOfMs) continue;
+      let parsedLineage = null;
+      try { parsedLineage = JSON.parse(vp.feedbackLineageJson ?? '{}'); } catch { parsedLineage = null; }
+      const vDatasetFamily = parsedLineage?.datasetFamily ?? null;
+      if (reqDatasetFamily && vDatasetFamily && vDatasetFamily !== reqDatasetFamily) continue;
+      if (vDatasetFamily && !boundaryState.isFamilyBoundaryOk(vDatasetFamily)) {
+        throwConflictQuery(
+          objects,
+          `Fail-closed (409): ResolveActiveResearcherVersion blocked (protected_window_boundary_missing_or_expired:${vDatasetFamily})`,
+        );
+      }
+      active.push({
+        versionId: vid,
+        title: vp.title,
+        family: vp.family,
+        parentVersionRef: vp.parentVersionRef ?? null,
+        status: vp.status,
+        policySpecJson: vp.policySpecJson,
+        configDigest: vp.configDigest,
+        codeCommitSha: vp.codeCommitSha,
+        codeDigest: vp.codeDigest,
+        addressedDirectiveRefsJson: vp.addressedDirectiveRefsJson,
+        feedbackLineageJson: vp.feedbackLineageJson,
+        knownAt: new Date(knownMs).toISOString(),
+        effectiveAt: new Date(effMs).toISOString(),
+        createdAt: vp.createdAt,
+        updatedAt: new Date(updMs).toISOString(),
+      });
+    }
+
+    if (active.length !== 1) {
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): ResolveActiveResearcherVersion expected exactly 1 active version for family "${reqFamily}" at ${asOfNormalized}, found ${active.length}`,
+      );
+    }
+    const chosen = active[0];
+    return {
+      schema: 'monday.v3.active_researcher_version.v1',
+      family: reqFamily,
+      asOf: asOfNormalized,
+      boundaryProtectionVerified: true,
+      ...chosen,
+      governanceOnly: true,
     };
   }),
 };

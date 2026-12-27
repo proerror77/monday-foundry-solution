@@ -32,8 +32,8 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'ResearchAgent',
-    terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
-    objects: ['Study', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource', 'researcher', 'trajectory', 'self-improvement'],
+    objects: ['Study', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'ResearcherVersion', 'ResearchTrajectory', 'ResearchEfficiency', 'ImprovementDecision', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
@@ -42,10 +42,12 @@ export const V3_AGENT_PROFILES = [
       'MatchResearchDecision',
       'InspectPredictionResearchDirectives', 'InspectPreGameShockOpportunities', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources',
+      'QueryResearcherImprovementStatus', 'ResolveActiveResearcherVersion',
     ],
     actions: [
       'CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
       'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
+      'RecordResearchTrajectory',
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
     instructions: [
@@ -66,8 +68,8 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'IndependentEvaluatorAgent',
-    terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict', 'prediction', 'nba', 'factor', 'lineage', 'factory', 'admission', 'alphapilot', 'datasource'],
-    objects: ['Study', 'HistoricalDataSource', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
+    terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict', 'prediction', 'nba', 'factor', 'lineage', 'factory', 'admission', 'alphapilot', 'datasource', 'researcher', 'efficiency', 'improvement'],
+    objects: ['Study', 'HistoricalDataSource', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'ResearcherVersion', 'ResearchTrajectory', 'ResearchEfficiency', 'ImprovementDecision', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
@@ -77,10 +79,12 @@ export const V3_AGENT_PROFILES = [
       'ValidateFactorAstContract', 'InspectPredictionResearchDirectives', 'InspectPreGameShockOpportunities',
       'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources',
+      'QueryResearcherImprovementStatus', 'ResolveActiveResearcherVersion',
     ],
     actions: [
       'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
       'UpdateFactorStatus', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission',
+      'RegisterResearcherVersion', 'RecordResearchEfficiency', 'RecordImprovementDecision',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],

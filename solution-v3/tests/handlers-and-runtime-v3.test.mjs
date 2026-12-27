@@ -12495,3 +12495,475 @@ pq.write_table(pa.Table.from_pylist([
     rmSync(retryTmpDir, { recursive: true, force: true });
   }
 });
+
+test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 transitions, single-active mutual exclusion, anti-overlap/anti-future/missing-evidence/unequal-budget/sub-threshold rejections, efficiency recomputation, RBAC, and reject->adopt->rollback lifecycle', async () => {
+  const {
+    canonicalJsonBoundary,
+    computeResearcherConfigDigest,
+    recomputeResearchEfficiencyFromTrajectories,
+  } = await import('../handlers/index.mjs');
+
+  const FAM = 'p4-unit-synth-family';
+  const studyId = 'gov:study:p4-unit-1';
+  const priorDirId = 'gov:dir:p4-unit-prior';
+  const futureDirId = 'gov:dir:p4-unit-future';
+  const priorRunId = 'gov:ffr:p4-unit-prior';
+  const priorTrainSplitId = 'gov:split:p4-unit-prior-train';
+  const priorDevSplitId = 'gov:split:p4-unit-prior-dev';
+  const SOURCE_PRIOR = 'a'.repeat(64);
+  const SOURCE_UNSEEN = 'c'.repeat(64);
+  const PROTOCOL_DIGEST = 'e'.repeat(64);
+  const COMMIT_SHA = '4f1df45823298b75307778c7c8a40d5fb95a190a';
+  const CODE_DIGEST = 'b'.repeat(64);
+
+  const [boundaryKey, boundaryProps] = makeBoundaryEntry(FAM, [{
+    windowId: 'p4-unit-sealed-2026-09',
+    role: 'sealed_holdout',
+    rangeFrom: '2026-09-01T00:00:00.000Z',
+    rangeTo: '2026-10-01T00:00:00.000Z',
+    purgeGapSeconds: 86_400,
+  }]);
+
+  const g = mockGraph({
+    [boundaryKey]: boundaryProps,
+    [`Study:${studyId}`]: {
+      studyId,
+      title: 'P4 Unit Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'manual',
+      targetMetric: 'meanNetReturnBps',
+      targetThreshold: 2.0,
+      problem: 'Unit test P4 contracts',
+      datasetFamily: FAM,
+      knownAt: '2026-06-01T00:00:00.000Z',
+      state: 'Executing',
+    },
+    [`LearningDirective:${priorDirId}`]: {
+      directiveId: priorDirId,
+      title: 'Prior Lesson',
+      status: 'active',
+      scope: 'p4-unit',
+      summary: 'Prune repeated fee-eaten candidates.',
+      falsifiedClaim: 'Unpruned naive search is optimal.',
+      recordedBy: 'independent-evaluator',
+      recordedAt: '2026-06-20T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`LearningDirective:${futureDirId}`]: {
+      directiveId: futureDirId,
+      title: 'Future Lesson (Known after unseen eval opens)',
+      status: 'active',
+      scope: 'p4-unit',
+      summary: 'Future lesson leak probe.',
+      falsifiedClaim: 'Future data is allowed.',
+      recordedBy: 'independent-evaluator',
+      recordedAt: '2026-07-10T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${priorTrainSplitId}`]: {
+      splitId: priorTrainSplitId,
+      title: 'Prior Train Split',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'train',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      knownAt: '2026-06-16T00:00:00.000Z',
+      evidenceDigest: SOURCE_PRIOR,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${priorDevSplitId}`]: {
+      splitId: priorDevSplitId,
+      title: 'Prior Inner-Dev Split (1464..2159 analog)',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-07-01T00:00:00.000Z',
+      rangeTo: '2026-07-20T00:00:00.000Z',
+      knownAt: '2026-07-21T00:00:00.000Z',
+      evidenceDigest: SOURCE_PRIOR,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`FactorFactoryRun:${priorRunId}`]: {
+      factoryRunId: priorRunId,
+      title: 'Prior Factor Factory Run on SOURCE_PRIOR',
+      studyRef: studyId,
+      trainSplitRef: priorTrainSplitId,
+      innerDevSplitRef: priorDevSplitId,
+      datasetFamily: FAM,
+      factorFamily: 'r28_xs_perp',
+      frozenRulesDigest: PROTOCOL_DIGEST,
+      sourceShardDigest: SOURCE_PRIOR,
+      stopReason: 'completed_queue',
+      maxCandidatesGenerated: 10,
+      maxInnerDevEvaluations: 10,
+      maxCpuSeconds: 10,
+      consumedCpuSeconds: 5,
+      generatedCount: 5,
+      pitCoverageRejectedCount: 0,
+      exprDedupRejectedCount: 0,
+      corrDedupRejectedCount: 0,
+      innerDevEvaluatedCount: 5,
+      budgetSkippedCount: 0,
+      pendingIndependentReviewCount: 0,
+      falsifiedRetainedCount: 5,
+      priorCumulativeTrials: 0,
+      newEvaluatedTrials: 5,
+      cumulativeTrialsDenominator: 5,
+      candidateLedgerJson: '[]',
+      runDigest: 'd'.repeat(64),
+      startedAt: '2026-06-16T00:00:00.000Z',
+      completedAt: '2026-06-16T01:00:00.000Z',
+      knownAt: '2026-06-16T02:00:00.000Z',
+      recordedBy: 'research-agent',
+    },
+  });
+
+  const evalCtx = () => ({ objects: g.objects, principal: { role: 'independent-evaluator', actorOwner: 'independent-evaluator' } });
+  const resCtx = () => ({ objects: g.objects, principal: { role: 'research-agent', actorOwner: 'research-agent' } });
+  const opsCtx = () => ({ objects: g.objects, principal: { role: 'trading-operations-agent', actorOwner: 'trading-operations-agent' } });
+
+  const applyGuarded = async (guardName, editName, input, role) => {
+    const ctx = { objects: g.objects, principal: { role, actorOwner: role } };
+    const allowed = await guards[guardName](input, ctx);
+    if (!allowed) {
+      const err = new Error(`Guard ${guardName} rejected`);
+      err.status = 409;
+      throw err;
+    }
+    return edits[editName](input, g.context(role));
+  };
+
+  // 1. RBAC: research-agent CANNOT pass CanRegisterResearcherVersion / CanRecordResearchEfficiency / CanRecordImprovementDecision
+  const polV0 = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v0' });
+  const polV1Good = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v1_good' });
+  const polV1Bad = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v1_bad' });
+  const zeroPriorLineage = JSON.stringify({
+    datasetFamily: FAM,
+    isBaselineZeroPriorFeedback: true,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [],
+    consumedIntervals: [],
+  });
+  const cleanLineage = JSON.stringify({
+    datasetFamily: FAM,
+    isBaselineZeroPriorFeedback: false,
+    studyRefs: [studyId],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [priorDirId],
+    consumedIntervals: [{
+      datasetSourceDigest: SOURCE_PRIOR,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      labelHorizonHours: 24,
+      purgeHours: 24,
+      knownAt: '2026-06-20T00:00:00.000Z',
+    }],
+    latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+  });
+
+  const v0Input = {
+    versionId: 'gov:researcher:unit:v0',
+    title: 'Unit v0',
+    family: 'unit_fam',
+    status: 'active',
+    policySpecJson: polV0,
+    configDigest: computeResearcherConfigDigest(polV0),
+    codeCommitSha: COMMIT_SHA,
+    codeDigest: CODE_DIGEST,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage,
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  };
+  assert.equal(await guards.CanRegisterResearcherVersion(v0Input, resCtx()), false, 'research-agent denied CanRegisterResearcherVersion');
+  assert.equal(await guards.CanRegisterResearcherVersion(v0Input, evalCtx()), true);
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', v0Input, 'independent-evaluator');
+
+  // Single-active guard blocks registering a second active version in same family!
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({ ...v0Input, versionId: 'gov:researcher:unit:v0-dup-active' }, evalCtx()),
+    false,
+    'Second active version in same family must be rejected',
+  );
+
+  // 2. Bi-temporal > 32 transitions (35 transitions) with ZERO statusLedgerJson array!
+  const histBaseMs = Date.parse('2026-06-02T00:00:00.000Z');
+  for (let i = 1; i <= 35; i += 1) {
+    const ts = new Date(histBaseMs + i * 60_000).toISOString();
+    const pJson = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', step: i });
+    await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+      versionId: 'gov:researcher:hist35:v1',
+      title: `Hist35 Step ${i}`,
+      family: 'hist35_fam',
+      status: i === 35 ? 'active' : (i % 2 === 1 ? 'active' : 'retired'),
+      policySpecJson: pJson,
+      configDigest: computeResearcherConfigDigest(pJson),
+      codeCommitSha: COMMIT_SHA,
+      codeDigest: CODE_DIGEST,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      knownAt: new Date(histBaseMs + 60_000).toISOString(),
+      effectiveAt: ts,
+      createdAt: new Date(histBaseMs + 60_000).toISOString(),
+      updatedAt: ts,
+    }, 'independent-evaluator');
+  }
+  const hist15 = await queries.QueryResearcherImprovementStatus(
+    { family: 'hist35_fam', asOf: new Date(histBaseMs + 15 * 60_000 + 1000).toISOString(), datasetFamily: FAM },
+    resCtx(),
+  );
+  assert.equal(JSON.parse(hist15.versions[0].policySpecJson).step, 15, 'Engine bi-temporal PIT query must reconstruct step 15 out of 35');
+  assert.equal(hist15.versions[0].statusLedgerJson, undefined, 'Zero embedded statusLedgerJson');
+
+  // Non-research role rejected with 403 on queries
+  await assert.rejects(
+    () => queries.QueryResearcherImprovementStatus({ family: 'unit_fam', asOf: '2026-07-16T00:00:00.000Z' }, opsCtx()),
+    (err) => err.status === 403,
+  );
+  await assert.rejects(
+    () => queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T00:00:00.000Z' }, opsCtx()),
+    (err) => err.status === 403,
+  );
+
+  // 3. Register candidates (good, bad, overlap, future, missing) and trajectories + efficiencies
+  const registerCand = (id, pol, lineage, ts = '2026-06-22T00:00:00.000Z', dirs = [priorDirId]) =>
+    applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+      versionId: id,
+      title: `Candidate ${id}`,
+      family: 'unit_fam',
+      parentVersionRef: 'gov:researcher:unit:v0',
+      status: 'candidate',
+      policySpecJson: pol,
+      configDigest: computeResearcherConfigDigest(pol),
+      codeCommitSha: COMMIT_SHA,
+      codeDigest: CODE_DIGEST,
+      addressedDirectiveRefsJson: JSON.stringify(dirs),
+      feedbackLineageJson: lineage,
+      knownAt: ts,
+      effectiveAt: ts,
+    }, 'independent-evaluator');
+
+  await registerCand('gov:researcher:unit:v1-good', polV1Good, cleanLineage);
+  await registerCand('gov:researcher:unit:v1-bad', polV1Bad, cleanLineage);
+  await registerCand('gov:researcher:unit:v1-future', polV1Good, cleanLineage, '2026-07-10T01:00:00.000Z', [priorDirId, futureDirId]);
+  await registerCand('gov:researcher:unit:v1-missing', polV1Good, JSON.stringify({
+    datasetFamily: FAM,
+    isBaselineZeroPriorFeedback: false,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [],
+    consumedIntervals: [],
+  }));
+
+  const makeTraj = (id, verRef, opts = {}) => {
+    const gross = opts.gross ?? 12.0;
+    const fee = 6.0;
+    const slip = 2.0;
+    const net = Number((gross - fee - slip).toFixed(6));
+    return {
+      trajectoryId: id,
+      title: `Traj ${id}`,
+      studyRef: studyId,
+      researcherVersionRef: verRef,
+      datasetFamily: FAM,
+      datasetSourceDigest: opts.sourceDigest ?? SOURCE_UNSEEN,
+      datasetSourceUri: 'artifact://synthetic/p4-unit.parquet',
+      evalSplitRef: 'gov:split:p4-unit-unseen',
+      evalLabelRangeFrom: opts.from ?? '2026-07-01T00:00:00.000Z',
+      evalLabelRangeTo: opts.to ?? '2026-07-15T00:00:00.000Z',
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      seed: opts.seed ?? 'seed-1',
+      trialsPlanned: opts.trialsPlanned ?? 8,
+      trialsExecuted: opts.trialsExecuted ?? 8,
+      validCount: opts.validCount ?? 3,
+      falsifiedCount: opts.falsifiedCount ?? 5,
+      preEvalEliminatedCount: opts.preEval ?? 0,
+      repeatedFailureCount: opts.repFail ?? 3,
+      cpuSecondsUsed: 10.0,
+      cpuSecondsCap: 30.0,
+      wallClockSecondsUsed: 12.0,
+      wallClockSecondsCap: 45.0,
+      stopReason: 'completed_queue',
+      costAccountingJson: JSON.stringify({
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: gross,
+        feeBps: fee,
+        slippageBps: slip,
+        totalCostBps: 8.0,
+        netReturnBps: net,
+        residualBps: opts.residualBps ?? 0,
+      }),
+      netReturnBps: net,
+      orthogonalizedIncrementalNetBps: opts.ortho ?? 2.0,
+      cumulativeTrialsDenominator: 8,
+      startedAt: '2026-07-16T01:00:00.000Z',
+      completedAt: '2026-07-16T01:05:00.000Z',
+      knownAt: '2026-07-16T01:06:00.000Z',
+    };
+  };
+
+  // Trajectory guard rejects non-zero cost residual & budget exceeded & evaluator role
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:bad-res', 'gov:researcher:unit:v0', { residualBps: 0.5 }), resCtx()), false);
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:bad-cap', 'gov:researcher:unit:v0', { trialsExecuted: 9, validCount: 4, falsifiedCount: 5 }), resCtx()), false);
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:unauth', 'gov:researcher:unit:v0'), evalCtx()), false);
+
+  const recordTrajAndEff = async (prefix, verRef, opts = {}) => {
+    const t = makeTraj(`gov:traj:${prefix}`, verRef, opts);
+    await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
+    const m = recomputeResearchEfficiencyFromTrajectories([t]).metrics;
+    const eff = {
+      efficiencyId: `gov:eff:${prefix}`,
+      title: `Eff ${prefix}`,
+      studyRef: studyId,
+      researcherVersionRef: verRef,
+      datasetFamily: FAM,
+      benchmarkId: 'unit-bench-1',
+      frozenProtocolDigest: PROTOCOL_DIGEST,
+      trajectoryRefsJson: JSON.stringify([t.trajectoryId]),
+      datasetSourceDigest: t.datasetSourceDigest,
+      evalCoverageFrom: m.evalCoverageFrom,
+      evalCoverageTo: m.evalCoverageTo,
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      seedCount: m.seedCount,
+      totalTrialsExecuted: m.totalTrialsExecuted,
+      validYieldPerTrial: m.validYieldPerTrial,
+      validYieldPerCpuSec: m.validYieldPerCpuSec,
+      repeatedFailureRate: m.repeatedFailureRate,
+      preEvalWasteRate: m.preEvalWasteRate,
+      meanNetReturnBps: m.meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+      totalCpuSeconds: m.totalCpuSeconds,
+      totalWallClockSeconds: m.totalWallClockSeconds,
+      cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+      evaluatedAt: '2026-07-16T02:00:00.000Z',
+      knownAt: '2026-07-16T02:01:00.000Z',
+    };
+    // Metric drift rejected
+    assert.equal(await guards.CanRecordResearchEfficiency({ ...eff, meanNetReturnBps: eff.meanNetReturnBps + 1.0 }, evalCtx()), false);
+    // research-agent self-grade rejected
+    assert.equal(await guards.CanRecordResearchEfficiency(eff, resCtx()), false);
+    await applyGuarded('CanRecordResearchEfficiency', 'RecordResearchEfficiency', eff, 'independent-evaluator');
+    return eff.efficiencyId;
+  };
+
+  const baseEffId = await recordTrajAndEff('u-base', 'gov:researcher:unit:v0', { gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const goodEffId = await recordTrajAndEff('u-good', 'gov:researcher:unit:v1-good', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const badEffId = await recordTrajAndEff('u-bad', 'gov:researcher:unit:v1-bad', { gross: 7.0, validCount: 1, falsifiedCount: 7, repFail: 4, ortho: -1.0 });
+  const futureEffId = await recordTrajAndEff('u-future', 'gov:researcher:unit:v1-future', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const missingEffId = await recordTrajAndEff('u-missing', 'gov:researcher:unit:v1-missing', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const overlapBaseEffId = await recordTrajAndEff('u-ov-base', 'gov:researcher:unit:v0', { sourceDigest: SOURCE_PRIOR, gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const overlapCandEffId = await recordTrajAndEff('u-ov-cand', 'gov:researcher:unit:v1-good', { sourceDigest: SOURCE_PRIOR, gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+
+  const baseDec = {
+    studyRef: studyId,
+    family: 'unit_fam',
+    datasetFamily: FAM,
+    benchmarkId: 'unit-bench-1',
+    frozenProtocolDigest: PROTOCOL_DIGEST,
+    baselineVersionRef: 'gov:researcher:unit:v0',
+    overlapAuditJson: JSON.stringify({ verified: true }),
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    knownAt: '2026-07-16T03:01:00.000Z',
+  };
+
+  // All 4 critical negative adopt guards reject fail-closed!
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-overlap',
+    title: 'Overlap via prior FactorFactoryRun on SOURCE_PRIOR',
+    candidateVersionRef: 'gov:researcher:unit:v1-good',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: overlapBaseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: overlapCandEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject overlap with prior FactorFactoryRun on SOURCE_PRIOR',
+  }, evalCtx()), false, 'Overlap with prior FactorFactoryRun on same source must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-future',
+    title: 'Future knowledge directive',
+    candidateVersionRef: 'gov:researcher:unit:v1-future',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: futureEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject future directive knownAt > evalCoverageFrom',
+  }, evalCtx()), false, 'Future knowledge must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-missing',
+    title: 'Missing lineage evidence',
+    candidateVersionRef: 'gov:researcher:unit:v1-missing',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: missingEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject missing lineage',
+  }, evalCtx()), false, 'Missing lineage must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-sub',
+    title: 'Sub-threshold candidate',
+    candidateVersionRef: 'gov:researcher:unit:v1-bad',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject non-positive net return',
+  }, evalCtx()), false, 'Sub-threshold candidate adopt must fail closed');
+
+  // Lifecycle: reject -> adopt -> rollback!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-reject',
+    title: 'Reject v1-bad',
+    candidateVersionRef: 'gov:researcher:unit:v1-bad',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+    verdict: 'reject',
+    rationale: 'Unforced rejection of v1-bad',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T03:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-adopt',
+    title: 'Adopt v1-good',
+    candidateVersionRef: 'gov:researcher:unit:v1-good',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+    verdict: 'adopt',
+    rationale: 'Adopt v1-good on clean unseen synthetic benchmark',
+    decidedAt: '2026-07-16T04:00:00.000Z',
+    knownAt: '2026-07-16T04:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T04:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v1-good');
+
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-rollback',
+    title: 'Rollback to v0',
+    candidateVersionRef: 'gov:researcher:unit:v1-good',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+    verdict: 'rollback',
+    rationale: 'Rollback v1-good back to v0',
+    decidedAt: '2026-07-16T05:00:00.000Z',
+    knownAt: '2026-07-16T05:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T05:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+});

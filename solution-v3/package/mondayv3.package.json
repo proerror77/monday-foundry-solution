@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.11.0",
-  "digest": "a9a4ab7372d75e3d6d9cb07a82b6cd67dc08ba40124de8da84a059c6db2bcb7d",
+  "digest": "87da60a7c5d13024b4c8f33bd4ba5b93cad6973da2a187026470f89e8aa0e955",
   "document": {
     "id": "MondayV3",
     "version": "3.11.0",
@@ -1809,6 +1809,10 @@
           "Factor",
           "FactorVersion",
           "FactorFactoryRun",
+          "ResearcherVersion",
+          "ResearchTrajectory",
+          "ResearchEfficiency",
+          "ImprovementDecision",
           "StudyStateLog",
           "DecisionLogStateLog"
         ]
@@ -1953,7 +1957,10 @@
           "dedup",
           "alphapilot",
           "backfill",
-          "datasource"
+          "datasource",
+          "researcher",
+          "trajectory",
+          "self-improvement"
         ],
         "objects": [
           "Study",
@@ -1963,6 +1970,10 @@
           "Factor",
           "FactorVersion",
           "FactorFactoryRun",
+          "ResearcherVersion",
+          "ResearchTrajectory",
+          "ResearchEfficiency",
+          "ImprovementDecision",
           "LearningDirective",
           "DecisionLog",
           "DecisionObservation",
@@ -1988,6 +1999,7 @@
           "RegisterFactorVersion",
           "RecordModelFactorConsumption",
           "RecordFactorFactoryRun",
+          "RecordResearchTrajectory",
           "CreateLearningDirective",
           "RecordHistoricalBackfillReceipt",
           "OpenOperationalReview",
@@ -2013,7 +2025,9 @@
           "QueryFactorAssets",
           "QueryModelFactorLineage",
           "QueryFactorFactoryStatus",
-          "QueryHistoricalDataSources"
+          "QueryHistoricalDataSources",
+          "QueryResearcherImprovementStatus",
+          "ResolveActiveResearcherVersion"
         ],
         "instructions": [
           {
@@ -2087,7 +2101,10 @@
           "factory",
           "admission",
           "alphapilot",
-          "datasource"
+          "datasource",
+          "researcher",
+          "efficiency",
+          "improvement"
         ],
         "objects": [
           "Study",
@@ -2096,6 +2113,10 @@
           "Factor",
           "FactorVersion",
           "FactorFactoryRun",
+          "ResearcherVersion",
+          "ResearchTrajectory",
+          "ResearchEfficiency",
+          "ImprovementDecision",
           "TradingMandate",
           "EvaluationReport",
           "ValidationSplit",
@@ -2124,6 +2145,9 @@
           "UpdateFactorStatus",
           "RecordFactorEvaluation",
           "ReviewFactorCandidateAdmission",
+          "RegisterResearcherVersion",
+          "RecordResearchEfficiency",
+          "RecordImprovementDecision",
           "CreateLearningDirective",
           "TransitionLearningDirectiveStatus",
           "ApproveScenarioReview",
@@ -2151,7 +2175,9 @@
           "QueryFactorAssets",
           "QueryModelFactorLineage",
           "QueryFactorFactoryStatus",
-          "QueryHistoricalDataSources"
+          "QueryHistoricalDataSources",
+          "QueryResearcherImprovementStatus",
+          "ResolveActiveResearcherVersion"
         ],
         "instructions": [
           {
@@ -8377,6 +8403,7 @@
                 "VenueApiSurface",
                 "VenueApiChangeNotice",
                 "HistoricalDataSource",
+                "ImprovementDecision",
                 "MarketRegime",
                 "TransferCorridor",
                 "Opportunity",
@@ -8847,6 +8874,29 @@
               "cardinality": "one",
               "backingLink": "OperationalReviewHistoricalDataSource",
               "label": "关联历史外部数据源",
+              "group": "关联关系"
+            }
+          },
+          "improvementDecisionRef": {
+            "description": "关联研究策略改进裁定复核",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "improvementDecision",
+              "targetType": "ImprovementDecision",
+              "cardinality": "one",
+              "backingLink": "OperationalReviewImprovementDecision",
+              "label": "关联改进裁定",
               "group": "关联关系"
             }
           }
@@ -12445,6 +12495,1441 @@
             },
             "links": {},
             "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "ResearcherVersion",
+        "displayName": "研究策略版本",
+        "description": "受治理的研究智能体策略配置与代码版本（启用 Foundry 引擎原生双时态历史 bitemporal=true，严禁内嵌 statusLedgerJson 历史数组，支持无限次状态流转与回滚及精确 PIT asOf 截面重建，同 family 写锁下至多 1 个 active 版本）",
+        "primaryKey": "versionId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "versionId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "parentVersionRef": {
+            "description": "父研究策略版本指针（O(1) 单值有界父指针，零无界反向扇出）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "parentVersion",
+              "targetType": "ResearcherVersion",
+              "cardinality": "one",
+              "backingLink": "ResearcherVersionParent",
+              "label": "父版本",
+              "group": "关联关系"
+            }
+          },
+          "family": {
+            "description": "所属研究器家族标识（同 family 写锁下最多允许 1 个 active 版本）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "研究器家族",
+              "group": "身份与状态",
+              "prominent": true
+            }
+          },
+          "status": {
+            "description": "研究策略版本状态（历史变迁由 Foundry 引擎原生双时态历史完整保留）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "candidate",
+                "active",
+                "retired",
+                "rolled_back"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "版本状态",
+              "group": "身份与状态",
+              "prominent": true
+            }
+          },
+          "policySpecJson": {
+            "description": "规范化研究策略配置规格 JSON（定义下一轮搜索优先级、去重、预筛选与预算策略）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": true,
+            "renderHints": {
+              "label": "策略规格 JSON",
+              "group": "配置与源码"
+            }
+          },
+          "configDigest": {
+            "description": "规范化 policySpecJson 的确定性 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "策略配置 SHA-256",
+              "group": "配置与源码",
+              "prominent": true
+            }
+          },
+          "codeCommitSha": {
+            "description": "研究器代码 Git Commit SHA（7-64 位小写十六进制）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "代码 Commit SHA",
+              "group": "配置与源码"
+            }
+          },
+          "codeDigest": {
+            "description": "研究器实现代码 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "代码 SHA-256",
+              "group": "配置与源码"
+            }
+          },
+          "addressedDirectiveRefsJson": {
+            "description": "本版本显式遵守的无标记 LearningDirective ID 有界清单 JSON",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": true,
+            "renderHints": {
+              "label": "已遵守教训清单 JSON",
+              "group": "血缘与约束"
+            }
+          },
+          "feedbackLineageJson": {
+            "description": "本版本配置所依据的全部历史课题、因子工厂批次、评估报告、数据集覆盖区间与教训指令显式血缘 JSON（采纳门禁据此阻断样本重叠与未来知识泄漏）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": true,
+            "renderHints": {
+              "label": "反馈血缘来源 JSON",
+              "group": "血缘与约束"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "双时态时间戳",
+              "prominent": true
+            }
+          },
+          "effectiveAt": {
+            "description": "版本生效双时态时间点 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "生效时间",
+              "group": "双时态时间戳"
+            }
+          },
+          "createdAt": {
+            "description": "版本首次登记时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "创建时间",
+              "group": "双时态时间戳"
+            }
+          },
+          "updatedAt": {
+            "description": "版本最近更新或状态切换时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "更新时间",
+              "group": "双时态时间戳"
+            }
+          }
+        },
+        "bitemporal": true,
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "configDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "ResearchTrajectory",
+        "displayName": "研究执行轨迹",
+        "description": "研究策略版本在冻结预算与显式非封存样本窗口下的单种子执行轨迹记录（按 Study 有界归集，引用 ResearcherVersion/FactorFactoryRun 仅用 history 标量主键，强校验预算上限、漏斗守恒、pre_all_costs 恒等式与受保护边界净空）",
+        "primaryKey": "trajectoryId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "trajectoryId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "studyRef": {
+            "description": "所属投研课题（按课题有界收敛）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "ResearchTrajectoryStudy",
+              "label": "所属投研课题",
+              "group": "关联关系"
+            }
+          },
+          "researcherVersionRef": {
+            "description": "执行该轨迹的研究策略版本标量主键（不建随时间无限扇出的反向边）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "执行研究版本"
+            }
+          },
+          "factoryRunRef": {
+            "description": "可选关联的因子工厂运行批次标量主键（不建无界反向边）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "FactorFactoryRun",
+              "group": "关联锚点",
+              "label": "关联工厂批次"
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（受保护边界投影匹配键）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "评估窗口与来源",
+              "prominent": true
+            }
+          },
+          "datasetSourceDigest": {
+            "description": "评估数据源分片的 64 位 SHA-256 摘要（严禁混合封存包）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "数据源 SHA-256",
+              "group": "评估窗口与来源"
+            }
+          },
+          "datasetSourceUri": {
+            "description": "评估数据源外部引用 URI（仅存引用，禁存原始行情或本地私有路径）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据源引用 URI",
+              "group": "评估窗口与来源"
+            }
+          },
+          "evalSplitRef": {
+            "description": "本次评估切分标识（无标记非封存切分）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "评估切分标识",
+              "group": "评估窗口与来源"
+            }
+          },
+          "evalLabelRangeFrom": {
+            "description": "评估标签覆盖窗口起点 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "标签窗口起点",
+              "group": "评估窗口与来源"
+            }
+          },
+          "evalLabelRangeTo": {
+            "description": "评估标签覆盖窗口终点 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "标签窗口终点",
+              "group": "评估窗口与来源"
+            }
+          },
+          "evalLabelHorizonHours": {
+            "description": "标签前瞻窗口长度（小时，> 0）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "标签前瞻小时",
+              "group": "评估窗口与来源"
+            }
+          },
+          "evalPurgeHours": {
+            "description": "边界隔离 Purge 缓冲时长（小时，>= 24）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "Purge 隔离小时",
+              "group": "评估窗口与来源"
+            }
+          },
+          "seed": {
+            "description": "确定性随机种子标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "确定性种子",
+              "group": "预算与漏斗统计",
+              "prominent": true
+            }
+          },
+          "trialsPlanned": {
+            "description": "计划评估试错预算上限",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "计划试错上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "trialsExecuted": {
+            "description": "实际执行试错次数（须 <= trialsPlanned）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "实际试错次数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "validCount": {
+            "description": "通过全摩擦与统计门槛的有效候选数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "有效候选数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "falsifiedCount": {
+            "description": "进入评估但被证伪淘汰数（须满足 validCount + falsifiedCount == trialsExecuted）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "证伪淘汰数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "preEvalEliminatedCount": {
+            "description": "评估前去重或预筛淘汰数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "预筛淘汰数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "repeatedFailureCount": {
+            "description": "重复命中历史已知失败模式的次数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "重复失败次数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "cpuSecondsUsed": {
+            "description": "实际消耗 CPU 秒数（须 <= cpuSecondsCap）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "实耗 CPU 秒",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "cpuSecondsCap": {
+            "description": "CPU 预算硬上限（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "CPU 上限秒",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "wallClockSecondsUsed": {
+            "description": "实际消耗墙钟秒数（须 <= wallClockSecondsCap）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "实耗墙钟秒",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "wallClockSecondsCap": {
+            "description": "墙钟预算硬上限（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "墙钟上限秒",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "stopReason": {
+            "description": "轨迹终止原因",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed_queue",
+                "budget_exhausted",
+                "wall_timeout",
+                "fail_closed_gate_error"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "终止原因",
+              "group": "预算与漏斗统计",
+              "prominent": true
+            }
+          },
+          "costAccountingJson": {
+            "description": "pre_all_costs 全摩擦会计恒等式明细 JSON（强校验 gross - fee - slippage == net 且 residual == 0）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": true,
+            "renderHints": {
+              "label": "全摩擦成本账本 JSON",
+              "group": "收益与成本"
+            }
+          },
+          "netReturnBps": {
+            "description": "扣除全部费用与滑点后的净收益 (bps)",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "全摩擦净收益 (bps)",
+              "group": "收益与成本",
+              "prominent": true
+            }
+          },
+          "orthogonalizedIncrementalNetBps": {
+            "description": "相对基线正交化后的增量净收益 (bps)",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "正交化增量净收益 (bps)",
+              "group": "收益与成本"
+            }
+          },
+          "cumulativeTrialsDenominator": {
+            "description": "截至本轨迹结束的累计多重检验总分母（单调不减）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计多重检验分母",
+              "group": "收益与成本"
+            }
+          },
+          "trajectoryDigest": {
+            "description": "规范化轨迹载荷的确定性 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "轨迹完整性 SHA-256",
+              "group": "证据与时间"
+            }
+          },
+          "startedAt": {
+            "description": "轨迹启动时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "启动时间",
+              "group": "证据与时间"
+            }
+          },
+          "completedAt": {
+            "description": "轨迹完成时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "完成时间",
+              "group": "证据与时间"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "证据与时间"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "trajectoryDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "ResearchEfficiency",
+        "displayName": "研究效率独立评估",
+        "description": "由独立评估官或主控操作员按冻结协议跨多种子确定性重算聚合的研究效率成绩单（严禁 research-agent 自评，所有聚合指标由引用轨迹重算校验零漂移）",
+        "primaryKey": "efficiencyId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "efficiencyId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "studyRef": {
+            "description": "所属投研课题（按课题有界收敛）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "ResearchEfficiencyStudy",
+              "label": "所属投研课题",
+              "group": "关联关系"
+            }
+          },
+          "researcherVersionRef": {
+            "description": "被评估研究策略版本标量主键",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "被评估版本"
+            }
+          },
+          "baselineVersionRef": {
+            "description": "对照基线研究策略版本标量主键（可选）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "对照基线版本"
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "协议与覆盖",
+              "prominent": true
+            }
+          },
+          "benchmarkId": {
+            "description": "冻结基准任务标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "基准任务标识",
+              "group": "协议与覆盖",
+              "prominent": true
+            }
+          },
+          "frozenProtocolDigest": {
+            "description": "事前冻结 P4 等预算协议契约的 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "冻结协议 SHA-256",
+              "group": "协议与覆盖"
+            }
+          },
+          "trajectoryRefsJson": {
+            "description": "参与聚合的无标记 ResearchTrajectory ID 排序数组 JSON",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": true,
+            "renderHints": {
+              "label": "关联轨迹清单 JSON",
+              "group": "协议与覆盖"
+            }
+          },
+          "datasetSourceDigest": {
+            "description": "评估数据源分片 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "数据源 SHA-256",
+              "group": "协议与覆盖"
+            }
+          },
+          "evalCoverageFrom": {
+            "description": "跨种子标签覆盖窗口最早起点 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "覆盖起点",
+              "group": "协议与覆盖"
+            }
+          },
+          "evalCoverageTo": {
+            "description": "跨种子标签覆盖窗口最晚终点 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "覆盖终点",
+              "group": "协议与覆盖"
+            }
+          },
+          "evalLabelHorizonHours": {
+            "description": "标签前瞻窗口长度（小时）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "标签前瞻小时",
+              "group": "协议与覆盖"
+            }
+          },
+          "evalPurgeHours": {
+            "description": "边界隔离 Purge 时长（小时）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "Purge 隔离小时",
+              "group": "协议与覆盖"
+            }
+          },
+          "seedCount": {
+            "description": "参与聚合的独立种子数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "独立种子数",
+              "group": "聚合效率指标"
+            }
+          },
+          "totalTrialsExecuted": {
+            "description": "跨种子累计实际评估次数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计评估次数",
+              "group": "聚合效率指标"
+            }
+          },
+          "validYieldPerTrial": {
+            "description": "单位试错有效产出率（totalValid / totalTrialsExecuted）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单次试错有效率",
+              "group": "聚合效率指标",
+              "prominent": true
+            }
+          },
+          "validYieldPerCpuSec": {
+            "description": "单位 CPU 秒有效产出率（totalValid / totalCpuSeconds）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单位 CPU 有效率",
+              "group": "聚合效率指标"
+            }
+          },
+          "repeatedFailureRate": {
+            "description": "重复失败占比（totalRepeatedFailures / totalEliminations）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "重复失败率",
+              "group": "聚合效率指标",
+              "prominent": true
+            }
+          },
+          "preEvalWasteRate": {
+            "description": "评估前预筛浪费占比",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "预筛淘汰占比",
+              "group": "聚合效率指标"
+            }
+          },
+          "meanNetReturnBps": {
+            "description": "跨种子全摩擦平均净收益 (bps)",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "平均全摩擦净收益 (bps)",
+              "group": "聚合效率指标",
+              "prominent": true
+            }
+          },
+          "meanOrthogonalizedIncrementalNetBps": {
+            "description": "跨种子平均正交化增量净收益 (bps)",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "平均正交化增量净收益 (bps)",
+              "group": "聚合效率指标"
+            }
+          },
+          "totalCpuSeconds": {
+            "description": "跨种子累计 CPU 耗时（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计 CPU 秒",
+              "group": "聚合效率指标"
+            }
+          },
+          "totalWallClockSeconds": {
+            "description": "跨种子累计墙钟耗时（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计墙钟秒",
+              "group": "聚合效率指标"
+            }
+          },
+          "cumulativeTrialsDenominator": {
+            "description": "累计多重检验总分母",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计多重检验分母",
+              "group": "聚合效率指标"
+            }
+          },
+          "efficiencyDigest": {
+            "description": "规范化效率评估载荷的确定性 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "评估完整性 SHA-256",
+              "group": "证据与时间"
+            }
+          },
+          "evaluatedAt": {
+            "description": "独立评估完成时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "评估时间",
+              "group": "证据与时间"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "证据与时间"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "efficiencyDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "ImprovementDecision",
+        "displayName": "研究策略改进裁定",
+        "description": "由独立评估官或主控操作员出具的四眼采纳/拒绝/回滚裁定（强校验等预算齐平、来源/标签窗口与反馈血缘零重叠、反未来知识门禁、完整性证据与事前阈值，原子切换 ResearcherVersion 双时态现役指针）",
+        "primaryKey": "decisionId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "decisionId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "studyRef": {
+            "description": "所属投研课题（按课题有界收敛）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "ImprovementDecisionStudy",
+              "label": "所属投研课题",
+              "group": "关联关系"
+            }
+          },
+          "baselineEfficiencyRef": {
+            "description": "基线研究版本独立效率评估（O(1) 单值指针）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "baselineEfficiency",
+              "targetType": "ResearchEfficiency",
+              "cardinality": "one",
+              "backingLink": "ImprovementDecisionBaseEff",
+              "label": "基线效率评估",
+              "group": "关联关系"
+            }
+          },
+          "candidateEfficiencyRef": {
+            "description": "候选研究版本独立效率评估（O(1) 单值指针）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "candidateEfficiency",
+              "targetType": "ResearchEfficiency",
+              "cardinality": "one",
+              "backingLink": "ImprovementDecisionCandEff",
+              "label": "候选效率评估",
+              "group": "关联关系"
+            }
+          },
+          "family": {
+            "description": "所属研究器家族标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "研究器家族",
+              "group": "裁定与协议",
+              "prominent": true
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "裁定与协议"
+            }
+          },
+          "benchmarkId": {
+            "description": "冻结基准任务标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "基准任务标识",
+              "group": "裁定与协议"
+            }
+          },
+          "frozenProtocolDigest": {
+            "description": "事前冻结 P4 等预算协议契约的 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "冻结协议 SHA-256",
+              "group": "裁定与协议"
+            }
+          },
+          "baselineVersionRef": {
+            "description": "基线研究策略版本标量主键",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "基线版本"
+            }
+          },
+          "candidateVersionRef": {
+            "description": "候选研究策略版本标量主键",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "候选版本"
+            }
+          },
+          "verdict": {
+            "description": "独立改进裁定结论（adopt 原子晋升，reject 保留基线，rollback 原子回滚至基线）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "adopt",
+                "reject",
+                "rollback"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "改进裁定结论",
+              "group": "裁定与协议",
+              "prominent": true
+            }
+          },
+          "rationale": {
+            "description": "客观裁定依据与对照摘要",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "renderHints": {
+              "label": "裁定理由说明",
+              "group": "裁定与协议"
+            }
+          },
+          "overlapAuditJson": {
+            "description": "机器核验的零重叠、反反馈泄漏与反未来知识审计证明 JSON",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": true,
+            "renderHints": {
+              "label": "防重叠审计证明 JSON",
+              "group": "证据与审计"
+            }
+          },
+          "decisionDigest": {
+            "description": "规范化裁定载荷的确定性 64 位 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "裁定完整性 SHA-256",
+              "group": "证据与审计"
+            }
+          },
+          "decidedAt": {
+            "description": "裁定生效时间 (UTC，驱动原子双时态版本切换)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "裁定时间",
+              "group": "证据与审计",
+              "prominent": true
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "证据与审计"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "decisionDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
           }
         }
       },
@@ -16674,6 +18159,20 @@
         }
       },
       {
+        "apiName": "OperationalReviewImprovementDecision",
+        "description": "关联研究策略改进裁定复核",
+        "from": {
+          "type": "OperationalReview",
+          "name": "improvementDecision",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ImprovementDecision",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "StudyAddressedDirectives",
         "description": "立项时已显式核对遵守的历史教训指令",
         "from": {
@@ -17034,6 +18533,90 @@
         "to": {
           "type": "Study",
           "name": "factoryRuns",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ResearcherVersionParent",
+        "description": "父研究策略版本指针（O(1) 单值有界父指针，零无界反向扇出）",
+        "from": {
+          "type": "ResearcherVersion",
+          "name": "parentVersion",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ResearcherVersion",
+          "name": "childVersions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ResearchTrajectoryStudy",
+        "description": "所属投研课题（按课题有界收敛）",
+        "from": {
+          "type": "ResearchTrajectory",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "researchTrajectories",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ResearchEfficiencyStudy",
+        "description": "所属投研课题（按课题有界收敛）",
+        "from": {
+          "type": "ResearchEfficiency",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "researchEfficiencies",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ImprovementDecisionStudy",
+        "description": "所属投研课题（按课题有界收敛）",
+        "from": {
+          "type": "ImprovementDecision",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "improvementDecisions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ImprovementDecisionBaseEff",
+        "description": "基线研究版本独立效率评估（O(1) 单值指针）",
+        "from": {
+          "type": "ImprovementDecision",
+          "name": "baselineEfficiency",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ResearchEfficiency",
+          "name": "baselineForDecisions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ImprovementDecisionCandEff",
+        "description": "候选研究版本独立效率评估（O(1) 单值指针）",
+        "from": {
+          "type": "ImprovementDecision",
+          "name": "candidateEfficiency",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ResearchEfficiency",
+          "name": "candidateForDecisions",
           "cardinality": "many"
         }
       },
@@ -19180,6 +20763,100 @@
             "EvaluationReport",
             "LearningDirective",
             "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "QueryResearcherImprovementStatus",
+        "description": "MondayV3 P4 研究策略自我改进只读态势与 PIT 双时态历史查询算子：强制显式 ISO-8601 UTC asOf 与未过期受保护边界投影（缺失/过期/损坏 fail-closed 409），通过引擎原生双时态 validAt 重建任意历史时刻的现役研究策略版本、轨迹、效率评估、裁定与下一轮策略摘要（operator / research-agent / independent-evaluator 位级一致）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "asOf"
+          ],
+          "properties": {
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "researcher-improvement-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ResearcherVersion",
+            "ResearchTrajectory",
+            "ResearchEfficiency",
+            "ImprovementDecision",
+            "ValidationSplit",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "ResolveActiveResearcherVersion",
+        "description": "MondayV3 P4 下一轮执行器现役研究策略解析算子：强制显式 ISO-8601 UTC asOf 与未过期受保护边界投影，通过引擎原生双时态 validAt 解析指定 family 的唯一 active ResearcherVersion（若边界异常或 active 版本数 != 1 一律 fail-closed 409）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "asOf"
+          ],
+          "properties": {
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "researcher-improvement-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ResearcherVersion",
+            "ValidationSplit"
           ]
         }
       },
@@ -22724,6 +24401,537 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterResearcherVersion",
+        "description": "校验研究策略版本（ResearcherVersion）登记/双时态流转：仅限 independent-evaluator / operator，强校验同 family 写锁下单 active 互斥、configDigest 与 policySpecJson 一致性、无标记教训与显式反馈血缘、未过期受保护边界投影及严格单调双时态时间戳",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "versionId",
+            "title",
+            "family",
+            "status",
+            "policySpecJson",
+            "configDigest",
+            "codeCommitSha",
+            "codeDigest",
+            "addressedDirectiveRefsJson",
+            "feedbackLineageJson",
+            "knownAt",
+            "effectiveAt"
+          ],
+          "properties": {
+            "versionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "parentVersionRef": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "policySpecJson": {
+              "type": "string"
+            },
+            "configDigest": {
+              "type": "string"
+            },
+            "codeCommitSha": {
+              "type": "string"
+            },
+            "codeDigest": {
+              "type": "string"
+            },
+            "addressedDirectiveRefsJson": {
+              "type": "string"
+            },
+            "feedbackLineageJson": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            },
+            "effectiveAt": {
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ResearcherVersion",
+            "LearningDirective",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordResearchTrajectory",
+        "description": "校验研究执行轨迹（ResearchTrajectory）登记：仅限 research-agent / operator，强校验未过期受保护边界投影、试错/CPU/墙钟预算硬上限、漏斗守恒、pre_all_costs 恒等式（residual == 0）、标签窗口与 24h+ Purge 净空受保护窗口及幂等重放",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trajectoryId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "datasetSourceDigest",
+            "datasetSourceUri",
+            "evalSplitRef",
+            "evalLabelRangeFrom",
+            "evalLabelRangeTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seed",
+            "trialsPlanned",
+            "trialsExecuted",
+            "validCount",
+            "falsifiedCount",
+            "preEvalEliminatedCount",
+            "repeatedFailureCount",
+            "cpuSecondsUsed",
+            "cpuSecondsCap",
+            "wallClockSecondsUsed",
+            "wallClockSecondsCap",
+            "stopReason",
+            "costAccountingJson",
+            "netReturnBps",
+            "orthogonalizedIncrementalNetBps",
+            "cumulativeTrialsDenominator",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "trajectoryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "researcherVersionRef": {
+              "type": "string"
+            },
+            "factoryRunRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "datasetSourceDigest": {
+              "type": "string"
+            },
+            "datasetSourceUri": {
+              "type": "string"
+            },
+            "evalSplitRef": {
+              "type": "string"
+            },
+            "evalLabelRangeFrom": {
+              "type": "string"
+            },
+            "evalLabelRangeTo": {
+              "type": "string"
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seed": {
+              "type": "string"
+            },
+            "trialsPlanned": {
+              "type": "integer"
+            },
+            "trialsExecuted": {
+              "type": "integer"
+            },
+            "validCount": {
+              "type": "integer"
+            },
+            "falsifiedCount": {
+              "type": "integer"
+            },
+            "preEvalEliminatedCount": {
+              "type": "integer"
+            },
+            "repeatedFailureCount": {
+              "type": "integer"
+            },
+            "cpuSecondsUsed": {
+              "type": "number"
+            },
+            "cpuSecondsCap": {
+              "type": "number"
+            },
+            "wallClockSecondsUsed": {
+              "type": "number"
+            },
+            "wallClockSecondsCap": {
+              "type": "number"
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "costAccountingJson": {
+              "type": "string"
+            },
+            "netReturnBps": {
+              "type": "number"
+            },
+            "orthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "trajectoryDigest": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "string"
+            },
+            "completedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ResearchTrajectory",
+            "ResearcherVersion",
+            "FactorFactoryRun",
+            "Study",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordResearchEfficiency",
+        "description": "校验研究效率独立评估（ResearchEfficiency）登记：仅限 independent-evaluator / operator，逐项由引用无标记 ResearchTrajectory 确定性重算聚合指标并阻断任何漂移或回溯时间戳",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "efficiencyId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "trajectoryRefsJson",
+            "datasetSourceDigest",
+            "evalCoverageFrom",
+            "evalCoverageTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seedCount",
+            "totalTrialsExecuted",
+            "validYieldPerTrial",
+            "validYieldPerCpuSec",
+            "repeatedFailureRate",
+            "preEvalWasteRate",
+            "meanNetReturnBps",
+            "meanOrthogonalizedIncrementalNetBps",
+            "totalCpuSeconds",
+            "totalWallClockSeconds",
+            "cumulativeTrialsDenominator",
+            "evaluatedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "efficiencyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "researcherVersionRef": {
+              "type": "string"
+            },
+            "baselineVersionRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "benchmarkId": {
+              "type": "string"
+            },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
+            "trajectoryRefsJson": {
+              "type": "string"
+            },
+            "datasetSourceDigest": {
+              "type": "string"
+            },
+            "evalCoverageFrom": {
+              "type": "string"
+            },
+            "evalCoverageTo": {
+              "type": "string"
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seedCount": {
+              "type": "integer"
+            },
+            "totalTrialsExecuted": {
+              "type": "integer"
+            },
+            "validYieldPerTrial": {
+              "type": "number"
+            },
+            "validYieldPerCpuSec": {
+              "type": "number"
+            },
+            "repeatedFailureRate": {
+              "type": "number"
+            },
+            "preEvalWasteRate": {
+              "type": "number"
+            },
+            "meanNetReturnBps": {
+              "type": "number"
+            },
+            "meanOrthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "totalCpuSeconds": {
+              "type": "number"
+            },
+            "totalWallClockSeconds": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "efficiencyDigest": {
+              "type": "string"
+            },
+            "evaluatedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ResearchEfficiency",
+            "ResearchTrajectory",
+            "ResearcherVersion",
+            "Study",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordImprovementDecision",
+        "description": "校验研究策略改进裁定（ImprovementDecision）：仅限 independent-evaluator / operator，强校验独立性证据完整性、等预算齐平、评估窗与反馈血缘/先验工厂批次零重叠、反未来知识门禁（knownAt <= evalCoverageFrom）、事前达标门槛及同 family 单 active 并发互斥",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisionId",
+            "title",
+            "studyRef",
+            "family",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "baselineVersionRef",
+            "candidateVersionRef",
+            "baselineEfficiency",
+            "candidateEfficiency",
+            "verdict",
+            "rationale",
+            "overlapAuditJson",
+            "decidedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "decisionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "benchmarkId": {
+              "type": "string"
+            },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
+            "baselineVersionRef": {
+              "type": "string"
+            },
+            "candidateVersionRef": {
+              "type": "string"
+            },
+            "baselineEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "candidateEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "adopt",
+                "reject",
+                "rollback"
+              ]
+            },
+            "rationale": {
+              "type": "string"
+            },
+            "overlapAuditJson": {
+              "type": "string"
+            },
+            "decisionDigest": {
+              "type": "string"
+            },
+            "decidedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "ImprovementDecision",
+            "ResearchEfficiency",
+            "ResearchTrajectory",
+            "ResearcherVersion",
+            "FactorFactoryRun",
+            "EvaluationReport",
+            "LearningDirective",
+            "ValidationSplit",
+            "Study"
           ]
         }
       },
@@ -27086,6 +29294,590 @@
             "EvaluationReport",
             "LearningDirective",
             "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterResearcherVersion",
+        "description": "原子创建或通过引擎原生双时态历史流转 ResearcherVersion，维护可选 parentVersion 指针与同 family 单 active 互斥不变量",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "versionId",
+            "title",
+            "family",
+            "status",
+            "policySpecJson",
+            "configDigest",
+            "codeCommitSha",
+            "codeDigest",
+            "addressedDirectiveRefsJson",
+            "feedbackLineageJson",
+            "knownAt",
+            "effectiveAt"
+          ],
+          "properties": {
+            "versionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "family": {
+              "type": "string"
+            },
+            "parentVersionRef": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "candidate",
+                "active",
+                "retired",
+                "rolled_back"
+              ]
+            },
+            "policySpecJson": {
+              "type": "string"
+            },
+            "configDigest": {
+              "type": "string"
+            },
+            "codeCommitSha": {
+              "type": "string"
+            },
+            "codeDigest": {
+              "type": "string"
+            },
+            "addressedDirectiveRefsJson": {
+              "type": "string"
+            },
+            "feedbackLineageJson": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            },
+            "effectiveAt": {
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearcherVersion"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ResearcherVersion"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordResearchTrajectory",
+        "description": "原子创建或幂等复用研究执行轨迹（ResearchTrajectory）并绑定所属投研课题关联边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trajectoryId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "datasetSourceDigest",
+            "datasetSourceUri",
+            "evalSplitRef",
+            "evalLabelRangeFrom",
+            "evalLabelRangeTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seed",
+            "trialsPlanned",
+            "trialsExecuted",
+            "validCount",
+            "falsifiedCount",
+            "preEvalEliminatedCount",
+            "repeatedFailureCount",
+            "cpuSecondsUsed",
+            "cpuSecondsCap",
+            "wallClockSecondsUsed",
+            "wallClockSecondsCap",
+            "stopReason",
+            "costAccountingJson",
+            "netReturnBps",
+            "orthogonalizedIncrementalNetBps",
+            "cumulativeTrialsDenominator",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "trajectoryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "researcherVersionRef": {
+              "type": "string"
+            },
+            "factoryRunRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "datasetSourceDigest": {
+              "type": "string"
+            },
+            "datasetSourceUri": {
+              "type": "string"
+            },
+            "evalSplitRef": {
+              "type": "string"
+            },
+            "evalLabelRangeFrom": {
+              "type": "string"
+            },
+            "evalLabelRangeTo": {
+              "type": "string"
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seed": {
+              "type": "string"
+            },
+            "trialsPlanned": {
+              "type": "integer"
+            },
+            "trialsExecuted": {
+              "type": "integer"
+            },
+            "validCount": {
+              "type": "integer"
+            },
+            "falsifiedCount": {
+              "type": "integer"
+            },
+            "preEvalEliminatedCount": {
+              "type": "integer"
+            },
+            "repeatedFailureCount": {
+              "type": "integer"
+            },
+            "cpuSecondsUsed": {
+              "type": "number"
+            },
+            "cpuSecondsCap": {
+              "type": "number"
+            },
+            "wallClockSecondsUsed": {
+              "type": "number"
+            },
+            "wallClockSecondsCap": {
+              "type": "number"
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "costAccountingJson": {
+              "type": "string"
+            },
+            "netReturnBps": {
+              "type": "number"
+            },
+            "orthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "trajectoryDigest": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "string"
+            },
+            "completedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearchTrajectory"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ResearchTrajectory",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordResearchEfficiency",
+        "description": "原子创建或幂等复用研究效率独立评估（ResearchEfficiency）并绑定所属投研课题关联边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "efficiencyId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "trajectoryRefsJson",
+            "datasetSourceDigest",
+            "evalCoverageFrom",
+            "evalCoverageTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seedCount",
+            "totalTrialsExecuted",
+            "validYieldPerTrial",
+            "validYieldPerCpuSec",
+            "repeatedFailureRate",
+            "preEvalWasteRate",
+            "meanNetReturnBps",
+            "meanOrthogonalizedIncrementalNetBps",
+            "totalCpuSeconds",
+            "totalWallClockSeconds",
+            "cumulativeTrialsDenominator",
+            "evaluatedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "efficiencyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "researcherVersionRef": {
+              "type": "string"
+            },
+            "baselineVersionRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "benchmarkId": {
+              "type": "string"
+            },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
+            "trajectoryRefsJson": {
+              "type": "string"
+            },
+            "datasetSourceDigest": {
+              "type": "string"
+            },
+            "evalCoverageFrom": {
+              "type": "string"
+            },
+            "evalCoverageTo": {
+              "type": "string"
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seedCount": {
+              "type": "integer"
+            },
+            "totalTrialsExecuted": {
+              "type": "integer"
+            },
+            "validYieldPerTrial": {
+              "type": "number"
+            },
+            "validYieldPerCpuSec": {
+              "type": "number"
+            },
+            "repeatedFailureRate": {
+              "type": "number"
+            },
+            "preEvalWasteRate": {
+              "type": "number"
+            },
+            "meanNetReturnBps": {
+              "type": "number"
+            },
+            "meanOrthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "totalCpuSeconds": {
+              "type": "number"
+            },
+            "totalWallClockSeconds": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "efficiencyDigest": {
+              "type": "string"
+            },
+            "evaluatedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearchEfficiency"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ResearchEfficiency",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordImprovementDecision",
+        "description": "原子创建研究策略改进裁定（ImprovementDecision）并在同一写锁事务内通过引擎原生双时态历史完成 ResearcherVersion 的 adopt/reject/rollback 现役切换",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisionId",
+            "title",
+            "studyRef",
+            "family",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "baselineVersionRef",
+            "candidateVersionRef",
+            "baselineEfficiency",
+            "candidateEfficiency",
+            "verdict",
+            "rationale",
+            "overlapAuditJson",
+            "decidedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "decisionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "benchmarkId": {
+              "type": "string"
+            },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
+            "baselineVersionRef": {
+              "type": "string"
+            },
+            "candidateVersionRef": {
+              "type": "string"
+            },
+            "baselineEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "candidateEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "adopt",
+                "reject",
+                "rollback"
+              ]
+            },
+            "rationale": {
+              "type": "string"
+            },
+            "overlapAuditJson": {
+              "type": "string"
+            },
+            "decisionDigest": {
+              "type": "string"
+            },
+            "decidedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ImprovementDecision"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ImprovementDecision",
+            "ResearchEfficiency",
+            "ResearcherVersion",
+            "Study"
           ]
         }
       }
@@ -32507,6 +35299,892 @@
           }
         ],
         "function": "ReviewFactorCandidateAdmission"
+      },
+      {
+        "apiName": "RegisterResearcherVersion",
+        "description": "由独立评估官或主控操作员受治理登记或流转研究策略版本（ResearcherVersion）：完全依赖 Foundry 引擎原生双时态历史（零内嵌历史数组、支持无限次状态变迁与回滚），写锁下强制同 family 最多 1 个 active 版本，校验 configDigest、已遵守无标记教训与显式反馈血缘",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "versionId",
+            "title",
+            "family",
+            "status",
+            "policySpecJson",
+            "configDigest",
+            "codeCommitSha",
+            "codeDigest",
+            "addressedDirectiveRefsJson",
+            "feedbackLineageJson",
+            "knownAt",
+            "effectiveAt"
+          ],
+          "properties": {
+            "versionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "parentVersionRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "candidate",
+                "active",
+                "retired",
+                "rolled_back"
+              ]
+            },
+            "policySpecJson": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "configDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "codeCommitSha": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "codeDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "addressedDirectiveRefsJson": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "feedbackLineageJson": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "effectiveAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "createdAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "updatedAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterResearcherVersion",
+            "arguments": {
+              "versionId": {
+                "parameter": "versionId"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "family": {
+                "parameter": "family"
+              },
+              "parentVersionRef": {
+                "parameter": "parentVersionRef"
+              },
+              "status": {
+                "parameter": "status"
+              },
+              "policySpecJson": {
+                "parameter": "policySpecJson"
+              },
+              "configDigest": {
+                "parameter": "configDigest"
+              },
+              "codeCommitSha": {
+                "parameter": "codeCommitSha"
+              },
+              "codeDigest": {
+                "parameter": "codeDigest"
+              },
+              "addressedDirectiveRefsJson": {
+                "parameter": "addressedDirectiveRefsJson"
+              },
+              "feedbackLineageJson": {
+                "parameter": "feedbackLineageJson"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              },
+              "effectiveAt": {
+                "parameter": "effectiveAt"
+              },
+              "createdAt": {
+                "parameter": "createdAt"
+              },
+              "updatedAt": {
+                "parameter": "updatedAt"
+              }
+            },
+            "message": "研究策略版本登记/状态流转被门禁阻断：仅限独立评估官或操作员写入，须满足治理命名空间、同 family 单一 active 并发互斥、有效未过期受保护边界投影、configDigest 校验、无标记教训与完整反馈血缘且更新时间戳严格单调递增"
+          }
+        ],
+        "function": "RegisterResearcherVersion"
+      },
+      {
+        "apiName": "RecordResearchTrajectory",
+        "description": "由投研智能体或主控操作员受治理登记冻结预算下的研究执行轨迹（ResearchTrajectory）：强校验硬预算上限（试错/CPU/墙钟）、漏斗守恒、pre_all_costs 精确恒等式（residual == 0）、标签窗口与 24h+ Purge 净空受保护边界投影及幂等重放",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trajectoryId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "datasetSourceDigest",
+            "datasetSourceUri",
+            "evalSplitRef",
+            "evalLabelRangeFrom",
+            "evalLabelRangeTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seed",
+            "trialsPlanned",
+            "trialsExecuted",
+            "validCount",
+            "falsifiedCount",
+            "preEvalEliminatedCount",
+            "repeatedFailureCount",
+            "cpuSecondsUsed",
+            "cpuSecondsCap",
+            "wallClockSecondsUsed",
+            "wallClockSecondsCap",
+            "stopReason",
+            "costAccountingJson",
+            "netReturnBps",
+            "orthogonalizedIncrementalNetBps",
+            "cumulativeTrialsDenominator",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "trajectoryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "researcherVersionRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "factoryRunRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "datasetSourceDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "datasetSourceUri": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "evalSplitRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "evalLabelRangeFrom": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "evalLabelRangeTo": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seed": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "trialsPlanned": {
+              "type": "integer"
+            },
+            "trialsExecuted": {
+              "type": "integer"
+            },
+            "validCount": {
+              "type": "integer"
+            },
+            "falsifiedCount": {
+              "type": "integer"
+            },
+            "preEvalEliminatedCount": {
+              "type": "integer"
+            },
+            "repeatedFailureCount": {
+              "type": "integer"
+            },
+            "cpuSecondsUsed": {
+              "type": "number"
+            },
+            "cpuSecondsCap": {
+              "type": "number"
+            },
+            "wallClockSecondsUsed": {
+              "type": "number"
+            },
+            "wallClockSecondsCap": {
+              "type": "number"
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "costAccountingJson": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "netReturnBps": {
+              "type": "number"
+            },
+            "orthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "trajectoryDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "startedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "completedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRecordResearchTrajectory",
+            "arguments": {
+              "trajectoryId": {
+                "parameter": "trajectoryId"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "researcherVersionRef": {
+                "parameter": "researcherVersionRef"
+              },
+              "factoryRunRef": {
+                "parameter": "factoryRunRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "datasetSourceDigest": {
+                "parameter": "datasetSourceDigest"
+              },
+              "datasetSourceUri": {
+                "parameter": "datasetSourceUri"
+              },
+              "evalSplitRef": {
+                "parameter": "evalSplitRef"
+              },
+              "evalLabelRangeFrom": {
+                "parameter": "evalLabelRangeFrom"
+              },
+              "evalLabelRangeTo": {
+                "parameter": "evalLabelRangeTo"
+              },
+              "evalLabelHorizonHours": {
+                "parameter": "evalLabelHorizonHours"
+              },
+              "evalPurgeHours": {
+                "parameter": "evalPurgeHours"
+              },
+              "seed": {
+                "parameter": "seed"
+              },
+              "trialsPlanned": {
+                "parameter": "trialsPlanned"
+              },
+              "trialsExecuted": {
+                "parameter": "trialsExecuted"
+              },
+              "validCount": {
+                "parameter": "validCount"
+              },
+              "falsifiedCount": {
+                "parameter": "falsifiedCount"
+              },
+              "preEvalEliminatedCount": {
+                "parameter": "preEvalEliminatedCount"
+              },
+              "repeatedFailureCount": {
+                "parameter": "repeatedFailureCount"
+              },
+              "cpuSecondsUsed": {
+                "parameter": "cpuSecondsUsed"
+              },
+              "cpuSecondsCap": {
+                "parameter": "cpuSecondsCap"
+              },
+              "wallClockSecondsUsed": {
+                "parameter": "wallClockSecondsUsed"
+              },
+              "wallClockSecondsCap": {
+                "parameter": "wallClockSecondsCap"
+              },
+              "stopReason": {
+                "parameter": "stopReason"
+              },
+              "costAccountingJson": {
+                "parameter": "costAccountingJson"
+              },
+              "netReturnBps": {
+                "parameter": "netReturnBps"
+              },
+              "orthogonalizedIncrementalNetBps": {
+                "parameter": "orthogonalizedIncrementalNetBps"
+              },
+              "cumulativeTrialsDenominator": {
+                "parameter": "cumulativeTrialsDenominator"
+              },
+              "trajectoryDigest": {
+                "parameter": "trajectoryDigest"
+              },
+              "startedAt": {
+                "parameter": "startedAt"
+              },
+              "completedAt": {
+                "parameter": "completedAt"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "研究执行轨迹登记被门禁阻断：须具备有效未过期受保护边界投影、满足预算硬上限与漏斗守恒、pre_all_costs 精确恒等式（residual == 0）、标签覆盖与 Purge 净空全部受保护窗口、时间戳严格单调且禁止冲突重放"
+          }
+        ],
+        "function": "RecordResearchTrajectory"
+      },
+      {
+        "apiName": "RecordResearchEfficiency",
+        "description": "由独立评估官或主控操作员受治理登记跨多种子聚合的研究效率评估（ResearchEfficiency）：严禁 research-agent 自评，逐项由引用的无标记 ResearchTrajectory 确定性重算并阻断任何指标漂移",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "efficiencyId",
+            "title",
+            "studyRef",
+            "researcherVersionRef",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "trajectoryRefsJson",
+            "datasetSourceDigest",
+            "evalCoverageFrom",
+            "evalCoverageTo",
+            "evalLabelHorizonHours",
+            "evalPurgeHours",
+            "seedCount",
+            "totalTrialsExecuted",
+            "validYieldPerTrial",
+            "validYieldPerCpuSec",
+            "repeatedFailureRate",
+            "preEvalWasteRate",
+            "meanNetReturnBps",
+            "meanOrthogonalizedIncrementalNetBps",
+            "totalCpuSeconds",
+            "totalWallClockSeconds",
+            "cumulativeTrialsDenominator",
+            "evaluatedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "efficiencyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "researcherVersionRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "baselineVersionRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "benchmarkId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "frozenProtocolDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "trajectoryRefsJson": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "datasetSourceDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "evalCoverageFrom": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "evalCoverageTo": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "evalLabelHorizonHours": {
+              "type": "number"
+            },
+            "evalPurgeHours": {
+              "type": "number"
+            },
+            "seedCount": {
+              "type": "integer"
+            },
+            "totalTrialsExecuted": {
+              "type": "integer"
+            },
+            "validYieldPerTrial": {
+              "type": "number"
+            },
+            "validYieldPerCpuSec": {
+              "type": "number"
+            },
+            "repeatedFailureRate": {
+              "type": "number"
+            },
+            "preEvalWasteRate": {
+              "type": "number"
+            },
+            "meanNetReturnBps": {
+              "type": "number"
+            },
+            "meanOrthogonalizedIncrementalNetBps": {
+              "type": "number"
+            },
+            "totalCpuSeconds": {
+              "type": "number"
+            },
+            "totalWallClockSeconds": {
+              "type": "number"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "efficiencyDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "evaluatedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRecordResearchEfficiency",
+            "arguments": {
+              "efficiencyId": {
+                "parameter": "efficiencyId"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "researcherVersionRef": {
+                "parameter": "researcherVersionRef"
+              },
+              "baselineVersionRef": {
+                "parameter": "baselineVersionRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "benchmarkId": {
+                "parameter": "benchmarkId"
+              },
+              "frozenProtocolDigest": {
+                "parameter": "frozenProtocolDigest"
+              },
+              "trajectoryRefsJson": {
+                "parameter": "trajectoryRefsJson"
+              },
+              "datasetSourceDigest": {
+                "parameter": "datasetSourceDigest"
+              },
+              "evalCoverageFrom": {
+                "parameter": "evalCoverageFrom"
+              },
+              "evalCoverageTo": {
+                "parameter": "evalCoverageTo"
+              },
+              "evalLabelHorizonHours": {
+                "parameter": "evalLabelHorizonHours"
+              },
+              "evalPurgeHours": {
+                "parameter": "evalPurgeHours"
+              },
+              "seedCount": {
+                "parameter": "seedCount"
+              },
+              "totalTrialsExecuted": {
+                "parameter": "totalTrialsExecuted"
+              },
+              "validYieldPerTrial": {
+                "parameter": "validYieldPerTrial"
+              },
+              "validYieldPerCpuSec": {
+                "parameter": "validYieldPerCpuSec"
+              },
+              "repeatedFailureRate": {
+                "parameter": "repeatedFailureRate"
+              },
+              "preEvalWasteRate": {
+                "parameter": "preEvalWasteRate"
+              },
+              "meanNetReturnBps": {
+                "parameter": "meanNetReturnBps"
+              },
+              "meanOrthogonalizedIncrementalNetBps": {
+                "parameter": "meanOrthogonalizedIncrementalNetBps"
+              },
+              "totalCpuSeconds": {
+                "parameter": "totalCpuSeconds"
+              },
+              "totalWallClockSeconds": {
+                "parameter": "totalWallClockSeconds"
+              },
+              "cumulativeTrialsDenominator": {
+                "parameter": "cumulativeTrialsDenominator"
+              },
+              "efficiencyDigest": {
+                "parameter": "efficiencyDigest"
+              },
+              "evaluatedAt": {
+                "parameter": "evaluatedAt"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "研究效率独立评估登记被门禁阻断：仅限独立评估官或操作员写入，全部聚合指标必须与引用无标记轨迹精确重算一致，且 evaluatedAt/knownAt 须单调不早于轨迹完成时间"
+          }
+        ],
+        "function": "RecordResearchEfficiency"
+      },
+      {
+        "apiName": "RecordImprovementDecision",
+        "description": "由独立评估官或主控操作员出具研究策略改进裁定（ImprovementDecision）：四眼门禁强制核验独立性证据完整、等预算完全齐平、评估标签窗与历史反馈血缘/先验批次零重叠、反未来知识泄漏（knownAt <= evalCoverageFrom）、事前采纳门槛，并在写锁下原子流转 ResearcherVersion 双时态现役状态（adopt/reject/rollback）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisionId",
+            "title",
+            "studyRef",
+            "family",
+            "datasetFamily",
+            "benchmarkId",
+            "frozenProtocolDigest",
+            "baselineVersionRef",
+            "candidateVersionRef",
+            "baselineEfficiency",
+            "candidateEfficiency",
+            "verdict",
+            "rationale",
+            "overlapAuditJson",
+            "decidedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "decisionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "benchmarkId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "frozenProtocolDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "baselineVersionRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "candidateVersionRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "baselineEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "candidateEfficiency": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchEfficiency"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "adopt",
+                "reject",
+                "rollback"
+              ]
+            },
+            "rationale": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "overlapAuditJson": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "decisionDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "decidedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {
+          "baselineEfficiency": "ResearchEfficiency",
+          "candidateEfficiency": "ResearchEfficiency"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanRecordImprovementDecision",
+            "arguments": {
+              "decisionId": {
+                "parameter": "decisionId"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "family": {
+                "parameter": "family"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "benchmarkId": {
+                "parameter": "benchmarkId"
+              },
+              "frozenProtocolDigest": {
+                "parameter": "frozenProtocolDigest"
+              },
+              "baselineVersionRef": {
+                "parameter": "baselineVersionRef"
+              },
+              "candidateVersionRef": {
+                "parameter": "candidateVersionRef"
+              },
+              "baselineEfficiency": {
+                "parameter": "baselineEfficiency"
+              },
+              "candidateEfficiency": {
+                "parameter": "candidateEfficiency"
+              },
+              "verdict": {
+                "parameter": "verdict"
+              },
+              "rationale": {
+                "parameter": "rationale"
+              },
+              "overlapAuditJson": {
+                "parameter": "overlapAuditJson"
+              },
+              "decisionDigest": {
+                "parameter": "decisionDigest"
+              },
+              "decidedAt": {
+                "parameter": "decidedAt"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "研究策略改进裁定被门禁阻断：仅限独立评估官或操作员写入，采纳必须满足完整独立性证据、等预算齐平、来源/标签窗口与反馈血缘零重叠、反未来知识门禁（knownAt <= evalCoverageFrom）、事前达标门槛及同 family 单一 active 互斥约束"
+          }
+        ],
+        "function": "RecordImprovementDecision"
       }
     ],
     "dataSources": [

@@ -19,6 +19,16 @@ import {
   resolveQuoteAwareHistoricalCoin,
   validateProtectedWindowBoundaryRecord,
 } from './protected-window-boundary.mjs';
+import {
+  computeImprovementDecisionDigest,
+  computeResearchEfficiencyDigest,
+  computeResearchTrajectoryDigest,
+  recomputeResearchEfficiencyFromTrajectories,
+  validateAddressedDirectiveRefsJson,
+  validateFeedbackLineageJson,
+  validateResearchTrajectoryCostAccountingJson,
+  validateResearcherPolicySpecJson,
+} from './researcher-improvement-validator.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
@@ -83,6 +93,7 @@ const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
   VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
   HistoricalDataSource: { prop: 'historicalDataSourceRef', link: 'OperationalReviewHistoricalDataSource', label: '历史外部数据源目录异常复核' },
+  ImprovementDecision: { prop: 'improvementDecisionRef', link: 'OperationalReviewImprovementDecision', label: '研究策略改进裁定复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -2390,6 +2401,414 @@ export function createEdits({ domainRelations }) {
                 'falsifyingDirective',
                 latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
               );
+            }
+          }
+        }
+      });
+    },
+
+    // =========================================================================
+    // P4 Researcher Self-Improvement Governance Edits
+    // =========================================================================
+    RegisterResearcherVersion({
+      versionId, title, family, parentVersionRef, status,
+      policySpecJson, configDigest, codeCommitSha, codeDigest,
+      addressedDirectiveRefsJson, feedbackLineageJson,
+      knownAt, effectiveAt, createdAt, updatedAt,
+    }, context) {
+      const cleanId = versionId.trim();
+      assertGovernanceKey('ResearcherVersion', cleanId);
+      const cleanFamily = family.trim();
+      const cleanParentRef = typeof parentVersionRef === 'string' && parentVersionRef.trim() ? parentVersionRef.trim() : null;
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.knownAt', knownAt);
+      const normEffectiveAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.effectiveAt', effectiveAt);
+      const normUpdatedAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.updatedAt', updatedAt) ?? normEffectiveAt;
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('ResearcherVersion.createdAt', createdAt) ?? normKnownAt;
+      const policyVerdict = validateResearcherPolicySpecJson(policySpecJson);
+      const dirRefsVerdict = validateAddressedDirectiveRefsJson(addressedDirectiveRefsJson);
+      const lineageVerdict = validateFeedbackLineageJson(feedbackLineageJson, { requireCompleteForAdoption: false });
+      const versionRef = { type: 'ResearcherVersion', id: cleanId };
+
+      return context.edit(versionRef, async (graph) => {
+        const existing = await tryRead(graph, versionRef);
+        const effCreatedAt = existing?.properties?.createdAt ?? normCreatedAt;
+        const desiredProps = {
+          versionId: cleanId,
+          title: title.trim(),
+          family: cleanFamily,
+          ...(cleanParentRef ? { parentVersionRef: cleanParentRef } : {}),
+          status,
+          policySpecJson: policyVerdict.canonicalJson,
+          configDigest: policyVerdict.configDigest,
+          codeCommitSha: codeCommitSha.trim().toLowerCase(),
+          codeDigest: codeDigest.trim().toLowerCase(),
+          addressedDirectiveRefsJson: dirRefsVerdict.canonicalJson,
+          feedbackLineageJson: lineageVerdict.canonicalJson,
+          knownAt: normKnownAt,
+          effectiveAt: normEffectiveAt,
+          createdAt: effCreatedAt,
+          updatedAt: normUpdatedAt,
+        };
+
+        if (existing) {
+          const ep = existing.properties ?? {};
+          const sameReplay = (
+            ep.title === desiredProps.title
+            && (ep.parentVersionRef ?? null) === cleanParentRef
+            && ep.status === desiredProps.status
+            && ep.configDigest === desiredProps.configDigest
+            && ep.codeCommitSha === desiredProps.codeCommitSha
+            && ep.codeDigest === desiredProps.codeDigest
+            && ep.addressedDirectiveRefsJson === desiredProps.addressedDirectiveRefsJson
+            && ep.feedbackLineageJson === desiredProps.feedbackLineageJson
+            && ep.knownAt === desiredProps.knownAt
+            && ep.effectiveAt === desiredProps.effectiveAt
+            && ep.updatedAt === desiredProps.updatedAt
+          );
+          if (sameReplay) return;
+        }
+
+        // Defense-in-depth Single-Active enforcement under the write lock
+        if (status === 'active') {
+          const existingFamilyVersions = await queryAll(graph, { type: 'ResearcherVersion' });
+          for (const v of existingFamilyVersions) {
+            const vid = v.ref?.id ?? v.properties?.versionId;
+            if (vid && vid !== cleanId && v.properties?.family === cleanFamily && v.properties?.status === 'active') {
+              throw new Error(`Conflict (409): family ${cleanFamily} already has active ResearcherVersion ${vid}`);
+            }
+          }
+        }
+
+        // Engine-native bi-temporal write: valid_from = normEffectiveAt (zero embedded history array!)
+        if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+          await graph.ingestBatch([{ ref: versionRef, properties: desiredProps }], 'researcher-version', normEffectiveAt);
+        } else if (existing) {
+          await graph.edit(versionRef, existing.revision, desiredProps);
+        } else {
+          await graph.create(versionRef, desiredProps);
+        }
+
+        if (cleanParentRef) {
+          await replaceSingleLinkEdit(
+            graph,
+            'ResearcherVersionParent',
+            versionRef,
+            'parentVersion',
+            { type: 'ResearcherVersion', id: cleanParentRef },
+          );
+        }
+      });
+    },
+
+    RecordResearchTrajectory({
+      trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
+      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
+      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      preEvalEliminatedCount, repeatedFailureCount,
+      cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
+      stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
+      cumulativeTrialsDenominator, startedAt, completedAt, knownAt,
+    }, context) {
+      const cleanId = trajectoryId.trim();
+      assertGovernanceKey('ResearchTrajectory', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanVersion = researcherVersionRef.trim();
+      const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
+      const cleanDatasetFamily = datasetFamily.trim();
+      const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+      const normFrom = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeFrom', evalLabelRangeFrom);
+      const normTo = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeTo', evalLabelRangeTo);
+      const normStarted = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.startedAt', startedAt);
+      const normCompleted = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.completedAt', completedAt);
+      const normKnown = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.knownAt', knownAt);
+      const costVerdict = validateResearchTrajectoryCostAccountingJson(costAccountingJson, netReturnBps);
+
+      const computedDigest = computeResearchTrajectoryDigest({
+        trajectoryId: cleanId,
+        studyRef: cleanStudy,
+        researcherVersionRef: cleanVersion,
+        factoryRunRef: cleanFactoryRun,
+        datasetFamily: cleanDatasetFamily,
+        datasetSourceDigest: normSourceDigest,
+        datasetSourceUri: datasetSourceUri.trim(),
+        evalSplitRef: evalSplitRef.trim(),
+        evalLabelRangeFrom: normFrom,
+        evalLabelRangeTo: normTo,
+        evalLabelHorizonHours,
+        evalPurgeHours,
+        seed: seed.trim(),
+        trialsPlanned,
+        trialsExecuted,
+        validCount,
+        falsifiedCount,
+        preEvalEliminatedCount,
+        repeatedFailureCount,
+        cpuSecondsUsed,
+        cpuSecondsCap,
+        wallClockSecondsUsed,
+        wallClockSecondsCap,
+        stopReason,
+        costAccounting: costVerdict.value,
+        netReturnBps,
+        orthogonalizedIncrementalNetBps,
+        cumulativeTrialsDenominator,
+        startedAt: normStarted,
+        completedAt: normCompleted,
+        knownAt: normKnown,
+      });
+
+      const ref = { type: 'ResearchTrajectory', id: cleanId };
+      return context.edit(ref, async (graph) => {
+        const existing = await tryRead(graph, ref);
+        if (existing) return;
+        await graph.create(ref, {
+          trajectoryId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          ...(cleanFactoryRun ? { factoryRunRef: cleanFactoryRun } : {}),
+          datasetFamily: cleanDatasetFamily,
+          datasetSourceDigest: normSourceDigest,
+          datasetSourceUri: datasetSourceUri.trim(),
+          evalSplitRef: evalSplitRef.trim(),
+          evalLabelRangeFrom: normFrom,
+          evalLabelRangeTo: normTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seed: seed.trim(),
+          trialsPlanned,
+          trialsExecuted,
+          validCount,
+          falsifiedCount,
+          preEvalEliminatedCount,
+          repeatedFailureCount,
+          cpuSecondsUsed,
+          cpuSecondsCap,
+          wallClockSecondsUsed,
+          wallClockSecondsCap,
+          stopReason,
+          costAccountingJson: costVerdict.canonicalJson,
+          netReturnBps,
+          orthogonalizedIncrementalNetBps,
+          cumulativeTrialsDenominator,
+          trajectoryDigest: computedDigest,
+          startedAt: normStarted,
+          completedAt: normCompleted,
+          knownAt: normKnown,
+        });
+        await ensureLinked(graph, 'ResearchTrajectoryStudy', ref, 'study', { type: 'Study', id: cleanStudy });
+      });
+    },
+
+    RecordResearchEfficiency({
+      efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
+      evalLabelHorizonHours, evalPurgeHours,
+      evaluatedAt, knownAt,
+    }, context) {
+      const cleanId = efficiencyId.trim();
+      assertGovernanceKey('ResearchEfficiency', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanVersion = researcherVersionRef.trim();
+      const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
+      const cleanDatasetFamily = datasetFamily.trim();
+      const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const normEvalFrom = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageFrom', evalCoverageFrom);
+      const normEvalTo = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageTo', evalCoverageTo);
+      const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evaluatedAt', evaluatedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.knownAt', knownAt);
+      const cleanTrajRefs = [...new Set(JSON.parse(trajectoryRefsJson).map((r) => r.trim()))]
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+      const ref = { type: 'ResearchEfficiency', id: cleanId };
+      return context.edit(ref, async (graph) => {
+        const existing = await tryRead(graph, ref);
+        if (existing) return;
+        const trajDocs = await Promise.all(cleanTrajRefs.map((tid) => graph.read({ type: 'ResearchTrajectory', id: tid })));
+        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+        if (!recomp.ok) {
+          throw new Error(`Fail-closed: ResearchEfficiency recomputation failed (${recomp.reason})`);
+        }
+        const m = recomp.metrics;
+        const computedDigest = computeResearchEfficiencyDigest({
+          efficiencyId: cleanId,
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          baselineVersionRef: cleanBaseVersion,
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: benchmarkId.trim(),
+          frozenProtocolDigest: normProtocolDigest,
+          trajectoryRefs: cleanTrajRefs,
+          datasetSourceDigest: normSourceDigest,
+          evalCoverageFrom: normEvalFrom,
+          evalCoverageTo: normEvalTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seedCount: m.seedCount,
+          totalTrialsExecuted: m.totalTrialsExecuted,
+          validYieldPerTrial: m.validYieldPerTrial,
+          validYieldPerCpuSec: m.validYieldPerCpuSec,
+          repeatedFailureRate: m.repeatedFailureRate,
+          preEvalWasteRate: m.preEvalWasteRate,
+          meanNetReturnBps: m.meanNetReturnBps,
+          meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+          totalCpuSeconds: m.totalCpuSeconds,
+          totalWallClockSeconds: m.totalWallClockSeconds,
+          cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+          evaluatedAt: normEvaluatedAt,
+          knownAt: normKnownAt,
+        });
+        await graph.create(ref, {
+          efficiencyId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          researcherVersionRef: cleanVersion,
+          ...(cleanBaseVersion ? { baselineVersionRef: cleanBaseVersion } : {}),
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: benchmarkId.trim(),
+          frozenProtocolDigest: normProtocolDigest,
+          trajectoryRefsJson: JSON.stringify(cleanTrajRefs),
+          datasetSourceDigest: normSourceDigest,
+          evalCoverageFrom: normEvalFrom,
+          evalCoverageTo: normEvalTo,
+          evalLabelHorizonHours,
+          evalPurgeHours,
+          seedCount: m.seedCount,
+          totalTrialsExecuted: m.totalTrialsExecuted,
+          validYieldPerTrial: m.validYieldPerTrial,
+          validYieldPerCpuSec: m.validYieldPerCpuSec,
+          repeatedFailureRate: m.repeatedFailureRate,
+          preEvalWasteRate: m.preEvalWasteRate,
+          meanNetReturnBps: m.meanNetReturnBps,
+          meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+          totalCpuSeconds: m.totalCpuSeconds,
+          totalWallClockSeconds: m.totalWallClockSeconds,
+          cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+          efficiencyDigest: computedDigest,
+          evaluatedAt: normEvaluatedAt,
+          knownAt: normKnownAt,
+        });
+        await ensureLinked(graph, 'ResearchEfficiencyStudy', ref, 'study', { type: 'Study', id: cleanStudy });
+      });
+    },
+
+    RecordImprovementDecision({
+      decisionId, title, studyRef, family, datasetFamily, benchmarkId,
+      frozenProtocolDigest, baselineVersionRef, candidateVersionRef,
+      baselineEfficiency, candidateEfficiency,
+      verdict, rationale, overlapAuditJson, decidedAt, knownAt,
+    }, context) {
+      const cleanId = decisionId.trim();
+      assertGovernanceKey('ImprovementDecision', cleanId);
+      const cleanStudy = studyRef.trim();
+      const cleanFamily = family.trim();
+      const cleanDatasetFamily = datasetFamily.trim();
+      const cleanBenchmarkId = benchmarkId.trim();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const cleanBaseVer = baselineVersionRef.trim();
+      const cleanCandVer = candidateVersionRef.trim();
+      const normDecidedAt = assertOptionalStrictIsoUtcEdit('ImprovementDecision.decidedAt', decidedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('ImprovementDecision.knownAt', knownAt);
+      const parsedOverlapAudit = JSON.parse(overlapAuditJson);
+      const canonicalOverlapAuditJson = canonicalJson(parsedOverlapAudit);
+
+      const computedDigest = computeImprovementDecisionDigest({
+        decisionId: cleanId,
+        studyRef: cleanStudy,
+        family: cleanFamily,
+        datasetFamily: cleanDatasetFamily,
+        benchmarkId: cleanBenchmarkId,
+        frozenProtocolDigest: normProtocolDigest,
+        baselineVersionRef: cleanBaseVer,
+        candidateVersionRef: cleanCandVer,
+        baselineEfficiencyRef: baselineEfficiency.id,
+        candidateEfficiencyRef: candidateEfficiency.id,
+        verdict,
+        rationale: rationale.trim(),
+        overlapAudit: parsedOverlapAudit,
+        decidedAt: normDecidedAt,
+        knownAt: normKnownAt,
+      });
+
+      const decisionRef = { type: 'ImprovementDecision', id: cleanId };
+      return context.edit(decisionRef, async (graph) => {
+        const existing = await tryRead(graph, decisionRef);
+        if (existing) return;
+
+        await graph.create(decisionRef, {
+          decisionId: cleanId,
+          title: title.trim(),
+          studyRef: cleanStudy,
+          baselineEfficiencyRef: baselineEfficiency.id,
+          candidateEfficiencyRef: candidateEfficiency.id,
+          family: cleanFamily,
+          datasetFamily: cleanDatasetFamily,
+          benchmarkId: cleanBenchmarkId,
+          frozenProtocolDigest: normProtocolDigest,
+          baselineVersionRef: cleanBaseVer,
+          candidateVersionRef: cleanCandVer,
+          verdict,
+          rationale: rationale.trim(),
+          overlapAuditJson: canonicalOverlapAuditJson,
+          decisionDigest: computedDigest,
+          decidedAt: normDecidedAt,
+          knownAt: normKnownAt,
+        });
+        await ensureLinked(graph, 'ImprovementDecisionStudy', decisionRef, 'study', { type: 'Study', id: cleanStudy });
+        await ensureLinked(graph, 'ImprovementDecisionBaseEff', decisionRef, 'baselineEfficiency', baselineEfficiency);
+        await ensureLinked(graph, 'ImprovementDecisionCandEff', decisionRef, 'candidateEfficiency', candidateEfficiency);
+
+        // Atomic Bi-Temporal Active-Version Transition under the same write lock!
+        const baseRef = { type: 'ResearcherVersion', id: cleanBaseVer };
+        const candRef = { type: 'ResearcherVersion', id: cleanCandVer };
+        const [baseDoc, candDoc] = await Promise.all([graph.read(baseRef), graph.read(candRef)]);
+        const baseProps = { ...(baseDoc.properties ?? {}) };
+        const candProps = { ...(candDoc.properties ?? {}) };
+
+        const batchUpdates = [];
+        if (verdict === 'adopt') {
+          batchUpdates.push({
+            ref: baseRef,
+            revision: baseDoc.revision,
+            properties: { ...baseProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        } else if (verdict === 'reject') {
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        } else if (verdict === 'rollback') {
+          batchUpdates.push({
+            ref: candRef,
+            revision: candDoc.revision,
+            properties: { ...candProps, status: 'rolled_back', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+          batchUpdates.push({
+            ref: baseRef,
+            revision: baseDoc.revision,
+            properties: { ...baseProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+          });
+        }
+
+        if (batchUpdates.length > 0) {
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch(
+              batchUpdates.map(({ ref, properties }) => ({ ref, properties })),
+              'researcher-version',
+              normDecidedAt,
+            );
+          } else {
+            for (const u of batchUpdates) {
+              await graph.edit(u.ref, u.revision, u.properties);
             }
           }
         }
