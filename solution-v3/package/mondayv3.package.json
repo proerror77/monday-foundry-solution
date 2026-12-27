@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.11.0",
-  "digest": "87da60a7c5d13024b4c8f33bd4ba5b93cad6973da2a187026470f89e8aa0e955",
+  "digest": "160ed02d3dc3adac2884fd4133729e6fc150d09ef2c314f9d0489e9ca4b2694b",
   "document": {
     "id": "MondayV3",
     "version": "3.11.0",
@@ -12546,7 +12546,7 @@
             }
           },
           "parentVersionRef": {
-            "description": "父研究策略版本指针（O(1) 单值有界父指针，零无界反向扇出）",
+            "description": "父研究策略版本标量主键（仅保留 history 标量主键，严禁在 ResearcherVersion 上建随时间无限扇出的反向 childVersions 关系边）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -12555,17 +12555,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "parentVersion",
-              "targetType": "ResearcherVersion",
-              "cardinality": "one",
-              "backingLink": "ResearcherVersionParent",
-              "label": "父版本",
-              "group": "关联关系"
+              "refTargetType": "ResearcherVersion",
+              "group": "关联锚点",
+              "label": "父版本"
             }
           },
           "family": {
@@ -18533,20 +18529,6 @@
         "to": {
           "type": "Study",
           "name": "factoryRuns",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ResearcherVersionParent",
-        "description": "父研究策略版本指针（O(1) 单值有界父指针，零无界反向扇出）",
-        "from": {
-          "type": "ResearcherVersion",
-          "name": "parentVersion",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ResearcherVersion",
-          "name": "childVersions",
           "cardinality": "many"
         }
       },

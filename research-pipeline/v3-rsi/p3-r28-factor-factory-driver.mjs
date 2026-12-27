@@ -1069,7 +1069,6 @@ export function stagePreP3MainlinePackage(stageDir, {
     ]);
     const p3AndP4Links = new Set([
       'FactorFactoryRunStudy',
-      'ResearcherVersionParent',
       'ResearchTrajectoryStudy',
       'ResearchEfficiencyStudy',
       'ImprovementDecisionStudy',

@@ -346,8 +346,13 @@ export function validateFeedbackLineageJson(raw, { requireCompleteForAdoption = 
     latestFeedbackKnownAt = normIsoP4(parsed.latestFeedbackKnownAt);
   }
 
-  if (requireCompleteForAdoption && !isBaselineZeroPriorFeedback && !hasAnyLineage) {
-    return { ok: false, reason: 'missing_independence_evidence' };
+  if (requireCompleteForAdoption) {
+    if (isBaselineZeroPriorFeedback) {
+      return { ok: false, reason: 'missing_independence_evidence' };
+    }
+    if (!hasAnyLineage) {
+      return { ok: false, reason: 'missing_independence_evidence' };
+    }
   }
   if (hasAnyLineage && !latestFeedbackKnownAt) {
     return { ok: false, reason: 'missing_independence_evidence' };
@@ -530,6 +535,8 @@ function intervalsOverlapWithPurgeP4(aStartMs, aEffectiveEndMs, aPurgeMs, bStart
 export function evaluateP4OverlapAndCausality({
   candidateLineage,
   candidateAddressedDirectiveRefs = [],
+  candidateCreatedAt = null,
+  candidateKnownAt = null,
   evalCoverageFrom,
   evalCoverageTo,
   evalLabelHorizonHours,
@@ -544,6 +551,10 @@ export function evaluateP4OverlapAndCausality({
   directiveById = new Map(),
   allFactoryRuns = [],
   allEvalReports = [],
+  allTrajectories = [],
+  allEfficiencies = [],
+  currentTrajectoryIds = new Set(),
+  currentEfficiencyIds = new Set(),
   dynamicProtectedWindows = [],
 }) {
   if (!candidateLineage || typeof candidateLineage !== 'object') {
@@ -574,6 +585,37 @@ export function evaluateP4OverlapAndCausality({
 
   const overlaps = [];
   const futureKnowledgeLeaks = [];
+
+  // 0. Strict Candidate Pre-Registration Causality (`createdAt <= evalStartMs` AND `knownAt <= evalStartMs`)
+  let candKnownMs = Number.NaN;
+  if (candidateCreatedAt !== null && candidateCreatedAt !== undefined) {
+    if (!isStrictIsoP4(candidateCreatedAt)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const ccMs = Date.parse(candidateCreatedAt.trim());
+    if (ccMs > evalStartMs || ccMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'ResearcherVersion.createdAt',
+        refId: 'candidateVersion.createdAt',
+        knownAt: normIsoP4(candidateCreatedAt),
+        evalCoverageFrom,
+      });
+    }
+  }
+  if (candidateKnownAt !== null && candidateKnownAt !== undefined) {
+    if (!isStrictIsoP4(candidateKnownAt)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    candKnownMs = Date.parse(candidateKnownAt.trim());
+    if (candKnownMs > evalStartMs || candKnownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'ResearcherVersion.knownAt',
+        refId: 'candidateVersion.knownAt',
+        knownAt: normIsoP4(candidateKnownAt),
+        evalCoverageFrom,
+      });
+    }
+  }
 
   // 1. Check ProtectedWindowBoundary with 24h minimum purge floor on [evalStartMs, evalEffectiveEndMs]
   const dynCheck = windowViolatesDynamicBoundaries(
@@ -655,28 +697,32 @@ export function evaluateP4OverlapAndCausality({
     }
   }
 
-  // Helper to check a ValidationSplit interval against eval window
+  // Helper to check a ValidationSplit interval against eval window.
+  // Matches whenever EITHER split/source digest matches normSourceDigest OR split.datasetFamily matches datasetFamily!
   const checkSplitOverlap = (splitId, sourceKind, sourceRefId, knownSourceDigest = null) => {
-    const spDoc = splitById.get(splitId);
+    if (typeof splitId !== 'string' || !splitId.trim()) return { missing: true };
+    const spDoc = splitById.get(splitId.trim());
     if (!spDoc) return { missing: true };
     const sp = spDoc.properties ?? spDoc;
     const sFromMs = Date.parse(sp.rangeFrom ?? '');
     const sToMs = Date.parse(sp.rangeTo ?? '');
-    if (!Number.isFinite(sFromMs) || !Number.isFinite(sToMs)) return { missing: true };
+    if (!Number.isFinite(sFromMs) || !Number.isFinite(sToMs) || sFromMs >= sToMs) return { missing: true };
     const spDigest = typeof knownSourceDigest === 'string' && P4_SHA256_RE.test(knownSourceDigest.toLowerCase())
       ? knownSourceDigest.toLowerCase()
       : (typeof sp.evidenceDigest === 'string' && P4_SHA256_RE.test(sp.evidenceDigest.toLowerCase())
         ? sp.evidenceDigest.toLowerCase()
         : null);
-    const sameSourceOrFamily = spDigest
-      ? spDigest === normSourceDigest
-      : (Boolean(datasetFamily) && sp.datasetFamily === datasetFamily);
+    const sameSourceOrFamily = Boolean(
+      (spDigest && spDigest === normSourceDigest)
+      || (Boolean(datasetFamily) && sp.datasetFamily === datasetFamily),
+    );
     if (sameSourceOrFamily) {
-      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, sFromMs, sToMs, evalPurgeMs)) {
+      const priorEffEndMs = sToMs + evalHorizonMs;
+      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, sFromMs, priorEffEndMs, evalPurgeMs)) {
         overlaps.push({
           source: sourceKind,
           refId: sourceRefId,
-          splitId,
+          splitId: splitId.trim(),
           rangeFrom: sp.rangeFrom,
           rangeTo: sp.rangeTo,
         });
@@ -685,20 +731,35 @@ export function evaluateP4OverlapAndCausality({
     return { missing: false };
   };
 
-  // 5. Transitive check of referenced Studies
+  // 5. Transitive check of referenced Studies (mandatory knownAt + cross-family periodTo causality!)
   for (const stId of candidateLineage.studyRefs ?? []) {
     const stDoc = studyById.get(stId);
     if (!stDoc) {
       return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
     }
     const stp = stDoc.properties ?? stDoc;
-    if (isStrictIsoP4(stp.knownAt)) {
-      const stKnownMs = Date.parse(stp.knownAt.trim());
-      if (stKnownMs > evalStartMs || stKnownMs > decidedMs) {
+    if (!isStrictIsoP4(stp.knownAt)) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+    const stKnownMs = Date.parse(stp.knownAt.trim());
+    if (stKnownMs > evalStartMs || stKnownMs > decidedMs) {
+      futureKnowledgeLeaks.push({
+        kind: 'Study',
+        refId: stId,
+        knownAt: normIsoP4(stp.knownAt),
+        evalCoverageFrom,
+      });
+    }
+    if (stp.periodTo !== undefined && stp.periodTo !== null) {
+      const pToMs = Date.parse(stp.periodTo);
+      if (!Number.isFinite(pToMs)) {
+        return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+      }
+      if (pToMs > evalStartMs) {
         futureKnowledgeLeaks.push({
-          kind: 'Study',
+          kind: 'Study.periodTo',
           refId: stId,
-          knownAt: normIsoP4(stp.knownAt),
+          knownAt: normIsoP4(stp.periodTo),
           evalCoverageFrom,
         });
       }
@@ -708,7 +769,7 @@ export function evaluateP4OverlapAndCausality({
       const pToMs = Date.parse(stp.periodTo);
       if (Number.isFinite(pFromMs) && Number.isFinite(pToMs)) {
         if (!stp.datasetFamily || stp.datasetFamily === datasetFamily) {
-          if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, pFromMs, pToMs, evalPurgeMs)) {
+          if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, pFromMs, pToMs + evalHorizonMs, evalPurgeMs)) {
             overlaps.push({
               source: 'feedback_lineage_study',
               refId: stId,
@@ -721,7 +782,7 @@ export function evaluateP4OverlapAndCausality({
     }
   }
 
-  // 6. Transitive check of referenced FactorFactoryRuns
+  // 6. Transitive check of referenced FactorFactoryRuns (fail closed if train/innerDev split is missing or marked!)
   for (const runId of candidateLineage.factoryRunRefs ?? []) {
     const runDoc = factoryRunById.get(runId);
     if (!runDoc) {
@@ -740,11 +801,14 @@ export function evaluateP4OverlapAndCausality({
         evalCoverageFrom,
       });
     }
-    if (rp.trainSplitRef) checkSplitOverlap(rp.trainSplitRef, 'feedback_lineage_factory_run_train', runId, rp.sourceShardDigest);
-    if (rp.innerDevSplitRef) checkSplitOverlap(rp.innerDevSplitRef, 'feedback_lineage_factory_run_inner_dev', runId, rp.sourceShardDigest);
+    const trRes = checkSplitOverlap(rp.trainSplitRef, 'feedback_lineage_factory_run_train', runId, rp.sourceShardDigest);
+    const devRes = checkSplitOverlap(rp.innerDevSplitRef, 'feedback_lineage_factory_run_inner_dev', runId, rp.sourceShardDigest);
+    if (trRes.missing || devRes.missing) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
   }
 
-  // 7. Transitive check of referenced EvaluationReports
+  // 7. Transitive check of referenced EvaluationReports (require resolvable unmarked splitRef!)
   for (const repId of candidateLineage.evaluationReportRefs ?? []) {
     const repDoc = evalReportById.get(repId);
     if (!repDoc) {
@@ -763,19 +827,27 @@ export function evaluateP4OverlapAndCausality({
         evalCoverageFrom,
       });
     }
-    if (ep.splitRef) checkSplitOverlap(ep.splitRef, 'feedback_lineage_eval_report', repId, null);
+    const repSplitRes = checkSplitOverlap(ep.splitRef, 'feedback_lineage_eval_report', repId, null);
+    if (repSplitRes.missing) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
   }
 
-  // 8. Scan ALL prior unmarked FactorFactoryRuns & EvaluationReports on the SAME datasetSourceDigest (knownAt <= decidedMs)
+  // 8. Scan ALL prior unmarked FactorFactoryRuns & EvaluationReports on SAME datasetSourceDigest OR datasetFamily (knownAt <= decidedMs)
   for (const runDoc of allFactoryRuns ?? []) {
     const rp = runDoc?.properties ?? runDoc;
     const runId = runDoc?.ref?.id ?? rp?.factoryRunId ?? 'unknown';
-    if (!rp || typeof rp.sourceShardDigest !== 'string') continue;
-    if (rp.sourceShardDigest.trim().toLowerCase() !== normSourceDigest) continue;
+    if (!rp) continue;
+    const runDigest = typeof rp.sourceShardDigest === 'string' ? rp.sourceShardDigest.trim().toLowerCase() : '';
+    const matchesRun = runDigest === normSourceDigest || (Boolean(datasetFamily) && rp.datasetFamily === datasetFamily);
+    if (!matchesRun) continue;
     const rkMs = Date.parse(rp.knownAt ?? '');
     if (Number.isFinite(rkMs) && rkMs > decidedMs) continue;
-    if (rp.trainSplitRef) checkSplitOverlap(rp.trainSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
-    if (rp.innerDevSplitRef) checkSplitOverlap(rp.innerDevSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
+    const trRes = checkSplitOverlap(rp.trainSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
+    const devRes = checkSplitOverlap(rp.innerDevSplitRef, 'prior_factory_run_same_source', runId, rp.sourceShardDigest);
+    if (trRes.missing || devRes.missing) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
   }
 
   for (const repDoc of allEvalReports ?? []) {
@@ -785,11 +857,86 @@ export function evaluateP4OverlapAndCausality({
     const rkMs = Date.parse(ep.knownAt ?? '');
     if (Number.isFinite(rkMs) && rkMs > decidedMs) continue;
     const spDoc = splitById.get(ep.splitRef);
+    if (!spDoc) {
+      // If an unmarked EvaluationReport references a missing/marked split in this study/family, fail closed!
+      const stDoc = ep.studyRef ? studyById.get(ep.studyRef) : null;
+      const stFam = stDoc?.properties?.datasetFamily ?? stDoc?.datasetFamily ?? null;
+      if (Boolean(datasetFamily) && stFam === datasetFamily) {
+        return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+      }
+      continue;
+    }
     const sp = spDoc?.properties ?? spDoc;
-    if (!sp) continue;
     const spDigest = typeof sp.evidenceDigest === 'string' ? sp.evidenceDigest.trim().toLowerCase() : '';
-    if (spDigest !== normSourceDigest) continue;
-    checkSplitOverlap(ep.splitRef, 'prior_eval_report_same_source', repId, spDigest);
+    const matchesRep = spDigest === normSourceDigest || (Boolean(datasetFamily) && sp.datasetFamily === datasetFamily);
+    if (!matchesRep) continue;
+    const repRes = checkSplitOverlap(ep.splitRef, 'prior_eval_report_same_source', repId, spDigest || null);
+    if (repRes.missing) {
+      return { ok: false, reason: 'missing_independence_evidence', overlaps, futureKnowledgeLeaks };
+    }
+  }
+
+  // 9. Prior P4 ResearchTrajectory / ResearchEfficiency Reuse Guard:
+  //    Any prior trajectory/efficiency on the same datasetSourceDigest or datasetFamily completed/known
+  //    at or before candidate creation (`<= candKnownMs`) MUST NOT overlap the candidate's evalCoverage!
+  if (Number.isFinite(candKnownMs)) {
+    for (const trajDoc of allTrajectories ?? []) {
+      const tp = trajDoc?.properties ?? trajDoc;
+      const tid = trajDoc?.ref?.id ?? tp?.trajectoryId ?? '';
+      if (!tp || !tid || currentTrajectoryIds.has(tid)) continue;
+      const tDigest = typeof tp.datasetSourceDigest === 'string' ? tp.datasetSourceDigest.trim().toLowerCase() : '';
+      const matchesTraj = tDigest === normSourceDigest || (Boolean(datasetFamily) && tp.datasetFamily === datasetFamily);
+      if (!matchesTraj) continue;
+      const tCompMs = Date.parse(tp.completedAt ?? '');
+      const tKnownMs = Date.parse(tp.knownAt ?? '');
+      const earliestObsMs = Math.min(
+        Number.isFinite(tCompMs) ? tCompMs : Number.POSITIVE_INFINITY,
+        Number.isFinite(tKnownMs) ? tKnownMs : Number.POSITIVE_INFINITY,
+      );
+      if (earliestObsMs > candKnownMs) continue;
+      const tfMs = Date.parse(tp.evalLabelRangeFrom ?? '');
+      const ttMs = Date.parse(tp.evalLabelRangeTo ?? '');
+      if (!Number.isFinite(tfMs) || !Number.isFinite(ttMs)) continue;
+      const tEffEndMs = ttMs + (Number(tp.evalLabelHorizonHours ?? horizonHours) * 3600_000);
+      const tPurgeMs = Math.max(P4_MIN_PURGE_HOURS, Number(tp.evalPurgeHours ?? purgeHours)) * 3600_000;
+      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, tfMs, tEffEndMs, tPurgeMs)) {
+        overlaps.push({
+          source: 'prior_research_trajectory_reuse',
+          refId: tid,
+          rangeFrom: tp.evalLabelRangeFrom,
+          rangeTo: tp.evalLabelRangeTo,
+        });
+      }
+    }
+
+    for (const effDoc of allEfficiencies ?? []) {
+      const ep = effDoc?.properties ?? effDoc;
+      const eid = effDoc?.ref?.id ?? ep?.efficiencyId ?? '';
+      if (!ep || !eid || currentEfficiencyIds.has(eid)) continue;
+      const eDigest = typeof ep.datasetSourceDigest === 'string' ? ep.datasetSourceDigest.trim().toLowerCase() : '';
+      const matchesEff = eDigest === normSourceDigest || (Boolean(datasetFamily) && ep.datasetFamily === datasetFamily);
+      if (!matchesEff) continue;
+      const eEvalMs = Date.parse(ep.evaluatedAt ?? '');
+      const eKnownMs = Date.parse(ep.knownAt ?? '');
+      const earliestObsMs = Math.min(
+        Number.isFinite(eEvalMs) ? eEvalMs : Number.POSITIVE_INFINITY,
+        Number.isFinite(eKnownMs) ? eKnownMs : Number.POSITIVE_INFINITY,
+      );
+      if (earliestObsMs > candKnownMs) continue;
+      const efMs = Date.parse(ep.evalCoverageFrom ?? '');
+      const etMs = Date.parse(ep.evalCoverageTo ?? '');
+      if (!Number.isFinite(efMs) || !Number.isFinite(etMs)) continue;
+      const eEffEndMs = etMs + (Number(ep.evalLabelHorizonHours ?? horizonHours) * 3600_000);
+      const ePurgeMs = Math.max(P4_MIN_PURGE_HOURS, Number(ep.evalPurgeHours ?? purgeHours)) * 3600_000;
+      if (intervalsOverlapWithPurgeP4(evalStartMs, evalEffectiveEndMs, evalPurgeMs, efMs, eEffEndMs, ePurgeMs)) {
+        overlaps.push({
+          source: 'prior_research_efficiency_reuse',
+          refId: eid,
+          rangeFrom: ep.evalCoverageFrom,
+          rangeTo: ep.evalCoverageTo,
+        });
+      }
+    }
   }
 
   if (overlaps.length > 0) {
@@ -816,6 +963,59 @@ export function evaluateP4OverlapAndCausality({
   };
 }
 
+export function validateP4OverlapAuditJson(raw, {
+  verdict,
+  expectedDatasetSourceDigest,
+  expectedPurgeHours = P4_MIN_PURGE_HOURS,
+} = {}) {
+  if (typeof raw !== 'string' || raw.length < 2 || raw.length > 65536) {
+    return { ok: false, reason: 'invalid_overlap_audit_json' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'malformed_overlap_audit_json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'overlap_audit_must_be_object' };
+  }
+  if (verdict === 'adopt') {
+    if (parsed.nonOverlapping !== true) {
+      return { ok: false, reason: 'overlap_audit_nonOverlapping_must_be_true' };
+    }
+    if (parsed.causalityVerified !== true) {
+      return { ok: false, reason: 'overlap_audit_causalityVerified_must_be_true' };
+    }
+    const purgeVal = Number(parsed.purgeHoursVerified);
+    if (
+      typeof parsed.purgeHoursVerified !== 'number'
+      || !Number.isFinite(purgeVal)
+      || purgeVal < P4_MIN_PURGE_HOURS
+      || (Number.isFinite(expectedPurgeHours) && purgeVal > expectedPurgeHours)
+    ) {
+      return { ok: false, reason: 'overlap_audit_invalid_purgeHoursVerified' };
+    }
+    if (!Array.isArray(parsed.overlaps) || parsed.overlaps.length !== 0) {
+      return { ok: false, reason: 'overlap_audit_overlaps_must_be_empty_array' };
+    }
+    if (!Array.isArray(parsed.futureKnowledgeLeaks) || parsed.futureKnowledgeLeaks.length !== 0) {
+      return { ok: false, reason: 'overlap_audit_futureKnowledgeLeaks_must_be_empty_array' };
+    }
+    const normDigest = typeof parsed.datasetSourceDigest === 'string'
+      ? parsed.datasetSourceDigest.trim().toLowerCase()
+      : '';
+    if (!expectedDatasetSourceDigest || normDigest !== String(expectedDatasetSourceDigest).trim().toLowerCase()) {
+      return { ok: false, reason: 'overlap_audit_datasetSourceDigest_mismatch' };
+    }
+  }
+  return {
+    ok: true,
+    value: parsed,
+    canonicalJson: canonicalJsonBoundary(parsed),
+  };
+}
+
 export function evaluateP4AdoptionThresholds(baselineEff, candidateEff, thresholds = P4_ADOPTION_THRESHOLDS) {
   const bp = baselineEff?.properties ?? baselineEff;
   const cp = candidateEff?.properties ?? candidateEff;
@@ -833,9 +1033,17 @@ export function evaluateP4AdoptionThresholds(baselineEff, candidateEff, threshol
   const candYield = Number(cp.validYieldPerTrial);
   const baseWall = Number(bp.totalWallClockSeconds);
   const candWall = Number(cp.totalWallClockSeconds);
+  const candTrials = Number(cp.totalTrialsExecuted);
+  const candSeeds = Number(cp.seedCount);
 
-  if (![baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail, baseYield, candYield, baseWall, candWall].every((n) => Number.isFinite(n))) {
+  if (![baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail, baseYield, candYield, baseWall, candWall, candTrials, candSeeds].every((n) => Number.isFinite(n))) {
     return { ok: false, failures: ['non_finite_efficiency_metrics'] };
+  }
+  if (candSeeds < 1 || candTrials < candSeeds) {
+    failures.push(`insufficient_executed_trials:${candTrials}<${candSeeds}`);
+  }
+  if (!(candYield > 0)) {
+    failures.push(`candidate_valid_yield_non_positive:${candYield}`);
   }
   if (!(candNet > thresholds.minAbsoluteNetReturnBps)) {
     failures.push(`candidate_net_return_non_positive:${candNet}`);

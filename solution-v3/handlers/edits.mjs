@@ -2451,21 +2451,8 @@ export function createEdits({ domainRelations }) {
         };
 
         if (existing) {
-          const ep = existing.properties ?? {};
-          const sameReplay = (
-            ep.title === desiredProps.title
-            && (ep.parentVersionRef ?? null) === cleanParentRef
-            && ep.status === desiredProps.status
-            && ep.configDigest === desiredProps.configDigest
-            && ep.codeCommitSha === desiredProps.codeCommitSha
-            && ep.codeDigest === desiredProps.codeDigest
-            && ep.addressedDirectiveRefsJson === desiredProps.addressedDirectiveRefsJson
-            && ep.feedbackLineageJson === desiredProps.feedbackLineageJson
-            && ep.knownAt === desiredProps.knownAt
-            && ep.effectiveAt === desiredProps.effectiveAt
-            && ep.updatedAt === desiredProps.updatedAt
-          );
-          if (sameReplay) return;
+          // P0-1: Guard already verified exact idempotent replay; RegisterResearcherVersion never mutates an existing version!
+          return;
         }
 
         // Defense-in-depth Single-Active enforcement under the write lock
@@ -2473,29 +2460,17 @@ export function createEdits({ domainRelations }) {
           const existingFamilyVersions = await queryAll(graph, { type: 'ResearcherVersion' });
           for (const v of existingFamilyVersions) {
             const vid = v.ref?.id ?? v.properties?.versionId;
-            if (vid && vid !== cleanId && v.properties?.family === cleanFamily && v.properties?.status === 'active') {
-              throw new Error(`Conflict (409): family ${cleanFamily} already has active ResearcherVersion ${vid}`);
+            if (vid && vid !== cleanId && v.properties?.family === cleanFamily) {
+              throw new Error(`Conflict (409): family ${cleanFamily} already has ResearcherVersion ${vid}; cannot bootstrap active`);
             }
           }
         }
 
-        // Engine-native bi-temporal write: valid_from = normEffectiveAt (zero embedded history array!)
+        // Engine-native bi-temporal create: valid_from = normEffectiveAt (zero embedded history array, zero unbounded parent link!)
         if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
           await graph.ingestBatch([{ ref: versionRef, properties: desiredProps }], 'researcher-version', normEffectiveAt);
-        } else if (existing) {
-          await graph.edit(versionRef, existing.revision, desiredProps);
         } else {
           await graph.create(versionRef, desiredProps);
-        }
-
-        if (cleanParentRef) {
-          await replaceSingleLinkEdit(
-            graph,
-            'ResearcherVersionParent',
-            versionRef,
-            'parentVersion',
-            { type: 'ResearcherVersion', id: cleanParentRef },
-          );
         }
       });
     },

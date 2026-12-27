@@ -63,6 +63,7 @@ import {
   recomputeResearchEfficiencyFromTrajectories,
   validateAddressedDirectiveRefsJson,
   validateFeedbackLineageJson,
+  validateP4OverlapAuditJson,
   validateResearchTrajectoryCostAccountingJson,
   validateResearcherPolicySpecJson,
 } from './researcher-improvement-validator.mjs';
@@ -3668,7 +3669,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const effectiveMs = Date.parse(normEffectiveAt);
     const updatedMs = Date.parse(normUpdatedAt);
     const createdMs = Date.parse(normCreatedAt);
-    if (createdMs > knownMs || updatedMs < createdMs || effectiveMs < createdMs) return false;
+    // P0-5: Strict monotonic creation/knowledge/effective/updated ordering so knownAt can never exceed effectiveAt/updatedAt
+    if (createdMs > knownMs || knownMs > effectiveMs || effectiveMs > updatedMs) return false;
 
     const [allVersions, unmarkedSplits, unmarkedDirs] = await Promise.all([
       queryAll(objects, { type: 'ResearcherVersion' }),
@@ -3706,9 +3708,15 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     }
 
     const versionById = new Map();
+    const existingFamilyVersions = [];
     for (const v of allVersions) {
       const vid = v.ref?.id ?? v.properties?.versionId;
-      if (vid) versionById.set(vid, v);
+      if (vid) {
+        versionById.set(vid, v);
+        if (v.properties?.family === cleanFamily) {
+          existingFamilyVersions.push(v);
+        }
+      }
     }
 
     if (cleanParentRef) {
@@ -3717,12 +3725,14 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (parentDoc.properties?.family !== cleanFamily) return false;
     }
 
+    // P0-1: ResearcherVersion content & lifecycle are strictly immutable via RegisterResearcherVersion after creation!
+    // Existing versionId permits ONLY exact idempotent replay; ALL lifecycle transitions must go through RecordImprovementDecision!
     const existingDoc = versionById.get(cleanId) ?? null;
     if (existingDoc) {
       const ep = existingDoc.properties ?? {};
-      if (ep.family !== cleanFamily) return false;
-      const sameReplay = (
-        ep.title === title.trim()
+      return (
+        ep.family === cleanFamily
+        && ep.title === title.trim()
         && (ep.parentVersionRef ?? null) === cleanParentRef
         && ep.status === status
         && ep.configDigest === policyVerdict.configDigest
@@ -3732,24 +3742,34 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         && ep.feedbackLineageJson === lineageVerdict.canonicalJson
         && ep.knownAt === normKnownAt
         && ep.effectiveAt === normEffectiveAt
+        && ep.createdAt === normCreatedAt
         && ep.updatedAt === normUpdatedAt
       );
-      if (sameReplay) return true;
-      // Bi-temporal update/transition: effectiveAt & updatedAt must strictly advance!
-      const prevEffMs = Date.parse(ep.effectiveAt ?? '');
-      const prevUpdMs = Date.parse(ep.updatedAt ?? '');
-      const prevKnownMs = Date.parse(ep.knownAt ?? '');
-      if (!Number.isFinite(prevEffMs) || effectiveMs <= prevEffMs) return false;
-      if (!Number.isFinite(prevUpdMs) || updatedMs <= prevUpdMs) return false;
-      if (Number.isFinite(prevKnownMs) && knownMs < prevKnownMs) return false;
     }
 
+    // P0-1 & P0-2: Strict initial creation status & baseline zero-prior-feedback discipline:
+    // - status='active' is allowed ONLY when bootstrapping the very first version of an empty family
+    //   (existingFamilyVersions.length === 0, parentVersionRef == null, isBaselineZeroPriorFeedback === true).
+    // - Every subsequent version in that family MUST be created with status='candidate' ONLY and isBaselineZeroPriorFeedback === false.
+    const isZeroPrior = lineageVerdict.value.isBaselineZeroPriorFeedback === true;
+    if (existingFamilyVersions.length === 0) {
+      if (status === 'active') {
+        if (cleanParentRef !== null || !isZeroPrior) return false;
+      } else if (status === 'candidate') {
+        if (isZeroPrior) return false;
+      } else {
+        return false;
+      }
+    } else {
+      if (status !== 'candidate') return false;
+      if (isZeroPrior) return false;
+    }
+    if (cleanParentRef !== null && isZeroPrior) return false;
+
     // Single-Active Concurrency Invariant (re-evaluated serially under engine write lock):
-    // At most ONE ResearcherVersion per family may hold status === 'active'!
     if (status === 'active') {
-      for (const [vid, vDoc] of versionById.entries()) {
-        if (vid === cleanId) continue;
-        if (vDoc.properties?.family === cleanFamily && vDoc.properties?.status === 'active') {
+      for (const vDoc of existingFamilyVersions) {
+        if (vDoc.properties?.status === 'active') {
           return false;
         }
       }
@@ -3830,6 +3850,22 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     // Exact pre_all_costs identity (gross - fee - slippage == net, residual == 0)
     const costVerdict = validateResearchTrajectoryCostAccountingJson(costAccountingJson, netReturnBps);
     if (!costVerdict.ok) return false;
+
+    // P0-4: Zero-trial trajectory cannot carry fabricated non-zero PnL or non-error stopReason!
+    if (trialsExecuted === 0) {
+      if (
+        stopReason !== 'fail_closed_gate_error'
+        || costVerdict.value.grossReturnBps !== 0
+        || costVerdict.value.feeBps !== 0
+        || costVerdict.value.slippageBps !== 0
+        || costVerdict.value.totalCostBps !== 0
+        || costVerdict.value.netReturnBps !== 0
+        || netReturnBps !== 0
+        || orthogonalizedIncrementalNetBps !== 0
+      ) {
+        return false;
+      }
+    }
 
     const normFrom = new Date(Date.parse(evalLabelRangeFrom.trim())).toISOString();
     const normTo = new Date(Date.parse(evalLabelRangeTo.trim())).toISOString();
@@ -3918,6 +3954,22 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       || CONTAMINATED_REFS_RE_GUARD.test(textBlob)
       || textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)
     ) {
+      return false;
+    }
+
+    // P1-3: Resolve evalSplitRef against unmarked ValidationSplits and verify unmarked status, datasetFamily & exact window agreement!
+    const cleanEvalSplitRef = evalSplitRef.trim();
+    if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(cleanEvalSplitRef)) return false;
+    const evalSplitDoc = unmarkedSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === cleanEvalSplitRef);
+    if (!evalSplitDoc) return false;
+    const esp = evalSplitDoc.properties ?? {};
+    if (hasRestrictedMarkingGuard(esp)) return false;
+    if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(esp.role)) return false;
+    if (esp.datasetFamily && esp.datasetFamily !== cleanDatasetFamily) return false;
+    if (!esp.datasetFamily) return false;
+    const spFromMs = Date.parse(esp.rangeFrom ?? '');
+    const spToMs = Date.parse(esp.rangeTo ?? '');
+    if (!Number.isFinite(spFromMs) || !Number.isFinite(spToMs) || spFromMs !== fromMs || spToMs !== toMs) {
       return false;
     }
 
@@ -4041,6 +4093,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
     if (!recomp.ok) return false;
     const m = recomp.metrics;
+    // P0-4: Require at least 1 executed trial per seed (and every referenced trajectory has trialsExecuted >= 1)
+    if (m.totalTrialsExecuted < m.seedCount) return false;
+    if (trajDocs.some((d) => Number(d.properties?.trialsExecuted ?? 0) < 1)) return false;
     const tol = P4_ADOPTION_THRESHOLDS.metricDriftTolerance;
     if (seedCount !== m.seedCount) return false;
     if (totalTrialsExecuted !== m.totalTrialsExecuted) return false;
@@ -4203,6 +4258,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       unmarkedEvals,
       unmarkedDirs,
       allStudies,
+      allTrajectories,
+      allEfficiencies,
     ] = await Promise.all([
       tryRead(objects, { type: 'Study', id: cleanStudy }),
       tryRead(objects, baselineEfficiency),
@@ -4213,6 +4270,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       queryAll(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAll(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAll(objects, { type: 'Study' }),
+      queryAll(objects, { type: 'ResearchTrajectory' }),
+      queryAll(objects, { type: 'ResearchEfficiency' }),
     ]);
 
     if (!studyDoc || !baseEffDoc || !candEffDoc) return false;
@@ -4269,7 +4328,22 @@ export function createGuards({ machineryTransitions = {} } = {}) {
 
     const baseUpdMs = Date.parse(bvp.updatedAt ?? bvp.effectiveAt ?? '');
     const candUpdMs = Date.parse(cvp.updatedAt ?? cvp.effectiveAt ?? '');
-    if (!Number.isFinite(baseUpdMs) || !Number.isFinite(candUpdMs)) return false;
+    const baseKnownMs = Date.parse(bvp.knownAt ?? '');
+    const candKnownMs = Date.parse(cvp.knownAt ?? '');
+    const candCreatedMs = Date.parse(cvp.createdAt ?? '');
+    if (
+      !Number.isFinite(baseUpdMs)
+      || !Number.isFinite(candUpdMs)
+      || !Number.isFinite(baseKnownMs)
+      || !Number.isFinite(candKnownMs)
+      || !Number.isFinite(candCreatedMs)
+    ) {
+      return false;
+    }
+    // P0-5: Neither baseline nor candidate may have knownAt > decidedAt (prevents bricking ResolveActiveResearcherVersion!)
+    if (baseKnownMs > decidedMs || candKnownMs > decidedMs || candCreatedMs > decidedMs) {
+      return false;
+    }
 
     if (verdict === 'adopt') {
       if (bvp.status !== 'active' || cvp.status !== 'candidate') return false;
@@ -4338,12 +4412,28 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
 
+    // P1-2: Semantic validation of overlapAuditJson (for adopt, rejects empty {} or contradictory audit claims!)
+    const auditSchemaVerdict = validateP4OverlapAuditJson(overlapAuditJson, {
+      verdict,
+      expectedDatasetSourceDigest: candEffP.datasetSourceDigest,
+      expectedPurgeHours: Number(candEffP.evalPurgeHours),
+    });
+    if (!auditSchemaVerdict.ok) return false;
+
     // For verdict === 'adopt', enforce ALL strict independence, anti-overlap, anti-future-knowledge & threshold gates!
     if (verdict === 'adopt') {
+      // P0-3: Candidate MUST be created & known before the unseen evaluation window opened!
+      const evalStartMs = Date.parse(candEffP.evalCoverageFrom ?? '');
+      if (!Number.isFinite(evalStartMs) || candCreatedMs > evalStartMs || candKnownMs > evalStartMs) {
+        return false;
+      }
+
       const baseLineage = validateFeedbackLineageJson(bvp.feedbackLineageJson, { requireCompleteForAdoption: false });
       const candLineage = validateFeedbackLineageJson(cvp.feedbackLineageJson, { requireCompleteForAdoption: true });
       const candDirRefs = validateAddressedDirectiveRefsJson(cvp.addressedDirectiveRefsJson);
       if (!baseLineage.ok || !candLineage.ok || !candDirRefs.ok) return false;
+      // P0-2 defense-in-depth: an adopted candidate over an existing baseline can NEVER claim isBaselineZeroPriorFeedback!
+      if (candLineage.value.isBaselineZeroPriorFeedback === true) return false;
 
       const studyById = new Map(allStudies.map((s) => [s.ref?.id ?? s.properties?.studyId, s]));
       const factoryRunById = new Map(allFactoryRuns.map((r) => [r.ref?.id ?? r.properties?.factoryRunId, r]));
@@ -4354,6 +4444,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const overlapVerdict = evaluateP4OverlapAndCausality({
         candidateLineage: candLineage.value,
         candidateAddressedDirectiveRefs: candDirRefs.refs,
+        candidateCreatedAt: cvp.createdAt,
+        candidateKnownAt: cvp.knownAt,
         evalCoverageFrom: candEffP.evalCoverageFrom,
         evalCoverageTo: candEffP.evalCoverageTo,
         evalLabelHorizonHours: candEffP.evalLabelHorizonHours,
@@ -4368,6 +4460,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         directiveById,
         allFactoryRuns,
         allEvalReports: unmarkedEvals,
+        allTrajectories,
+        allEfficiencies,
+        currentTrajectoryIds: new Set([...baseTrajIds, ...candTrajIds]),
+        currentEfficiencyIds: new Set([baselineEfficiency.id, candidateEfficiency.id]),
         dynamicProtectedWindows: boundaryRes.windows,
       });
       if (!overlapVerdict.ok) return false;

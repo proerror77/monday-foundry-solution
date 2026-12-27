@@ -1229,6 +1229,7 @@
       "type": "ResearcherVersion",
       "title": "研究策略双时态版本视图",
       "properties": [
+        "parentVersionRef",
         "family",
         "status",
         "policySpecJson",
@@ -1242,10 +1243,7 @@
         "createdAt",
         "updatedAt"
       ],
-      "links": [
-        "parentVersion",
-        "childVersions"
-      ],
+      "links": [],
       "actions": []
     },
     {

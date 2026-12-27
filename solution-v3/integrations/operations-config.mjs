@@ -456,11 +456,11 @@ export function buildV3OperationsSpec() {
       type: 'ResearcherVersion',
       title: '研究策略双时态版本视图',
       properties: [
-        'family', 'status', 'policySpecJson', 'configDigest',
+        'parentVersionRef', 'family', 'status', 'policySpecJson', 'configDigest',
         'codeCommitSha', 'codeDigest', 'addressedDirectiveRefsJson', 'feedbackLineageJson',
         'knownAt', 'effectiveAt', 'createdAt', 'updatedAt',
       ],
-      links: ['parentVersion', 'childVersions'],
+      links: [],
       actions: [],
     },
     {

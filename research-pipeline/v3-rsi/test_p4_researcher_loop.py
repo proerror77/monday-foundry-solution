@@ -287,7 +287,12 @@ class TestP4ResearcherLoop(unittest.TestCase):
                     if fn == "ResolveActiveResearcherVersion":
                         resp = {"value": active_state}
                     elif fn == "QueryResearcherImprovementStatus":
-                        resp = {"value": {"nextRoundPolicyDigest": active_state["configDigest"]}}
+                        resp = {
+                            "value": {
+                                "nextRoundPolicyDigest": active_state["configDigest"],
+                                "activeVersion": {"versionId": active_state["versionId"]},
+                            }
+                        }
                     else:
                         self.send_response(404)
                         self.end_headers()
@@ -346,6 +351,91 @@ class TestP4ResearcherLoop(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_p2_2_tight_budget_pre_eval_overhead_never_exceeds_caps_and_version_mismatch_fails(self) -> None:
+        protocol, _ = p4.load_frozen_protocol()
+        tight_protocol = json.loads(json.dumps(protocol))
+        tight_protocol["equalBudgetCaps"]["cpuSecondsCapPerSeed"] = 0.25
+        tight_protocol["equalBudgetCaps"]["wallClockSecondsCapPerSeed"] = 0.35
+        traj = p4.execute_synthetic_seed_round(
+            policy_spec=V1_GOOD_POLICY,
+            protocol=tight_protocol,
+            benchmark_id="p4-synth-tight",
+            seed="p4-synth-seed-101",
+            prior_cumulative_trials=0,
+            researcher_version_ref="gov:researcher:r28:v1-good",
+            study_ref="gov:study:p4-synth",
+            dataset_family="synth-p4-family",
+            dataset_source_digest=SYNTH_SOURCE_DIGEST,
+            dataset_source_uri="artifact://synthetic/p4-unseen-v1.parquet",
+            eval_split_ref="gov:split:p4-unseen",
+            eval_label_range_from="2026-07-01T00:00:00.000Z",
+            eval_label_range_to="2026-07-15T00:00:00.000Z",
+            eval_label_horizon_hours=24.0,
+            eval_purge_hours=24.0,
+            trajectory_id="gov:traj:tight-cap",
+            started_at="2026-07-16T00:00:00.000Z",
+            completed_at="2026-07-16T00:05:00.000Z",
+            known_at="2026-07-16T00:06:00.000Z",
+        )
+        self.assertLessEqual(traj["cpuSecondsUsed"], 0.25)
+        self.assertLessEqual(traj["wallClockSecondsUsed"], 0.35)
+        self.assertIn(traj["stopReason"], ("budget_exhausted", "wall_timeout"))
+
+        # Status activeVersion.versionId mismatch against ResolveActiveResearcherVersion must fail closed!
+        mismatch_digest = p4.compute_config_digest(V1_GOOD_POLICY)
+
+        class MismatchHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                fn = body["function"]
+                if fn == "ResolveActiveResearcherVersion":
+                    resp = {"value": {"versionId": "gov:researcher:r28:v1-a", "policySpecJson": p4.canonical_json(V1_GOOD_POLICY), "configDigest": mismatch_digest}}
+                else:
+                    resp = {"value": {"nextRoundPolicyDigest": mismatch_digest, "activeVersion": {"versionId": "gov:researcher:r28:v1-b"}}}
+                encoded = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        srv = HTTPServer(("127.0.0.1", 0), MismatchHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with self.assertRaisesRegex(ValueError, "status_and_resolver_version_id_mismatch"):
+                p4.run_live_next_round(
+                    foundry_url=f"http://127.0.0.1:{srv.server_port}",
+                    token="tok",
+                    organization="monday",
+                    ontology="MondayV3",
+                    family="r28_factor_researcher",
+                    as_of="2026-07-20T00:00:00.000Z",
+                    study_ref="gov:study:p4-synth",
+                    dataset_family="synth-p4-family",
+                    benchmark_id="p4-synth-bench-1",
+                    dataset_source_digest=SYNTH_SOURCE_DIGEST,
+                    dataset_source_uri="artifact://synthetic/p4-unseen-v1.parquet",
+                    eval_split_ref="gov:split:p4-unseen",
+                    eval_label_range_from="2026-07-01T00:00:00.000Z",
+                    eval_label_range_to="2026-07-15T00:00:00.000Z",
+                    eval_label_horizon_hours=24.0,
+                    eval_purge_hours=24.0,
+                    seed="p4-synth-seed-101",
+                    prior_cumulative_trials=0,
+                    trajectory_id="gov:traj:mismatch-id",
+                    started_at="2026-07-16T00:00:00.000Z",
+                    completed_at="2026-07-16T00:05:00.000Z",
+                    known_at="2026-07-16T00:06:00.000Z",
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.10.0 compiles cleanly with 29 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.11.0 compiles cleanly with 36 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
   assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.11.0']);
   assert.notEqual(model.document.id, v2.id);
@@ -63,7 +63,7 @@ test('MondayV3 3.10.0 compiles cleanly with 29 orthogonal business objects (+ Sc
 
   // 36 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun + ResearcherVersion + ResearchTrajectory + ResearchEfficiency + ImprovementDecision) + 1 OntologyScenario + 5 Machinery ProcessLogs = 42 total objectTypes
   assert.equal(model.document.objectTypes.length, 42);
-  assert.equal(model.document.linkTypes.length, 95, 'MondayV3 must have exactly 95 bounded linkTypes (no unbounded FactorVersionFactor, FactorFactoryRunSplit, HistoricalDataSource, or P4 ResearcherVersion fan-out)');
+  assert.equal(model.document.linkTypes.length, 94, 'MondayV3 must have exactly 94 bounded linkTypes (no unbounded FactorVersionFactor, FactorFactoryRunSplit, HistoricalDataSource, or ResearcherVersionParent fan-out)');
   assert.ok(model.objects.has('HistoricalDataSource'));
   assert.ok(model.links.has('OperationalReviewHistoricalDataSource'));
   assert.ok(model.objects.has('Factor'));
@@ -531,6 +531,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
     'ResearchEfficiency.researcherVersionRef',
     'ResearchTrajectory.factoryRunRef',
     'ResearchTrajectory.researcherVersionRef',
+    'ResearcherVersion.parentVersionRef',
   ]);
   for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket', 'FactorVersionFactor', 'FactorFactoryRunTrainSplit', 'FactorFactoryRunInnerDevSplit']) {
     assert.equal(model.links.has(fanOutLink), false, `${fanOutLink} must remain excluded from LinkTypes`);
@@ -1363,8 +1364,7 @@ test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog sche
   assert.ok(model.implements('ResearchEfficiency', 'EvidenceBacked'));
   assert.ok(model.implements('ImprovementDecision', 'EvidenceBacked'));
   assert.ok(model.implements('ImprovementDecision', 'Reviewable'));
-  assert.ok(model.links.has('ResearcherVersionParent'));
-  assert.equal(model.links.get('ResearcherVersionParent')?.from.cardinality, 'one');
+  assert.equal(model.links.has('ResearcherVersionParent'), false, 'P1-1: ResearcherVersion.parentVersionRef must stay scalar history key with zero unbounded childVersions reverse fan-out');
   assert.ok(model.links.has('ResearchTrajectoryStudy'));
   assert.ok(model.links.has('ResearchEfficiencyStudy'));
   assert.ok(model.links.has('ImprovementDecisionStudy'));
@@ -1372,6 +1372,7 @@ test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog sche
   assert.ok(model.links.has('ImprovementDecisionCandEff'));
   assert.ok(model.links.has('OperationalReviewImprovementDecision'));
   for (const forbiddenLink of [
+    'ResearcherVersionParent',
     'ResearchTrajectoryVersion',
     'ResearchTrajectoryFactoryRun',
     'ResearchEfficiencyVersion',

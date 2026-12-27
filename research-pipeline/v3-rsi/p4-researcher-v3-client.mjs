@@ -2,7 +2,7 @@
 // Strictly synthetic/in-memory Gate-1 only: ZERO real market data reads, ZERO external network I/O.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -217,10 +217,12 @@ export async function runIsolatedP4Gate1ContractProof({
   const priorDirId = 'gov:dir:p4-synth-prior-lesson';
   const futureDirId = 'gov:dir:p4-synth-future-lesson';
   const sealedSplitId = 'gov:split:p4-synth-sealed-holdout';
+  const unseenJulySplitId = 'gov:split:p4-unseen-july';
+  const nextRoundSplitId = 'gov:split:p4-next-round';
   const boundaryId = 'gov:boundary:p4-synth-gate1-dataset';
   const benchmarkId = 'p4-synth-unseen-bench-v1';
 
-  // 0. Seed Study, unmarked prior directive, unmarked future directive, sealed holdout split, and active ProtectedWindowBoundary
+  // 0. Seed Study, unmarked synthetic eval ValidationSplits (P1-3), unmarked prior/future directives, sealed holdout split, and active ProtectedWindowBoundary
   await research.apply('CreateStudy', {
     studyId,
     title: 'P4 Gate-1 Synthetic Researcher Self-Improvement Study',
@@ -266,6 +268,36 @@ export async function runIsolatedP4Gate1ContractProof({
     knownAt: '2026-06-01T00:00:00.000Z',
   });
 
+  await research.apply('RegisterValidationSplit', {
+    splitId: unseenJulySplitId,
+    title: 'P4 Synthetic Unseen Eval Split (July 1..15)',
+    studyRef: studyId,
+    datasetFamily,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: '2026-07-01T00:00:00.000Z',
+    rangeTo: '2026-07-15T00:00:00.000Z',
+    rule: 'Unmarked synthetic non-overlapping eval window (>=24h purge clear of sealed holdout)',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: '2026-06-20T00:00:00.000Z',
+  });
+
+  await research.apply('RegisterValidationSplit', {
+    splitId: nextRoundSplitId,
+    title: 'P4 Synthetic Next-Round Live Split (July 20..Aug 05)',
+    studyRef: studyId,
+    datasetFamily,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: '2026-07-20T00:00:00.000Z',
+    rangeTo: '2026-08-05T00:00:00.000Z',
+    rule: 'Unmarked synthetic next-round window clear of sealed holdout',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: '2026-06-20T00:00:00.000Z',
+  });
+
   await evaluator.apply('CreateLearningDirective', {
     directiveId: priorDirId,
     title: 'P4 Synthetic Prior Directive (Known before unseen window)',
@@ -290,136 +322,14 @@ export async function runIsolatedP4Gate1ContractProof({
     markings: [],
   });
 
-  // 1. ENGINE BI-TEMPORAL HISTORY > 32 TRANSITIONS (35 transitions, ZERO statusLedgerJson array!)
-  const histFamily = 'p4_bitemporal_35_family';
-  const histVerId = 'gov:researcher:p4-bitemp:v-hist';
-  const histBaseMs = Date.parse('2026-06-05T00:00:00.000Z');
-  const histTimestamps = [];
-  const histDigests = [];
-  for (let i = 1; i <= 35; i += 1) {
-    const ts = new Date(histBaseMs + i * 60_000).toISOString();
-    const policy = {
-      policySchema: 'monday.v3.researcher_policy.v1',
-      strategyMode: `bitemporal_step_${i}`,
-      iteration: i,
-    };
-    const policyJson = canonicalJsonBoundary(policy);
-    const cfgDigest = computeResearcherConfigDigest(policyJson);
-    const status = i === 35 ? 'active' : (i % 2 === 1 ? 'active' : 'retired');
-    await evaluator.apply('RegisterResearcherVersion', {
-      versionId: histVerId,
-      title: `Bi-Temporal History Version Step ${i}`,
-      family: histFamily,
-      status,
-      policySpecJson: policyJson,
-      configDigest: cfgDigest,
-      codeCommitSha: COMMIT_SHA_A,
-      codeDigest: CODE_DIGEST_A,
-      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
-      feedbackLineageJson: JSON.stringify({
-        datasetFamily,
-        isBaselineZeroPriorFeedback: true,
-        studyRefs: [],
-        factoryRunRefs: [],
-        evaluationReportRefs: [],
-        directiveRefs: [],
-        consumedIntervals: [],
-      }),
-      knownAt: new Date(histBaseMs + 60_000).toISOString(),
-      effectiveAt: ts,
-      createdAt: new Date(histBaseMs + 60_000).toISOString(),
-      updatedAt: ts,
-    });
-    histTimestamps.push(ts);
-    histDigests.push(cfgDigest);
-  }
-
-  // Exact PIT asOf historical reconstruction at step 1, step 15, step 34, and latest (step 35)
-  // with 100% raw JSON bit-for-bit parity across operator, research-agent, and independent-evaluator!
-  for (const stepIdx of [0, 14, 33, 34]) {
-    const queryTs = new Date(Date.parse(histTimestamps[stepIdx]) + 15_000).toISOString();
-    const [opSt, resSt, evSt] = await Promise.all([
-      operator.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
-      research.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
-      evaluator.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
-    ]);
-    assert.equal(JSON.stringify(opSt), JSON.stringify(resSt), `PIT parity operator==research at step ${stepIdx + 1}`);
-    assert.equal(JSON.stringify(opSt), JSON.stringify(evSt), `PIT parity operator==evaluator at step ${stepIdx + 1}`);
-    assert.equal(opSt.versions.length, 1);
-    assert.equal(opSt.versions[0].configDigest, histDigests[stepIdx], `Exact bi-temporal configDigest at step ${stepIdx + 1}`);
-    const parsedPol = JSON.parse(opSt.versions[0].policySpecJson);
-    assert.equal(parsedPol.iteration, stepIdx + 1, `Exact bi-temporal iteration=${stepIdx + 1} with 0 future leakage`);
-  }
-
-  // 2. SINGLE-ACTIVE CONCURRENCY GUARD (parallel RegisterResearcherVersion trying to activate 2 versions in same family)
-  const concFamily = 'p4_concurrency_family';
-  const concPolicyA = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'conc_a' });
-  const concPolicyB = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'conc_b' });
-  const concLineage = JSON.stringify({
-    datasetFamily,
-    isBaselineZeroPriorFeedback: true,
-    studyRefs: [],
-    factoryRunRefs: [],
-    evaluationReportRefs: [],
-    directiveRefs: [],
-    consumedIntervals: [],
+  const makeValidOverlapAudit = (srcDigest = UNSEEN_SOURCE_DIGEST) => JSON.stringify({
+    nonOverlapping: true,
+    causalityVerified: true,
+    purgeHoursVerified: 24,
+    overlaps: [],
+    futureKnowledgeLeaks: [],
+    datasetSourceDigest: srcDigest,
   });
-  const concTs = '2026-06-15T00:00:00.000Z';
-  const concResults = await Promise.allSettled([
-    evaluator.apply('RegisterResearcherVersion', {
-      versionId: 'gov:researcher:p4-conc:a',
-      title: 'Concurrent Active A',
-      family: concFamily,
-      status: 'active',
-      policySpecJson: concPolicyA,
-      configDigest: computeResearcherConfigDigest(concPolicyA),
-      codeCommitSha: COMMIT_SHA_A,
-      codeDigest: CODE_DIGEST_A,
-      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
-      feedbackLineageJson: concLineage,
-      knownAt: concTs,
-      effectiveAt: concTs,
-    }),
-    operator.apply('RegisterResearcherVersion', {
-      versionId: 'gov:researcher:p4-conc:b',
-      title: 'Concurrent Active B',
-      family: concFamily,
-      status: 'active',
-      policySpecJson: concPolicyB,
-      configDigest: computeResearcherConfigDigest(concPolicyB),
-      codeCommitSha: COMMIT_SHA_A,
-      codeDigest: CODE_DIGEST_A,
-      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
-      feedbackLineageJson: concLineage,
-      knownAt: concTs,
-      effectiveAt: concTs,
-    }),
-  ]);
-  const concFulfilled = concResults.filter((r) => r.status === 'fulfilled');
-  const concRejected = concResults.filter((r) => r.status === 'rejected');
-  assert.equal(concFulfilled.length, 1, 'Exactly 1 concurrent active registration must succeed');
-  assert.equal(concRejected.length, 1, 'Exactly 1 concurrent active registration must fail');
-  assert.equal(concRejected[0].reason?.status, 409, 'Single-active conflict must return HTTP 409');
-  const resolvedConc = await research.call('ResolveActiveResearcherVersion', {
-    family: concFamily,
-    asOf: '2026-06-15T01:00:00.000Z',
-    datasetFamily,
-  });
-  assert.ok(['gov:researcher:p4-conc:a', 'gov:researcher:p4-conc:b'].includes(resolvedConc.versionId));
-
-  // 3. MAIN LIFECYCLE SETUP + NEGATIVE ANTI-OVERLAP / ANTI-FUTURE / MISSING-EVIDENCE / UNEQUAL-BUDGET / SUB-THRESHOLD TESTS
-  const mainFamily = 'r28_synth_researcher';
-  const v0Id = 'gov:researcher:r28-synth:v0';
-  const v1BadId = 'gov:researcher:r28-synth:v1-bad';
-  const v1GoodId = 'gov:researcher:r28-synth:v1-good';
-  const v1OverlapId = 'gov:researcher:r28-synth:v1-overlap';
-  const v1FutureId = 'gov:researcher:r28-synth:v1-future';
-  const v1MissingId = 'gov:researcher:r28-synth:v1-missing-lineage';
-  const v1Race2Id = 'gov:researcher:r28-synth:v1-race2';
-
-  const v0PolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v0);
-  const v1BadPolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v1Bad);
-  const v1GoodPolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v1Good);
 
   const cleanPriorLineage = JSON.stringify({
     datasetFamily,
@@ -441,7 +351,227 @@ export async function runIsolatedP4Gate1ContractProof({
     latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
   });
 
-  // Register v0 (active)
+  const zeroPriorLineage = JSON.stringify({
+    datasetFamily,
+    isBaselineZeroPriorFeedback: true,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [],
+    consumedIntervals: [],
+  });
+
+  // 1. ENGINE BI-TEMPORAL HISTORY > 32 GOVERNED TRANSITIONS (36 transitions = 18 adopt + 18 rollback cycles via RecordImprovementDecision, ZERO statusLedgerJson array!)
+  const histFamily = 'p4_bitemporal_36_family';
+  const histV0Id = 'gov:researcher:p4-bitemp:v0';
+  const histV0PolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v0);
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: histV0Id,
+    title: 'Bi-Temporal 36-Transition Baseline v0',
+    family: histFamily,
+    status: 'active',
+    policySpecJson: histV0PolicyJson,
+    configDigest: computeResearcherConfigDigest(histV0PolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage,
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  });
+
+  const recordSingleSeedHistEff = async (verId, pol, tag) => {
+    const t = runPythonSyntheticSeed({
+      policySpec: pol,
+      benchmarkId: 'p4-synth-hist36-bench',
+      seed: seeds[0],
+      priorCumulativeTrials: 0,
+      researcherVersionRef: verId,
+      studyRef: studyId,
+      datasetFamily,
+      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+      datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
+      evalSplitRef: unseenJulySplitId,
+      evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
+      evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      trajectoryId: `gov:traj:hist36-${tag}`,
+      startedAt: '2026-07-16T01:00:00.000Z',
+      completedAt: '2026-07-16T01:05:00.000Z',
+      knownAt: '2026-07-16T01:06:00.000Z',
+    }).trajectory;
+    await research.apply('RecordResearchTrajectory', t);
+    const effInput = buildEfficiencyInput({
+      efficiencyId: `gov:eff:hist36-${tag}`,
+      title: `Hist36 Eff ${tag}`,
+      studyRef: studyId,
+      researcherVersionRef: verId,
+      baselineVersionRef: verId === histV0Id ? undefined : histV0Id,
+      datasetFamily,
+      benchmarkId: 'p4-synth-hist36-bench',
+      frozenProtocolDigest,
+      trajectories: [t],
+      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      evaluatedAt: '2026-07-16T02:00:00.000Z',
+      knownAt: '2026-07-16T02:01:00.000Z',
+    });
+    await evaluator.apply('RecordResearchEfficiency', effInput);
+    return effInput.efficiencyId;
+  };
+
+  const histV0EffId = await recordSingleSeedHistEff(histV0Id, SYNTH_POLICIES.v0, 'v0');
+  const histBaseMs = Date.parse('2026-07-17T00:00:00.000Z');
+  const histCheckpoints = [];
+  for (let k = 1; k <= 18; k += 1) {
+    const candId = `gov:researcher:p4-bitemp:v${k}`;
+    const candPol = { ...SYNTH_POLICIES.v1Good, cycle: k };
+    const candPolJson = canonicalJsonBoundary(candPol);
+    await evaluator.apply('RegisterResearcherVersion', {
+      versionId: candId,
+      title: `Bi-Temporal 36-Transition Candidate v${k}`,
+      family: histFamily,
+      parentVersionRef: histV0Id,
+      status: 'candidate',
+      policySpecJson: candPolJson,
+      configDigest: computeResearcherConfigDigest(candPolJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: cleanPriorLineage,
+      createdAt: '2026-06-22T00:00:00.000Z',
+      knownAt: '2026-06-22T00:00:00.000Z',
+      effectiveAt: '2026-06-22T00:00:00.000Z',
+      updatedAt: '2026-06-22T00:00:00.000Z',
+    });
+    const candEffId = await recordSingleSeedHistEff(candId, candPol, `v${k}`);
+    const adoptTs = new Date(histBaseMs + ((k * 2 - 1) * 60_000)).toISOString();
+    const rollbackTs = new Date(histBaseMs + ((k * 2) * 60_000)).toISOString();
+    await evaluator.apply('RecordImprovementDecision', {
+      decisionId: `gov:dec:hist36-adopt-${k}`,
+      title: `Hist36 Governed Adopt ${k}`,
+      studyRef: studyId,
+      family: histFamily,
+      datasetFamily,
+      benchmarkId: 'p4-synth-hist36-bench',
+      frozenProtocolDigest,
+      baselineVersionRef: histV0Id,
+      candidateVersionRef: candId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: histV0EffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: candEffId },
+      verdict: 'adopt',
+      rationale: `Governed bi-temporal adopt cycle ${k}`,
+      overlapAuditJson: makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST),
+      decidedAt: adoptTs,
+      knownAt: adoptTs,
+    });
+    histCheckpoints.push({ step: k * 2 - 1, ts: adoptTs, expectedActiveId: candId, expectedV0Status: 'retired' });
+    await evaluator.apply('RecordImprovementDecision', {
+      decisionId: `gov:dec:hist36-rollback-${k}`,
+      title: `Hist36 Governed Rollback ${k}`,
+      studyRef: studyId,
+      family: histFamily,
+      datasetFamily,
+      benchmarkId: 'p4-synth-hist36-bench',
+      frozenProtocolDigest,
+      baselineVersionRef: histV0Id,
+      candidateVersionRef: candId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: histV0EffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: candEffId },
+      verdict: 'rollback',
+      rationale: `Governed bi-temporal rollback cycle ${k}`,
+      overlapAuditJson: makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST),
+      decidedAt: rollbackTs,
+      knownAt: rollbackTs,
+    });
+    histCheckpoints.push({ step: k * 2, ts: rollbackTs, expectedActiveId: histV0Id, expectedV0Status: 'active' });
+  }
+
+  // Exact PIT asOf historical reconstruction at governed transitions #1, #15, #34, and #36 (>32!)
+  // with 100% raw JSON bit-for-bit parity across operator, research-agent, and independent-evaluator!
+  for (const cpIdx of [0, 14, 33, 35]) {
+    const cp = histCheckpoints[cpIdx];
+    const queryTs = new Date(Date.parse(cp.ts) + 15_000).toISOString();
+    const [opSt, resSt, evSt] = await Promise.all([
+      operator.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
+      research.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
+      evaluator.call('QueryResearcherImprovementStatus', { family: histFamily, asOf: queryTs, datasetFamily }),
+    ]);
+    assert.equal(JSON.stringify(opSt), JSON.stringify(resSt), `PIT parity operator==research at governed step ${cp.step}`);
+    assert.equal(JSON.stringify(opSt), JSON.stringify(evSt), `PIT parity operator==evaluator at governed step ${cp.step}`);
+    assert.equal(opSt.activeVersion?.versionId, cp.expectedActiveId, `Exact bi-temporal active version at governed step ${cp.step}`);
+    const v0Snap = opSt.versions.find((v) => v.versionId === histV0Id);
+    assert.equal(v0Snap?.status, cp.expectedV0Status, `Exact bi-temporal v0 status at governed step ${cp.step}`);
+    assert.equal(v0Snap?.statusLedgerJson, undefined, 'Zero embedded statusLedgerJson array');
+  }
+
+  // 2. SINGLE-ACTIVE CONCURRENCY GUARD (parallel RegisterResearcherVersion trying to bootstrap 2 active versions in same empty family)
+  const concFamily = 'p4_concurrency_family';
+  const concPolicyA = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'conc_a' });
+  const concPolicyB = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'conc_b' });
+  const concTs = '2026-06-15T00:00:00.000Z';
+  const concResults = await Promise.allSettled([
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: 'gov:researcher:p4-conc:a',
+      title: 'Concurrent Active A',
+      family: concFamily,
+      status: 'active',
+      policySpecJson: concPolicyA,
+      configDigest: computeResearcherConfigDigest(concPolicyA),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      knownAt: concTs,
+      effectiveAt: concTs,
+    }),
+    operator.apply('RegisterResearcherVersion', {
+      versionId: 'gov:researcher:p4-conc:b',
+      title: 'Concurrent Active B',
+      family: concFamily,
+      status: 'active',
+      policySpecJson: concPolicyB,
+      configDigest: computeResearcherConfigDigest(concPolicyB),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      knownAt: concTs,
+      effectiveAt: concTs,
+    }),
+  ]);
+  const concFulfilled = concResults.filter((r) => r.status === 'fulfilled');
+  const concRejected = concResults.filter((r) => r.status === 'rejected');
+  assert.equal(concFulfilled.length, 1, 'Exactly 1 concurrent active registration must succeed');
+  assert.equal(concRejected.length, 1, 'Exactly 1 concurrent active registration must fail');
+  assert.equal(concRejected[0].reason?.status, 409, 'Single-active conflict must return HTTP 409');
+  const resolvedConc = await research.call('ResolveActiveResearcherVersion', {
+    family: concFamily,
+    asOf: '2026-06-15T01:00:00.000Z',
+    datasetFamily,
+  });
+  assert.ok(['gov:researcher:p4-conc:a', 'gov:researcher:p4-conc:b'].includes(resolvedConc.versionId));
+
+  // 3. MAIN LIFECYCLE SETUP + ALL ROUND-1 ADVERSARIAL ATTACK REGRESSIONS (ATTACK_1A..6 + P1-3)
+  const mainFamily = 'r28_synth_researcher';
+  const v0Id = 'gov:researcher:r28-synth:v0';
+  const v1BadId = 'gov:researcher:r28-synth:v1-bad';
+  const v1GoodId = 'gov:researcher:r28-synth:v1-good';
+  const v1OverlapId = 'gov:researcher:r28-synth:v1-overlap';
+  const v1FutureId = 'gov:researcher:r28-synth:v1-future';
+  const v1RetroId = 'gov:researcher:r28-synth:v1-retroactive';
+  const v1MissingId = 'gov:researcher:r28-synth:v1-missing-lineage';
+  const v1Race2Id = 'gov:researcher:r28-synth:v1-race2';
+
+  const v0PolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v0);
+  const v1BadPolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v1Bad);
+  const v1GoodPolicyJson = canonicalJsonBoundary(SYNTH_POLICIES.v1Good);
+
+  // Register v0 (active bootstrap)
   await evaluator.apply('RegisterResearcherVersion', {
     versionId: v0Id,
     title: 'Synthetic Researcher v0 Baseline',
@@ -452,20 +582,105 @@ export async function runIsolatedP4Gate1ContractProof({
     codeCommitSha: COMMIT_SHA_A,
     codeDigest: CODE_DIGEST_A,
     addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
-    feedbackLineageJson: JSON.stringify({
-      datasetFamily,
-      isBaselineZeroPriorFeedback: true,
-      studyRefs: [],
-      factoryRunRefs: [],
-      evaluationReportRefs: [],
-      directiveRefs: [],
-      consumedIntervals: [],
-    }),
+    feedbackLineageJson: zeroPriorLineage,
+    createdAt: '2026-06-21T00:00:00.000Z',
     knownAt: '2026-06-21T00:00:00.000Z',
     effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
   });
 
-  // Register candidates v1_bad, v1_good, v1_overlap, v1_future, v1_missing, v1_race2
+  // P0-1 Live Docker ATTACK_1A: Silent active policy mutation via RegisterResearcherVersion -> HTTP 409!
+  const maliciousPolJson = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 'UNVETTED_MALICIOUS_POLICY' });
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: v0Id,
+      title: 'Synthetic Researcher v0 Baseline',
+      family: mainFamily,
+      status: 'active',
+      policySpecJson: maliciousPolJson,
+      configDigest: computeResearcherConfigDigest(maliciousPolJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      createdAt: '2026-06-21T00:00:00.000Z',
+      knownAt: '2026-06-21T00:00:00.000Z',
+      effectiveAt: '2026-06-21T01:00:00.000Z',
+      updatedAt: '2026-06-21T01:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-1 Live Docker ATTACK_1A: Silent active policy mutation via RegisterResearcherVersion must fail closed 409',
+  );
+
+  // P0-1 Live Docker ATTACK_1B: 2-step retire-then-activate swap via RegisterResearcherVersion -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: v0Id,
+      title: 'Synthetic Researcher v0 Baseline',
+      family: mainFamily,
+      status: 'retired',
+      policySpecJson: v0PolicyJson,
+      configDigest: computeResearcherConfigDigest(v0PolicyJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      createdAt: '2026-06-21T00:00:00.000Z',
+      knownAt: '2026-06-21T00:00:00.000Z',
+      effectiveAt: '2026-06-21T02:00:00.000Z',
+      updatedAt: '2026-06-21T02:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-1 Live Docker ATTACK_1B: Retiring active version via RegisterResearcherVersion must fail closed 409',
+  );
+
+  // P0-2 Live Docker ATTACK_2: Non-baseline candidate spoofing isBaselineZeroPriorFeedback=true -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: 'gov:researcher:r28-synth:v1-attack2-spoof',
+      title: 'ATTACK_2 Spoofed Zero-Prior Candidate',
+      family: mainFamily,
+      parentVersionRef: v0Id,
+      status: 'candidate',
+      policySpecJson: v1GoodPolicyJson,
+      configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: '[]',
+      feedbackLineageJson: zeroPriorLineage,
+      createdAt: '2026-06-22T00:00:00.000Z',
+      knownAt: '2026-06-22T00:00:00.000Z',
+      effectiveAt: '2026-06-22T00:00:00.000Z',
+      updatedAt: '2026-06-22T00:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-2 Live Docker ATTACK_2: Spoofing isBaselineZeroPriorFeedback=true on non-baseline candidate must fail closed 409',
+  );
+
+  // P0-5 Live Docker ATTACK_5: Candidate with future knownAt > effectiveAt -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: 'gov:researcher:r28-synth:v1-attack5-future-knownat',
+      title: 'ATTACK_5 Future knownAt Candidate',
+      family: mainFamily,
+      parentVersionRef: v0Id,
+      status: 'candidate',
+      policySpecJson: v1GoodPolicyJson,
+      configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: cleanPriorLineage,
+      createdAt: '2026-06-22T00:00:00.000Z',
+      knownAt: '2026-08-20T00:00:00.000Z',
+      effectiveAt: '2026-06-22T00:00:00.000Z',
+      updatedAt: '2026-06-22T00:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-5 Live Docker ATTACK_5: Candidate with knownAt > effectiveAt must fail closed 409',
+  );
+
+  // Register candidates v1_bad, v1_good, v1_overlap, v1_future, v1_retroactive, v1_missing, v1_race2
   await evaluator.apply('RegisterResearcherVersion', {
     versionId: v1BadId,
     title: 'Synthetic Researcher v1 Bad Candidate',
@@ -478,8 +693,10 @@ export async function runIsolatedP4Gate1ContractProof({
     codeDigest: CODE_DIGEST_A,
     addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
     feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-06-22T00:00:00.000Z',
     knownAt: '2026-06-22T00:00:00.000Z',
     effectiveAt: '2026-06-22T00:00:00.000Z',
+    updatedAt: '2026-06-22T00:00:00.000Z',
   });
 
   await evaluator.apply('RegisterResearcherVersion', {
@@ -494,8 +711,10 @@ export async function runIsolatedP4Gate1ContractProof({
     codeDigest: CODE_DIGEST_A,
     addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
     feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-06-22T01:00:00.000Z',
     knownAt: '2026-06-22T01:00:00.000Z',
     effectiveAt: '2026-06-22T01:00:00.000Z',
+    updatedAt: '2026-06-22T01:00:00.000Z',
   });
 
   await evaluator.apply('RegisterResearcherVersion', {
@@ -510,8 +729,10 @@ export async function runIsolatedP4Gate1ContractProof({
     codeDigest: CODE_DIGEST_A,
     addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
     feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-06-22T01:05:00.000Z',
     knownAt: '2026-06-22T01:05:00.000Z',
     effectiveAt: '2026-06-22T01:05:00.000Z',
+    updatedAt: '2026-06-22T01:05:00.000Z',
   });
 
   // Candidate whose feedback lineage consumed 1464..2159-style window overlapping evalCoverage!
@@ -545,8 +766,10 @@ export async function runIsolatedP4Gate1ContractProof({
       }],
       latestFeedbackKnownAt: '2026-06-30T00:00:00.000Z',
     }),
+    createdAt: '2026-06-30T01:00:00.000Z',
     knownAt: '2026-06-30T01:00:00.000Z',
     effectiveAt: '2026-06-30T01:00:00.000Z',
+    updatedAt: '2026-06-30T01:00:00.000Z',
   });
 
   // Candidate referencing a directive known AFTER evalCoverageFrom (future knowledge leak!)
@@ -578,8 +801,29 @@ export async function runIsolatedP4Gate1ContractProof({
       }],
       latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
     }),
-    knownAt: '2026-07-10T01:00:00.000Z',
-    effectiveAt: '2026-07-10T01:00:00.000Z',
+    createdAt: '2026-06-22T01:30:00.000Z',
+    knownAt: '2026-06-22T01:30:00.000Z',
+    effectiveAt: '2026-06-22T01:30:00.000Z',
+    updatedAt: '2026-06-22T01:30:00.000Z',
+  });
+
+  // P0-3 ATTACK_3C: Retroactive candidate created AFTER eval window closed (2026-08-15)
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: v1RetroId,
+    title: 'ATTACK_3C Post-Eval Created Candidate',
+    family: mainFamily,
+    parentVersionRef: v0Id,
+    status: 'candidate',
+    policySpecJson: v1GoodPolicyJson,
+    configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: cleanPriorLineage,
+    createdAt: '2026-08-15T00:00:00.000Z',
+    knownAt: '2026-08-15T00:00:00.000Z',
+    effectiveAt: '2026-08-15T00:00:00.000Z',
+    updatedAt: '2026-08-15T00:00:00.000Z',
   });
 
   // Candidate with empty/missing provenance lineage evidence (not baseline zero-prior!)
@@ -603,8 +847,10 @@ export async function runIsolatedP4Gate1ContractProof({
       directiveRefs: [],
       consumedIntervals: [],
     }),
+    createdAt: '2026-06-22T02:00:00.000Z',
     knownAt: '2026-06-22T02:00:00.000Z',
     effectiveAt: '2026-06-22T02:00:00.000Z',
+    updatedAt: '2026-06-22T02:00:00.000Z',
   });
 
   // 4A. LIVE NEXT-ROUND QUERY-DRIVEN RUN #1 (v0 active, NO version flag!)
@@ -620,7 +866,7 @@ export async function runIsolatedP4Gate1ContractProof({
     benchmarkId,
     datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
     datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
-    evalSplitRef: 'gov:split:p4-unseen-july',
+    evalSplitRef: unseenJulySplitId,
     evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
     evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
     evalLabelHorizonHours: 24,
@@ -634,6 +880,64 @@ export async function runIsolatedP4Gate1ContractProof({
   });
   assert.equal(liveRun1.resolvedVersionId, v0Id, 'Live Round 1 must resolve v0 with zero hardcoded version flag');
   assert.equal(liveRun1.policyStrategyMode, 'v0_naive_baseline');
+
+  // P0-4 Live Docker ATTACK_4: Zero-trial trajectory with fabricated +999 bps net return -> HTTP 409!
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...liveRun1.trajectory,
+      trajectoryId: 'gov:traj:p4-attack4-zero-trials',
+      trialsExecuted: 0,
+      validCount: 0,
+      falsifiedCount: 0,
+      preEvalEliminatedCount: 0,
+      repeatedFailureCount: 0,
+      cpuSecondsUsed: 0,
+      wallClockSecondsUsed: 0,
+      costAccountingJson: JSON.stringify({
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 999,
+        feeBps: 0,
+        slippageBps: 0,
+        totalCostBps: 0,
+        netReturnBps: 999,
+        residualBps: 0,
+      }),
+      netReturnBps: 999,
+      orthogonalizedIncrementalNetBps: 999,
+      cumulativeTrialsDenominator: 0,
+    }),
+    (err) => err.status === 409,
+    'P0-4 Live Docker ATTACK_4: Zero-trial fabricated +999 bps trajectory must fail closed 409',
+  );
+
+  // P1-3 Live Docker: Missing, marked SEALED_HOLDOUT, and window-mismatched evalSplitRef -> ALL HTTP 409!
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...liveRun1.trajectory,
+      trajectoryId: 'gov:traj:p4-p13-missing-split',
+      evalSplitRef: 'gov:split:does-not-exist',
+    }),
+    (err) => err.status === 409,
+    'P1-3 Live Docker: Missing evalSplitRef must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...liveRun1.trajectory,
+      trajectoryId: 'gov:traj:p4-p13-sealed-split',
+      evalSplitRef: sealedSplitId,
+    }),
+    (err) => err.status === 409,
+    'P1-3 Live Docker: Marked SEALED_HOLDOUT evalSplitRef must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...liveRun1.trajectory,
+      trajectoryId: 'gov:traj:p4-p13-mismatch-window',
+      evalLabelRangeFrom: '2026-07-02T00:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P1-3 Live Docker: Window-mismatched evalSplitRef must fail closed 409',
+  );
 
   // Helper to record synthetic trajectories & efficiency for a candidate across all 3 equal-budget seeds
   const recordSeedSuite = async ({ versionRef, policySpec, prefix, baseTrials = 0, overrideTrialsPlanned = null }) => {
@@ -650,7 +954,7 @@ export async function runIsolatedP4Gate1ContractProof({
         datasetFamily,
         datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
         datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
-        evalSplitRef: 'gov:split:p4-unseen-july',
+        evalSplitRef: unseenJulySplitId,
         evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
         evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
         evalLabelHorizonHours: 24,
@@ -695,6 +999,7 @@ export async function runIsolatedP4Gate1ContractProof({
   const race2Suite = await recordSeedSuite({ versionRef: v1Race2Id, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-race2' });
   const overlapSuite = await recordSeedSuite({ versionRef: v1OverlapId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-overlap' });
   const futureSuite = await recordSeedSuite({ versionRef: v1FutureId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-future' });
+  const retroSuite = await recordSeedSuite({ versionRef: v1RetroId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-retro' });
   const missingSuite = await recordSeedSuite({ versionRef: v1MissingId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-missing' });
   const unequalSuite = await recordSeedSuite({
     versionRef: v1GoodId,
@@ -703,8 +1008,8 @@ export async function runIsolatedP4Gate1ContractProof({
     overrideTrialsPlanned: 12,
   });
 
-  // Verify ALL 6 negative adoption rejections (HTTP 409):
-  const overlapAuditOkJson = JSON.stringify({ nonOverlapping: true, purgeHoursVerified: 24, causalityVerified: true });
+  // Verify ALL negative adoption rejections (HTTP 409):
+  const overlapAuditOkJson = makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST);
 
   // Neg 1: Overlapping evalCoverage / feedback lineage -> adopt rejected 409
   await assert.rejects(
@@ -752,6 +1057,30 @@ export async function runIsolatedP4Gate1ContractProof({
     }),
     (err) => err.status === 409,
     'Future knowledge adopt must fail closed 409',
+  );
+
+  // Neg 2b (P0-3 Live Docker ATTACK_3C): Post-eval-created candidate (createdAt=Aug 15) adopted on past July window -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-attack3c',
+      title: 'Neg ATTACK_3C Retroactive Candidate Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1RetroId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: retroSuite.effId },
+      verdict: 'adopt',
+      rationale: 'Must be rejected because candidate created after eval window opened',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-08-20T00:00:00.000Z',
+      knownAt: '2026-08-20T00:01:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-3 Live Docker ATTACK_3C: Post-eval-created candidate adopt must fail closed 409',
   );
 
   // Neg 3: Missing independence/lineage evidence -> adopt rejected 409
@@ -826,6 +1155,35 @@ export async function runIsolatedP4Gate1ContractProof({
     'Sub-threshold/non-positive candidate adopt must fail closed 409',
   );
 
+  // Neg 6 (P1-2 Live Docker ATTACK_6): Empty {} or contradictory overlapAuditJson on adopt -> HTTP 409!
+  for (const badAudit of [
+    '{}',
+    JSON.stringify({ nonOverlapping: false, causalityVerified: true, purgeHoursVerified: 24, overlaps: ['contradictory'], futureKnowledgeLeaks: [], datasetSourceDigest: UNSEEN_SOURCE_DIGEST }),
+  ]) {
+    await assert.rejects(
+      evaluator.apply('RecordImprovementDecision', {
+        decisionId: 'gov:dec:p4-neg-attack6',
+        title: 'Neg ATTACK_6 Contradictory overlapAuditJson',
+        studyRef: studyId,
+        family: mainFamily,
+        datasetFamily,
+        benchmarkId,
+        frozenProtocolDigest,
+        baselineVersionRef: v0Id,
+        candidateVersionRef: v1GoodId,
+        baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+        candidateEfficiency: { type: 'ResearchEfficiency', id: goodSuite.effId },
+        verdict: 'adopt',
+        rationale: 'Must be rejected for contradictory overlapAuditJson',
+        overlapAuditJson: badAudit,
+        decidedAt: '2026-07-16T03:00:00.000Z',
+        knownAt: '2026-07-16T03:01:00.000Z',
+      }),
+      (err) => err.status === 409,
+      'P1-2 Live Docker ATTACK_6: Contradictory or empty overlapAuditJson adopt must fail closed 409',
+    );
+  }
+
   // 4B. UNFORCED REJECT of v1_bad -> next-round live runner STILL resolves & runs v0!
   await evaluator.apply('RecordImprovementDecision', {
     decisionId: 'gov:dec:p4-reject-v1-bad',
@@ -858,17 +1216,17 @@ export async function runIsolatedP4Gate1ContractProof({
     benchmarkId,
     datasetSourceDigest: SECOND_UNSEEN_SOURCE_DIGEST,
     datasetSourceUri: 'artifact://synthetic/p4-unseen-next-round.parquet',
-    evalSplitRef: 'gov:split:p4-next-round',
-    evalLabelRangeFrom: '2026-07-02T00:00:00.000Z',
-    evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+    evalSplitRef: nextRoundSplitId,
+    evalLabelRangeFrom: '2026-07-20T00:00:00.000Z',
+    evalLabelRangeTo: '2026-08-05T00:00:00.000Z',
     evalLabelHorizonHours: 24,
     evalPurgeHours: 24,
     seed: seeds[1],
     priorCumulativeTrials: 8,
     trajectoryId: 'gov:traj:p4-live-round-2-after-reject',
-    startedAt: '2026-07-16T03:35:00.000Z',
-    completedAt: '2026-07-16T03:40:00.000Z',
-    knownAt: '2026-07-16T03:41:00.000Z',
+    startedAt: '2026-08-06T03:35:00.000Z',
+    completedAt: '2026-08-06T03:40:00.000Z',
+    knownAt: '2026-08-06T03:41:00.000Z',
   });
   assert.equal(liveRunAfterReject.resolvedVersionId, v0Id, 'After reject of v1_bad, live next-round runner MUST still execute v0');
 
@@ -934,17 +1292,17 @@ export async function runIsolatedP4Gate1ContractProof({
     benchmarkId,
     datasetSourceDigest: SECOND_UNSEEN_SOURCE_DIGEST,
     datasetSourceUri: 'artifact://synthetic/p4-unseen-next-round.parquet',
-    evalSplitRef: 'gov:split:p4-next-round',
-    evalLabelRangeFrom: '2026-07-02T00:00:00.000Z',
-    evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+    evalSplitRef: nextRoundSplitId,
+    evalLabelRangeFrom: '2026-07-20T00:00:00.000Z',
+    evalLabelRangeTo: '2026-08-05T00:00:00.000Z',
     evalLabelHorizonHours: 24,
     evalPurgeHours: 24,
     seed: seeds[1],
     priorCumulativeTrials: 16,
     trajectoryId: 'gov:traj:p4-live-round-3-after-adopt',
-    startedAt: '2026-07-16T04:35:00.000Z',
-    completedAt: '2026-07-16T04:40:00.000Z',
-    knownAt: '2026-07-16T04:41:00.000Z',
+    startedAt: '2026-08-06T04:35:00.000Z',
+    completedAt: '2026-08-06T04:40:00.000Z',
+    knownAt: '2026-08-06T04:41:00.000Z',
   });
   assert.equal(liveRunAfterAdopt.resolvedVersionId, adoptedWinnerId, 'After adopt, live next-round runner MUST switch to adopted v1');
   assert.equal(liveRunAfterAdopt.policyStrategyMode, 'v1_ontology_guided');
@@ -986,17 +1344,17 @@ export async function runIsolatedP4Gate1ContractProof({
     benchmarkId,
     datasetSourceDigest: SECOND_UNSEEN_SOURCE_DIGEST,
     datasetSourceUri: 'artifact://synthetic/p4-unseen-next-round.parquet',
-    evalSplitRef: 'gov:split:p4-next-round',
-    evalLabelRangeFrom: '2026-07-02T00:00:00.000Z',
-    evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+    evalSplitRef: nextRoundSplitId,
+    evalLabelRangeFrom: '2026-07-20T00:00:00.000Z',
+    evalLabelRangeTo: '2026-08-05T00:00:00.000Z',
     evalLabelHorizonHours: 24,
     evalPurgeHours: 24,
     seed: seeds[2],
     priorCumulativeTrials: 24,
     trajectoryId: 'gov:traj:p4-live-round-4-after-rollback',
-    startedAt: '2026-07-16T05:35:00.000Z',
-    completedAt: '2026-07-16T05:40:00.000Z',
-    knownAt: '2026-07-16T05:41:00.000Z',
+    startedAt: '2026-08-06T05:35:00.000Z',
+    completedAt: '2026-08-06T05:40:00.000Z',
+    knownAt: '2026-08-06T05:41:00.000Z',
   });
   assert.equal(liveRunAfterRollback.resolvedVersionId, v0Id, 'After rollback, live next-round runner MUST revert to v0');
   assert.equal(liveRunAfterRollback.policyStrategyMode, 'v0_naive_baseline');
@@ -1008,6 +1366,287 @@ export async function runIsolatedP4Gate1ContractProof({
   assert.equal(pitBeforeAdopt.versionId, v0Id);
   assert.equal(pitDuringAdopt.versionId, adoptedWinnerId);
   assert.equal(pitAfterRollback.versionId, v0Id);
+
+  // 4E. POST-ROLLBACK LIVE DOCKER REGRESSIONS FOR ATTACK_1B (rolled_back revival) + ATTACK_3D + ATTACK_3B + ATTACK_3A
+  const waitApplied = async (batchId) => {
+    for (let i = 0; i < 60; i += 1) {
+      const st = await operator.service('index_status', { id: batchId });
+      if (st.state === 'applied') return;
+      assert.notEqual(st.state, 'failed', `Stream batch failed: ${JSON.stringify(st)}`);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for stream batch ${batchId} to apply`);
+  };
+
+  // ATTACK_1B (rolled_back revival via RegisterResearcherVersion) -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: adoptedWinnerId,
+      title: 'Attempt Revive Rolled-Back Version via RegisterResearcherVersion',
+      family: mainFamily,
+      parentVersionRef: v0Id,
+      status: 'active',
+      policySpecJson: v1GoodPolicyJson,
+      configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: cleanPriorLineage,
+      createdAt: '2026-06-22T01:00:00.000Z',
+      knownAt: '2026-06-22T01:00:00.000Z',
+      effectiveAt: '2026-07-16T05:45:00.000Z',
+      updatedAt: '2026-07-16T05:45:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-1 Live Docker ATTACK_1B: Reviving rolled_back version via RegisterResearcherVersion must fail closed 409',
+  );
+
+  // ATTACK_3D (Live Docker): Cross-family Study with periodTo > evalCoverageFrom -> HTTP 409!
+  const attack3dStudyId = 'gov:study:p4-attack3d-future-period';
+  await research.apply('CreateStudy', {
+    studyId: attack3dStudyId,
+    title: 'ATTACK_3D Cross-Family Study with Future periodTo',
+    owner: 'research-agent',
+    paradigm: 'trend_alpha',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    problem: 'Synthetic cross-family future periodTo probe',
+    targetMetric: 'net_return_bps',
+    targetThreshold: 1.0,
+    datasetFamily: 'other_synth_market',
+    periodFrom: '2026-06-01T00:00:00.000Z',
+    periodTo: '2026-07-10T00:00:00.000Z',
+    knownAt: '2026-06-20T00:00:00.000Z',
+  });
+  const v1Attack3dId = 'gov:researcher:r28-synth:v1-attack3d';
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: v1Attack3dId,
+    title: 'ATTACK_3D Cross-Family Future Study Candidate',
+    family: mainFamily,
+    parentVersionRef: v0Id,
+    status: 'candidate',
+    policySpecJson: v1GoodPolicyJson,
+    configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: JSON.stringify({
+      datasetFamily,
+      isBaselineZeroPriorFeedback: false,
+      studyRefs: [attack3dStudyId],
+      factoryRunRefs: [],
+      evaluationReportRefs: [],
+      directiveRefs: [priorDirId],
+      consumedIntervals: [{
+        datasetSourceDigest: PRIOR_SOURCE_DIGEST,
+        rangeFrom: '2026-06-01T00:00:00.000Z',
+        rangeTo: '2026-06-15T00:00:00.000Z',
+        labelHorizonHours: 24,
+        purgeHours: 24,
+        knownAt: '2026-06-20T00:00:00.000Z',
+      }],
+      latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+    }),
+    createdAt: '2026-06-22T02:10:00.000Z',
+    knownAt: '2026-06-22T02:10:00.000Z',
+    effectiveAt: '2026-06-22T02:10:00.000Z',
+    updatedAt: '2026-06-22T02:10:00.000Z',
+  });
+  const attack3dSuite = await recordSeedSuite({ versionRef: v1Attack3dId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-attack3d' });
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-attack3d',
+      title: 'Neg ATTACK_3D Cross-Family Future Study.periodTo Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1Attack3dId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: attack3dSuite.effId },
+      verdict: 'adopt',
+      rationale: 'Must be rejected for cross-family Study.periodTo > evalCoverageFrom',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T05:50:00.000Z',
+      knownAt: '2026-07-16T05:50:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-3 Live Docker ATTACK_3D: Cross-family Study with periodTo > evalCoverageFrom must fail closed 409',
+  );
+
+  // ATTACK_3B (Live Docker): Lineage EvaluationReport pointing to marked SEALED_HOLDOUT split -> HTTP 409!
+  const attack3bReportId = 'src:eval:p4-attack3b-marked-split';
+  const attack3bBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'p4-attack3b-stream',
+    observedAt: '2026-06-20T00:00:00.000Z',
+    batchId: `p4-attack3b-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: attack3bReportId,
+      properties: {
+        reportId: attack3bReportId,
+        title: 'ATTACK_3B Report on Marked SEALED_HOLDOUT Split',
+        studyRef: attack3dStudyId,
+        splitRef: sealedSplitId,
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        knownAt: '2026-06-20T00:00:00.000Z',
+        metrics: { tradeCount: 10, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 10, netReturnBps: 8, meanNetBps: 8 },
+        costBreakdown: { venueFeeBps: 1, slippageBps: 1, totalCostBps: 2, coverage: 'complete' },
+        evidenceDigest: 'e'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await waitApplied(attack3bBatch.id);
+  const v1Attack3bId = 'gov:researcher:r28-synth:v1-attack3b';
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: v1Attack3bId,
+    title: 'ATTACK_3B Marked-Split Lineage Candidate',
+    family: mainFamily,
+    parentVersionRef: v0Id,
+    status: 'candidate',
+    policySpecJson: v1GoodPolicyJson,
+    configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: JSON.stringify({
+      datasetFamily,
+      isBaselineZeroPriorFeedback: false,
+      studyRefs: [studyId],
+      factoryRunRefs: [],
+      evaluationReportRefs: [attack3bReportId],
+      directiveRefs: [priorDirId],
+      consumedIntervals: [{
+        datasetSourceDigest: PRIOR_SOURCE_DIGEST,
+        rangeFrom: '2026-06-01T00:00:00.000Z',
+        rangeTo: '2026-06-15T00:00:00.000Z',
+        labelHorizonHours: 24,
+        purgeHours: 24,
+        knownAt: '2026-06-20T00:00:00.000Z',
+      }],
+      latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+    }),
+    createdAt: '2026-06-22T02:20:00.000Z',
+    knownAt: '2026-06-22T02:20:00.000Z',
+    effectiveAt: '2026-06-22T02:20:00.000Z',
+    updatedAt: '2026-06-22T02:20:00.000Z',
+  });
+  const attack3bSuite = await recordSeedSuite({ versionRef: v1Attack3bId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-attack3b' });
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-attack3b',
+      title: 'Neg ATTACK_3B Marked Split in EvaluationReport Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1Attack3bId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: attack3bSuite.effId },
+      verdict: 'adopt',
+      rationale: 'Must be rejected for marked SEALED_HOLDOUT splitRef in lineage EvaluationReport',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T05:52:00.000Z',
+      knownAt: '2026-07-16T05:52:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-3 Live Docker ATTACK_3B: Lineage EvaluationReport referencing marked SEALED_HOLDOUT split must fail closed 409',
+  );
+
+  // ATTACK_3A (Live Docker): EvaluationReport with mismatched evidenceDigest overlapping on same datasetFamily -> HTTP 409!
+  const attack3aReportId = 'src:eval:p4-attack3a-digest-mismatch';
+  const attack3aBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'p4-attack3a-stream',
+    observedAt: '2026-06-20T00:00:00.000Z',
+    batchId: `p4-attack3a-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: attack3aReportId,
+      properties: {
+        reportId: attack3aReportId,
+        title: 'ATTACK_3A Overlapping Split with Mismatched Digest',
+        studyRef: studyId,
+        splitRef: unseenJulySplitId,
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        knownAt: '2026-06-20T00:00:00.000Z',
+        metrics: { tradeCount: 10, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 10, netReturnBps: 8, meanNetBps: 8 },
+        costBreakdown: { venueFeeBps: 1, slippageBps: 1, totalCostBps: 2, coverage: 'complete' },
+        evidenceDigest: 'f'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await waitApplied(attack3aBatch.id);
+  const v1Attack3aId = 'gov:researcher:r28-synth:v1-attack3a';
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: v1Attack3aId,
+    title: 'ATTACK_3A Mismatched-Digest Overlap Candidate',
+    family: mainFamily,
+    parentVersionRef: v0Id,
+    status: 'candidate',
+    policySpecJson: v1GoodPolicyJson,
+    configDigest: computeResearcherConfigDigest(v1GoodPolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: JSON.stringify({
+      datasetFamily,
+      isBaselineZeroPriorFeedback: false,
+      studyRefs: [studyId],
+      factoryRunRefs: [],
+      evaluationReportRefs: [attack3aReportId],
+      directiveRefs: [priorDirId],
+      consumedIntervals: [{
+        datasetSourceDigest: PRIOR_SOURCE_DIGEST,
+        rangeFrom: '2026-06-01T00:00:00.000Z',
+        rangeTo: '2026-06-15T00:00:00.000Z',
+        labelHorizonHours: 24,
+        purgeHours: 24,
+        knownAt: '2026-06-20T00:00:00.000Z',
+      }],
+      latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+    }),
+    createdAt: '2026-06-22T02:30:00.000Z',
+    knownAt: '2026-06-22T02:30:00.000Z',
+    effectiveAt: '2026-06-22T02:30:00.000Z',
+    updatedAt: '2026-06-22T02:30:00.000Z',
+  });
+  const attack3aSuite = await recordSeedSuite({ versionRef: v1Attack3aId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-attack3a' });
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-attack3a',
+      title: 'Neg ATTACK_3A Mismatched-Digest Split Overlap Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1Attack3aId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: attack3aSuite.effId },
+      verdict: 'adopt',
+      rationale: 'Must be rejected for same-datasetFamily overlapping EvaluationReport split despite mismatched evidenceDigest',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T05:54:00.000Z',
+      knownAt: '2026-07-16T05:54:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-3 Live Docker ATTACK_3A: EvaluationReport overlapping on same datasetFamily with mismatched digest must fail closed 409',
+  );
 
   // 5. RBAC & MAC ZERO-TAINT CHECKS
   // research-agent denied 403 on evaluator-only actions
@@ -1022,7 +1661,7 @@ export async function runIsolatedP4Gate1ContractProof({
       codeCommitSha: COMMIT_SHA_A,
       codeDigest: CODE_DIGEST_A,
       addressedDirectiveRefsJson: '[]',
-      feedbackLineageJson: concLineage,
+      feedbackLineageJson: cleanPriorLineage,
       knownAt: '2026-07-16T06:00:00.000Z',
       effectiveAt: '2026-07-16T06:00:00.000Z',
     }),
@@ -1100,9 +1739,9 @@ export async function runIsolatedP4Gate1ContractProof({
   return {
     schema: 'monday.v3.p4_gate1_synthetic_contract_proof.v1',
     isSyntheticContractFixture: true,
-    bitemporalTransitionsVerified: 35,
+    bitemporalTransitionsVerified: 36,
     singleActiveConcurrencyVerified: true,
-    antiOverlapAndCausalityRejectionsVerified: 5,
+    antiOverlapAndCausalityRejectionsVerified: 10,
     lifecycleRejectAdoptRollbackVerified: true,
     rbacAndMacZeroTaintVerified: true,
     rawJsonParityVerified: true,

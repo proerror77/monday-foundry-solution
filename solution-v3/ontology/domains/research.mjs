@@ -439,7 +439,7 @@ export const researchDomain = domain(
     entity('ResearcherVersion', '研究策略版本', '受治理的研究智能体策略配置与代码版本（启用 Foundry 引擎原生双时态历史 bitemporal=true，严禁内嵌 statusLedgerJson 历史数组，支持无限次状态流转与回滚及精确 PIT asOf 截面重建，同 family 写锁下至多 1 个 active 版本）', {
       id: 'versionId',
       bitemporal: true,
-      parentVersionRef: ref('ResearcherVersion', 'childVersions', '父研究策略版本指针（O(1) 单值有界父指针，零无界反向扇出）', 'ResearcherVersionParent', ui('父版本', '关联关系')),
+      parentVersionRef: history('ResearcherVersion', '父研究策略版本标量主键（仅保留 history 标量主键，严禁在 ResearcherVersion 上建随时间无限扇出的反向 childVersions 关系边）', 'ResearcherVersionParent', ui('父版本', '关联锚点')),
       family: field('所属研究器家族标识（同 family 写锁下最多允许 1 个 active 版本）', shortText, true, ui('研究器家族', '身份与状态', { prominent: true })),
       status: field('研究策略版本状态（历史变迁由 Foundry 引擎原生双时态历史完整保留）', oneOf(
         'candidate', 'active', 'retired', 'rolled_back',

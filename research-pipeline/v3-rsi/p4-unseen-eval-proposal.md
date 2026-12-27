@@ -17,20 +17,20 @@
 
 All options below satisfy **zero overlap with `ab8290ad` (`2026-06-01 .. 2026-08-31`)** and **zero touch of sealed windows (`>= 2026-09-01`)**, while respecting `>= 24h` purge clearance and full `ProtectedWindowBoundary` verification:
 
-### Candidate Option 1 — Owner-Authorized Earlier Unseen Bybit 1h Export (`2026-03-01 .. 2026-05-30T23:00Z`)
-- **Coverage & Isolation:** Fresh source-isolated Bybit 1h export strictly covering `2026-03-01T00:00:00Z .. 2026-05-30T23:00:00Z` (`availableAt <= 2026-05-31T00:00:00Z`), leaving a full `24h+` purge buffer before `2026-06-01T00:00:00Z`.
+### Candidate Option 1 — Owner-Authorized Earlier Unseen Bybit 1h Export (`2026-03-01 .. 2026-05-30T00:00Z`)
+- **Coverage & Isolation:** Fresh source-isolated Bybit 1h export strictly covering `2026-03-01T00:00:00Z .. 2026-05-30T00:00:00Z` (`availableAt <= 2026-05-31T00:00:00Z`), leaving a full `24h` label horizon (`2026-05-30T00:00:00Z + 24h = 2026-05-31T00:00:00Z`) PLUS a full `24h` purge buffer (`+ 24h = 2026-06-01T00:00:00Z`) before `ab8290ad` starts on `2026-06-01T00:00:00Z`.
 - **Critical Temporal-Directionality Caveat (Anti-Future-Knowledge Guard):**
   - While spatially non-overlapping with `2026-06-01 .. 2026-08-31`, this window lies **backward in calendar time** relative to June–August P2/P3 feedback.
-  - Because `CanRecordImprovementDecision` enforces **strict forward-time causality** (`knownAt <= evalCoverageFrom` for every directive, study, factory run, and report in `candidateVersion.feedbackLineageJson`), any `v1` informed by June–August P2/P3 feedback (`knownAt >= 2026-08-31`) will be **rightly rejected (`HTTP 409`, `future_knowledge_leak_in_candidate_lineage`)** if submitted for `adopt` against a March–May window!
+  - Because `CanRecordImprovementDecision` enforces **strict forward-time causality** (`knownAt <= evalCoverageFrom` for every directive, study, factory run, report, and candidate version in `candidateVersion.feedbackLineageJson`), any `v1` informed by June–August P2/P3 feedback (`knownAt >= 2026-08-31`) will be **rightly rejected (`HTTP 409`, `future_knowledge_leak_in_candidate_lineage`)** if submitted for `adopt` against a March–May window!
   - Therefore, Option 1 is valid **only** either (a) when `v1` is derived strictly from pre-March feedback (`knownAt <= 2026-03-01`), or (b) as an explicit **non-adoption backward-regime sensitivity check** (`verdict = 'reject'` / diagnostic only, never for `adopt`).
 
 ### Candidate Option 2 — Causally Forward True Unseen Window (Recommended for Genuine `adopt` Proof)
-- **Coverage & Isolation:** A strictly **forward-in-time**, newly collected non-sealed post-rollout window occurring *after* all feedback informing `v1` (`latestFeedbackKnownAt <= evalCoverageFrom`), with an owner-registered `ProtectedWindowBoundary` explicitly separating this evaluation window from any sealed holdout boundary (`>= 24h` purge on both ends).
+- **Coverage & Isolation:** Because `ab8290ad` ends at `2026-08-31T23:00:00Z` and `SEALED_HOLDOUT` begins at `2026-09-01T00:00:00Z`, a causally forward non-sealed Bybit evaluation window must start strictly at **`evalCoverageFrom >= sealedHoldoutEnd + 24h purge`** after the current sealed holdout window closes (and remain bounded away from any subsequent sealed holdout boundary by `>= 24h` label horizon + `>= 24h` purge on both ends), with all feedback informing `v1` satisfying `latestFeedbackKnownAt <= evalCoverageFrom` and `candidateVersion.createdAt <= evalCoverageFrom`.
 - **Strengths:**
   - Satisfies **both** zero source/label overlap AND strict forward time-arrow causality (`knownAt <= evalCoverageFrom <= evalCoverageTo < decidedAt`).
   - Matches exact Bybit-native cross-sectional perpetual microstructure without cross-venue domain shift.
   - Eligible for an honest, unforced `adopt` or `reject` `ImprovementDecision` under `CanRecordImprovementDecision`.
-- **Prerequisite:** Owner authorization of the forward non-sealed collection window and updated `ProtectedWindowBoundary` registration by `independent-evaluator` / `operator`.
+- **Prerequisite:** Owner authorization of the forward post-holdout non-sealed collection window (`>= sealedHoldoutEnd + 24h`) and updated `ProtectedWindowBoundary` registration by `independent-evaluator` / `operator`.
 
 ### Candidate Option 3 — Cross-Market Unseen Orthogonal Venue (AlphaPilot Non-Bybit Non-Sealed Window)
 - **Coverage & Isolation:** A registered AlphaPilot non-Bybit, non-sealed 1h window (e.g., `kline/1h/hyperliquid` or `kline/1h/binance` strictly before `2026-09-01T00:00:00Z` with `>= 24h` purge before sealed boundaries AND zero overlap with any feedback lineage informing `v1`, using the already-governed `HistoricalDataSource` catalog from PR `#157`).

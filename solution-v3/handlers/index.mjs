@@ -76,6 +76,7 @@ import {
   recomputeResearchEfficiencyFromTrajectories,
   validateAddressedDirectiveRefsJson,
   validateFeedbackLineageJson,
+  validateP4OverlapAuditJson,
   validateResearchTrajectoryCostAccountingJson,
   validateResearcherPolicySpecJson,
 } from './researcher-improvement-validator.mjs';
@@ -143,6 +144,7 @@ export {
   validateFactorIncrementalValueJson,
   validateFactorTransformConfigJson,
   validateFeedbackLineageJson,
+  validateP4OverlapAuditJson,
   validateProtectedWindowBoundaryRecord,
   validateReferenceUriOnly,
   validateResearchTrajectoryCostAccountingJson,

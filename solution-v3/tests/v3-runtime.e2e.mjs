@@ -3302,9 +3302,9 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     });
     assert.equal(proof.schema, 'monday.v3.p4_gate1_synthetic_contract_proof.v1');
     assert.equal(proof.isSyntheticContractFixture, true);
-    assert.equal(proof.bitemporalTransitionsVerified, 35);
+    assert.equal(proof.bitemporalTransitionsVerified, 36);
     assert.equal(proof.singleActiveConcurrencyVerified, true);
-    assert.equal(proof.antiOverlapAndCausalityRejectionsVerified, 5);
+    assert.equal(proof.antiOverlapAndCausalityRejectionsVerified, 10);
     assert.equal(proof.lifecycleRejectAdoptRollbackVerified, true);
     assert.equal(proof.rbacAndMacZeroTaintVerified, true);
     assert.equal(proof.rawJsonParityVerified, true);

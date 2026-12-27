@@ -236,13 +236,14 @@ def execute_synthetic_seed_round(
 
     for cand in queue:
         arch = cand["archetype"]
-        # Pre-eval cheap filters driven by researcher policy
-        if pre_eval_dedup and arch == "duplicate_expr":
-            pre_eval_eliminated += 1
-            cpu_used = round6(cpu_used + 0.15)
-            wall_used = round6(wall_used + 0.2)
-            continue
-        if prune_known_failures and arch == "known_repeated_failure":
+        # Pre-eval cheap filters driven by researcher policy (check caps BEFORE charging overhead!)
+        if (pre_eval_dedup and arch == "duplicate_expr") or (prune_known_failures and arch == "known_repeated_failure"):
+            if (cpu_used + 0.15) > cpu_cap:
+                stop_reason = "budget_exhausted"
+                break
+            if (wall_used + 0.2) > wall_cap:
+                stop_reason = "wall_timeout"
+                break
             pre_eval_eliminated += 1
             cpu_used = round6(cpu_used + 0.15)
             wall_used = round6(wall_used + 0.2)
@@ -666,6 +667,9 @@ def run_live_next_round(
     status = status_resp.get("value", status_resp)
     if status.get("nextRoundPolicyDigest") != active["configDigest"]:
         raise ValueError("status_and_resolver_policy_digest_mismatch")
+    status_active_id = (status.get("activeVersion") or {}).get("versionId")
+    if status_active_id != version_id:
+        raise ValueError(f"status_and_resolver_version_id_mismatch:{status_active_id}!={version_id}")
 
     # 3. Execute synthetic seed round strictly under resolved policy_spec
     trajectory = execute_synthetic_seed_round(
