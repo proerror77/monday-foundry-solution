@@ -164,7 +164,7 @@ def load_and_verify_frozen_rules(rules_path: Path = DEFAULT_RULES_PATH) -> Dict[
         raise ValueError("Missing or malformed frozenRulesDigest in P3 rules file")
     without_digest = {k: v for k, v in raw.items() if k != "frozenRulesDigest"}
     computed_digest = sha256_hex_json(without_digest)
-    if computed_digest != claimed_digest:
+    if computed_digest != claimed_digest or computed_digest != "e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892":
         raise ValueError(
             f"Frozen P3 evaluation rules digest mismatch: expected={claimed_digest}, computed={computed_digest}"
         )
@@ -908,8 +908,19 @@ def run_p3_r28_factor_factory(
     rules = load_and_verify_frozen_rules(rules_path)
     ds_cfg = rules["datasetContract"]
     budgets = dict(rules["resourceAndSearchBudgets"])
-    if budget_overrides:
-        budgets.update(budget_overrides)
+    if budget_overrides is not None:
+        if not isinstance(budget_overrides, Mapping):
+            raise ValueError("Invalid budget overrides")
+        for key, value in budget_overrides.items():
+            if key in ("maxCandidatesGenerated", "maxInnerDevEvaluations"):
+                valid = type(value) is int
+            elif key in ("maxCpuSeconds", "maxWallSeconds"):
+                valid = type(value) in (int, float)
+            else:
+                raise ValueError(f"Unknown or immutable budget key: {key}")
+            if not valid or not 0 < value <= budgets[key]:
+                raise ValueError(f"Invalid budget for {key}: require a positive cap <= {budgets[key]}")
+            budgets[key] = value
 
     max_cand_gen = int(budgets["maxCandidatesGenerated"])
     max_inner_evals = int(budgets["maxInnerDevEvaluations"])

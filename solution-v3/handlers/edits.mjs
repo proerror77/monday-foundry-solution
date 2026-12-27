@@ -2281,7 +2281,9 @@ export function createEdits({ domainRelations }) {
           evalLedger = JSON.parse(vp.evaluationLedgerJson);
         }
 
-        const alreadyReviewed = admLedger.some((e) => e?.factoryRunId === factoryRun.id);
+        // The guard checks exact replay and validates each pending-to-terminal transition.
+        const alreadyReviewed = admLedger.some((e) => e?.factoryRunId === factoryRun.id
+          && (e.outcome === 'pending_independent_review') === (outcome === 'pending_independent_review'));
         if (!alreadyReviewed) {
           const cleanReason = typeof eliminationReason === 'string' && eliminationReason.trim()
             ? eliminationReason.trim()

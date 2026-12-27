@@ -10263,8 +10263,10 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     { candidateId: 'c1_pit_lookahead', canonicalSlug: 'p3_probe_lookahead', eliminationStage: 'pit_causality_or_coverage', outcome: 'eliminated_pre_eval', eliminationReason: 'Failed causal prefix invariance' },
     { candidateId: 'c2_expr_dup', canonicalSlug: 'p3_probe_expr_dup', eliminationStage: 'stage1_expression_dedup', outcome: 'eliminated_pre_eval', eliminationReason: 'Exact canonicalDefinitionDigest collision' },
     { candidateId: 'c3_corr_dup', canonicalSlug: 'p3_probe_corr_dup', eliminationStage: 'stage2_train_rank_corr_dedup', outcome: 'eliminated_pre_eval', correlatedWithSlug: 'r28_ret_24h', maxAbsTrainSpearmanCorr: 0.94, eliminationReason: 'Train rank corr 0.94 >= 0.85' },
-    { candidateId: 'c4_pass', canonicalSlug: 'p3_cand_pass', eliminationStage: 'none', outcome: 'pending_independent_review', innerDevEvaluated: true },
-    { candidateId: 'c5_fail', canonicalSlug: 'p3_cand_fail', eliminationStage: 'inner_dev_full_cost_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'Net return -32 bps <= 0' },
+    { factorId: fCandPass.factorId, factorVersionId: fvCandPass.factorVersionId, canonicalDefinitionDigest: fCandPass.canonicalDefinitionDigest, immutabilityDigest: fvCandPass.immutabilityDigest, reportId: EVAL_PASS_ID,
+      candidateId: 'c4_pass', canonicalSlug: 'p3_cand_pass', eliminationStage: 'none', outcome: 'pending_independent_review', innerDevEvaluated: true },
+    { factorId: fCandFail.factorId, factorVersionId: fvCandFail.factorVersionId, canonicalDefinitionDigest: fCandFail.canonicalDefinitionDigest, immutabilityDigest: fvCandFail.immutabilityDigest, reportId: EVAL_FAIL_ID,
+      candidateId: 'c5_fail', canonicalSlug: 'p3_cand_fail', eliminationStage: 'inner_dev_full_cost_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'Net return -32 bps <= 0' },
   ];
   const baselineContext = {
     existingR28FactorCount: 26,
@@ -10322,6 +10324,18 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     candidateLedgerJson: JSON.stringify(candidateLedger.map((c, idx) => (idx === 3 ? { ...c, outcome: 'approved_for_production' } : c))),
   }, researchCtx), false, 'Auto-promoted candidate outcome in ledger rejected');
 
+  for (const override of [
+    { maxCandidatesGenerated: 13 }, { maxInnerDevEvaluations: 9 }, { maxCpuSeconds: 121 },
+    { maxWallSeconds: 181 }, { maxWallSeconds: null }, { consumedWallSeconds: undefined },
+    { consumedWallSeconds: 121 },
+  ]) {
+    assert.equal(await guards.CanRecordFactorFactoryRun({ ...run1Input, ...override }, researchCtx), false, Object.keys(override)[0]);
+  }
+  for (const patch of [{ factorVersionId: undefined }, { reportId: EVAL_FAIL_ID }, { immutabilityDigest: 'bad' }]) {
+    const rows = candidateLedger.map((row, i) => i === 3 ? { ...row, ...patch } : row);
+    assert.equal(await guards.CanRecordFactorFactoryRun({ ...run1Input, candidateLedgerJson: JSON.stringify(rows) }, researchCtx), false);
+  }
+
   // Positive RecordFactorFactoryRun + exact replay idempotency
   assert.equal(await guards.CanRecordFactorFactoryRun(run1Input, researchCtx), true);
   await edits.RecordFactorFactoryRun(run1Input, researchCtx);
@@ -10333,7 +10347,7 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
 
   // 2. Second run attempting denominator reset/decrease rejected; monotonic budget-exhausted zero-admitted run accepted!
   const budgetExhaustedLedger = [
-    { candidateId: 'b1_eval_fail', canonicalSlug: 'p3_cand_fail', eliminationStage: 'cumulative_multiple_testing_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'DSR 0.41 < 0.95 at N=35' },
+    { ...candidateLedger[4], candidateId: 'b1_eval_fail', canonicalSlug: 'p3_cand_fail', eliminationStage: 'cumulative_multiple_testing_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'DSR 0.41 < 0.95 at N=35' },
     { candidateId: 'b2_skipped', canonicalSlug: 'p3_cand_skipped', eliminationStage: 'budget_exhausted', outcome: 'skipped_budget_exhausted', eliminationReason: 'maxInnerDevEvaluations=1 reached' },
   ];
   const run2Input = {
@@ -10387,6 +10401,18 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     eliminationStage: 'none',
     reviewedAt: T_REVIEW,
   };
+  const runProps = g.records.get(`FactorFactoryRun:${run1Input.factoryRunId}`).properties;
+  const originalLedger = runProps.candidateLedgerJson;
+  for (const patch of [
+    { factorVersionId: 'gov:factor-version:p3_cand_pass:2.0.0' },
+    { factorId: fCandFail.factorId }, { reportId: EVAL_FAIL_ID },
+    { canonicalDefinitionDigest: '0'.repeat(64) }, { immutabilityDigest: '0'.repeat(64) },
+    { outcome: 'falsified_retained', eliminationStage: 'inner_dev_full_cost_gate' },
+  ]) {
+    runProps.candidateLedgerJson = JSON.stringify(candidateLedger.map((row, i) => i === 3 ? { ...row, ...patch } : row));
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false, Object.keys(patch)[0]);
+  }
+  runProps.candidateLedgerJson = originalLedger;
   assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, researchCtx), false, 'research-agent denied on ReviewFactorCandidateAdmission');
   assert.equal(await guards.CanReviewFactorCandidateAdmission({ ...reviewPassInput, outcome: 'approved_for_production' }, evalCtx), false, 'Direct auto-promotion without independent holdout attestation blocked');
   assert.equal(await guards.CanReviewFactorCandidateAdmission({ ...reviewPassInput, outcome: 'promoted' }, opCtx), false, 'Direct promotion by operator without independent holdout attestation blocked');
@@ -10647,6 +10673,84 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     ...basePromoReview,
     independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-valid-same-study' },
   }, evalCtx), true, 'P0-2 positive: unmarked same-study pre-attestation-consumed PlaybookProgram passes');
+
+  // A pending review keeps its original timestamp and evidence after the attested decision.
+  const pendingReview = {
+    ...reviewPassInput,
+    factoryRun: basePromoReview.factoryRun,
+    cumulativeTrialsDenominator: 37,
+    reviewedAt: '2026-12-26T05:00:09.250Z',
+  };
+  const finalReview = {
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-valid-same-study' },
+  };
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(pendingReview, evalCtx), true);
+  await edits.ReviewFactorCandidateAdmission(pendingReview, evalCtx);
+  for (const change of [
+    { reviewedAt: pendingReview.reviewedAt },
+    { reviewedAt: '2026-12-26T05:00:09.100Z' },
+    { deflatedSharpeRatio: 0.99 },
+    { independentAttestedProgram: undefined },
+  ]) {
+    assert.equal(await guards.CanReviewFactorCandidateAdmission({ ...finalReview, ...change }, evalCtx), false);
+  }
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(finalReview, evalCtx), true);
+  await edits.ReviewFactorCandidateAdmission(finalReview, evalCtx);
+  const finalRevision = g.records.get(`FactorVersion:${fvCandPass.factorVersionId}`).revision;
+  for (const replay of [finalReview, pendingReview]) {
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(replay, evalCtx), true);
+    await edits.ReviewFactorCandidateAdmission(replay, evalCtx);
+    assert.equal(g.records.get(`FactorVersion:${fvCandPass.factorVersionId}`).revision, finalRevision);
+  }
+  for (const change of [{ outcome: 'promoted' }, { reviewedAt: T_POST }]) {
+    assert.equal(await guards.CanReviewFactorCandidateAdmission({ ...finalReview, ...change }, evalCtx), false);
+  }
+  const readAdmissionAt = async (asOf) => {
+    const assets = await queries.QueryFactorAssets({ asOf, factorId: fCandPass.factorId }, researchCtx);
+    const version = assets.factors[0].versions.find((v) => v.factorVersionId === fvCandPass.factorVersionId);
+    return [version.lifecycleState, version.admissionReviews.filter((a) => a.factoryRunId === run3Input.factoryRunId)
+      .map((a) => a.outcome)];
+  };
+  assert.deepEqual(await readAdmissionAt(pendingReview.reviewedAt), ['pending_independent_review', ['pending_independent_review']]);
+  assert.deepEqual(await readAdmissionAt(T_POST), ['evaluated_supported', ['pending_independent_review', 'approved_for_production']]);
+
+  // Run 1 still has a pending review. Only a subsequent independent report for this exact decision can reject it.
+  const { createHash: hashReport } = await import('node:crypto');
+  const rejectionId = (runId) => 'src:eval:p3-rejection-' + hashReport('sha256')
+    .update(JSON.stringify([runId, fvCandPass.factorVersionId, EVAL_PASS_ID])).digest('hex');
+  const rejectInput = {
+    ...reviewFailInput, factorVersion: reviewPassInput.factorVersion, updateFactorStatus: false,
+    evaluationReport: { type: 'EvaluationReport', id: rejectionId(run1Input.factoryRunId) }, reviewedAt: T_POST,
+  };
+  const rejectProps = {
+    ...(await g.objects.read(reviewFailInput.evaluationReport)).properties,
+    knownAt: '2026-12-26T05:00:09.800Z', evidenceDigest: 'c'.repeat(64),
+  };
+  for (const id of [rejectionId(run3Input.factoryRunId), rejectInput.evaluationReport.id]) {
+    await g.objects.create({ type: 'EvaluationReport', id }, { ...rejectProps, reportId: id });
+  }
+  for (const id of [EVAL_FAIL_ID, EVAL_PASS_ID, rejectionId(run3Input.factoryRunId)]) {
+    assert.equal(await guards.CanReviewFactorCandidateAdmission({
+      ...rejectInput, evaluationReport: { type: 'EvaluationReport', id },
+    }, evalCtx), false, 'A foreign or original report cannot reject a pending candidate');
+  }
+  const rejection = g.records.get(`EvaluationReport:${rejectInput.evaluationReport.id}`).properties;
+  for (const patch of [{ knownAt: T_REVIEW }, { evaluatedAt: T_REVIEW }, { evaluatorRole: 'research-agent' }]) {
+    Object.assign(rejection, patch);
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(rejectInput, evalCtx), false);
+    for (const key of Object.keys(patch)) rejection[key] = rejectProps[key];
+  }
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(rejectInput, evalCtx), true);
+  await edits.ReviewFactorCandidateAdmission(rejectInput, evalCtx);
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(rejectInput, evalCtx), true);
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({ ...rejectInput, outcome: 'rejected_retained' }, evalCtx), false);
+  for (const [asOf, expected] of [[T_REVIEW, [EVAL_PASS_ID]], [T_POST, [EVAL_PASS_ID, rejectInput.evaluationReport.id]]]) {
+    const assets = await queries.QueryFactorAssets({ asOf, factorId: fCandPass.factorId }, researchCtx);
+    const version = assets.factors[0].versions.find((v) => v.factorVersionId === fvCandPass.factorVersionId);
+    assert.deepEqual(version.admissionReviews.filter((a) => a.factoryRunId === run1Input.factoryRunId)
+      .map((a) => a.reportId), expected);
+  }
 
   // [P1-3] Cross-study candidate, unlisted candidate, wrong splitRef, wrong denominator, and sub-threshold metrics ALL fail closed!
   const fUnlisted = {

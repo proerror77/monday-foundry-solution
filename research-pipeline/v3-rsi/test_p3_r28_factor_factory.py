@@ -112,6 +112,21 @@ class TestP3R28FactorFactory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 load_and_verify_frozen_rules(tampered_path)
 
+    def test_only_tighter_numeric_budget_caps_are_allowed_before_loading_data(self) -> None:
+        for override in (
+            {"maxCandidatesGenerated": 13}, {"maxInnerDevEvaluations": 9},
+            {"maxCpuSeconds": 121}, {"maxWallSeconds": 181},
+            {"maxCandidatesGenerated": True}, {"maxInnerDevEvaluations": 1.5},
+            {"maxWallSeconds": "15"}, {"maxCpuSeconds": float("nan")},
+            {"maxWallSeconds": float("inf")}, {"maxCpuSeconds": 0},
+            {"stopOnBudgetExhausted": False}, {"unknown": 1}, [],
+        ):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, "budget"):
+                run_p3_r28_factor_factory(
+                    readback_npz_path=Path("unused.npz"), output_dir=Path("unused"),
+                    budget_overrides=override,
+                )
+
     def test_shard_guardrails_reject_superseded_monolithic_unauthorized_and_plus1h(self) -> None:
         rules = load_and_verify_frozen_rules(DEFAULT_RULES_PATH)
         with tempfile.TemporaryDirectory() as td:

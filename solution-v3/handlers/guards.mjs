@@ -3015,19 +3015,15 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
 
-    // Hard budget caps & actual consumption checks (fail closed if consumed > cap!)
-    if (!Number.isInteger(maxCandidatesGenerated) || maxCandidatesGenerated < 1) return false;
-    if (!Number.isInteger(maxInnerDevEvaluations) || maxInnerDevEvaluations < 1) return false;
-    if (typeof maxCpuSeconds !== 'number' || !Number.isFinite(maxCpuSeconds) || maxCpuSeconds <= 0) return false;
-    if (maxWallSeconds !== undefined && maxWallSeconds !== null) {
-      if (typeof maxWallSeconds !== 'number' || !Number.isFinite(maxWallSeconds) || maxWallSeconds <= 0) return false;
-    }
-    if (typeof consumedCpuSeconds !== 'number' || !Number.isFinite(consumedCpuSeconds) || consumedCpuSeconds < 0 || consumedCpuSeconds > maxCpuSeconds) {
-      return false;
-    }
-    if (consumedWallSeconds !== undefined && consumedWallSeconds !== null) {
-      if (typeof consumedWallSeconds !== 'number' || !Number.isFinite(consumedWallSeconds) || consumedWallSeconds < 0) return false;
-      if (maxWallSeconds !== undefined && maxWallSeconds !== null && consumedWallSeconds > maxWallSeconds) return false;
+    // Overrides may only tighten the pre-registered R28 caps. Both clocks must be measured.
+    if (!Number.isInteger(maxCandidatesGenerated) || maxCandidatesGenerated < 1 || maxCandidatesGenerated > 12) return false;
+    if (!Number.isInteger(maxInnerDevEvaluations) || maxInnerDevEvaluations < 1 || maxInnerDevEvaluations > 8) return false;
+    for (const [cap, consumed, ceiling] of [
+      [maxCpuSeconds, consumedCpuSeconds, 120],
+      [maxWallSeconds, consumedWallSeconds, 180],
+    ]) {
+      if (!Number.isFinite(cap) || cap <= 0 || cap > ceiling) return false;
+      if (!Number.isFinite(consumed) || consumed < 0 || consumed > cap) return false;
     }
 
     const effBudgetSkipped = budgetSkippedCount === undefined || budgetSkippedCount === null ? 0 : budgetSkippedCount;
@@ -3300,11 +3296,24 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (typeof rp.candidateLedgerJson !== 'string' || !rp.candidateLedgerJson.trim()) return false;
     try { runCandidates = JSON.parse(rp.candidateLedgerJson); } catch { return false; }
     if (!Array.isArray(runCandidates)) return false;
-    const matchedRunCandidate = runCandidates.find((c) =>
-      c?.innerDevEvaluated === true
-      && ((c?.factorVersionId && c.factorVersionId === factorVersion.id)
-        || (pfp.canonicalSlug && c?.canonicalSlug === pfp.canonicalSlug)));
-    if (!matchedRunCandidate) return false;
+    const matches = runCandidates.filter((c) => c?.innerDevEvaluated === true && c.factorVersionId === factorVersion.id);
+    if (matches.length !== 1) return false;
+    const candidate = matches[0];
+    if (candidate.factorId !== vp.factorRef || candidate.canonicalSlug !== pfp.canonicalSlug
+      || candidate.canonicalDefinitionDigest !== pfp.canonicalDefinitionDigest
+      || candidate.immutabilityDigest !== vp.immutabilityDigest
+      || vp.splitRef !== rp.innerDevSplitRef || vp.studyRef !== rp.studyRef
+      || !candidate.reportId || !evaluationReport?.id) return false;
+    const followupRejection = candidate.outcome === 'pending_independent_review'
+      && (outcome === 'falsified_retained' || outcome === 'rejected_retained');
+    // Bind the new evaluator report to the original passing report, run and immutable version.
+    const expectedReportId = followupRejection
+      ? `src:eval:p3-rejection-${sha256HexBoundary(JSON.stringify([factoryRun.id, factorVersion.id, candidate.reportId]))}`
+      : candidate.reportId;
+    if (evaluationReport.id !== expectedReportId) return false;
+    // A negative factory decision cannot be upgraded by attaching a different review.
+    if (candidate.outcome !== 'pending_independent_review'
+      && (candidate.outcome !== outcome || candidate.eliminationStage !== eliminationStage)) return false;
 
     const {
       digests: boundaryRestrictedDigests,
@@ -3441,7 +3450,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       } else if (!['does_not_meet', 'inconclusive'].includes(ep.conclusion)) {
         return false;
       }
-      if (ep.studyRef && ep.studyRef !== rp.studyRef) return false;
+      if (ep.studyRef !== rp.studyRef) return false;
       if (vp.studyRef && ep.studyRef && ep.studyRef !== vp.studyRef) return false;
       if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim()) return false;
       if (ep.splitRef.trim() !== rp.innerDevSplitRef) return false;
@@ -3490,7 +3499,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (hasLeakText([failureDirective.id, dp.title, dp.scope, dp.summary, dp.falsifiedClaim])) return false;
     }
 
-    // Immutability of admissionReviewLedgerJson: allow ONLY exact idempotent replay for this factoryRunId
+    // Append at most one terminal decision after pending. Both entries remain replayable.
     let admLedger = [];
     if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
       try { admLedger = JSON.parse(vp.admissionReviewLedgerJson); } catch { return false; }
@@ -3503,7 +3512,29 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const candReportId = evaluationReport?.id ?? null;
     const candDirId = failureDirective?.id ?? null;
     const candProgId = independentAttestedProgram?.id ?? null;
-    const existingAdm = admLedger.find((e) => e?.factoryRunId === factoryRun.id);
+    const runReviews = admLedger.filter((e) => e?.factoryRunId === factoryRun.id);
+    const pending = runReviews.find((e) => e.outcome === 'pending_independent_review');
+    const terminal = runReviews.find((e) => e.outcome !== 'pending_independent_review');
+    if (runReviews.length !== Number(Boolean(pending)) + Number(Boolean(terminal))) return false;
+    const isPending = outcome === 'pending_independent_review';
+    if (followupRejection) {
+      if (!pending || pending.reportId !== candidate.reportId || !isValidStrictIsoUtcGuard(pending.reviewedAt)
+        || pending.reportConclusion !== 'meets_objectives' || pending.cumulativeTrialsDenominator !== cumulativeTrialsDenominator) return false;
+      const report = unmarkedEvals.find((e) => (e.ref?.id ?? e.properties?.reportId) === candReportId)?.properties;
+      if (report?.evaluatorRole !== 'independent-evaluator' || report.reportId !== candReportId) return false;
+      const pendingMs = Date.parse(pending.reviewedAt);
+      if ([report.knownAt, report.evaluatedAt, report.createdAt].some((at) => at != null && Date.parse(at) <= pendingMs)) return false;
+    }
+    const existingAdm = isPending ? pending : terminal;
+    if (!existingAdm && runReviews.length) {
+      if (isPending || !pending || !isValidStrictIsoUtcGuard(pending.reviewedAt)
+        || reviewedMs <= Date.parse(pending.reviewedAt)) return false;
+      // An attestation confirms the pending evidence. It cannot replace the original statistics.
+      if (isPromotionAttempt && (pending.reportId !== candReportId
+        || pending.deflatedSharpeRatio !== deflatedSharpeRatio
+        || pending.bhFdrQValue !== bhFdrQValue
+        || canonicalizeJsonStringFactor(pending.incrementalValue) !== normIncJson)) return false;
+    }
     if (existingAdm) {
       const exIncJson = existingAdm.incrementalValue
         ? canonicalizeJsonStringFactor(existingAdm.incrementalValue)

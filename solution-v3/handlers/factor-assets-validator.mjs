@@ -667,6 +667,8 @@ export function validateFactorFactoryCandidateLedgerJson(raw, expectedCounts = n
   }
 
   const seenCandidateIds = new Set();
+  const evaluatedVersions = new Set();
+  const evaluatedReports = new Set();
   let pitRejected = 0;
   let exprRejected = 0;
   let corrRejected = 0;
@@ -721,7 +723,15 @@ export function validateFactorFactoryCandidateLedgerJson(raw, expectedCounts = n
         return { ok: false, code: 'inconsistent_budget_skipped', error: 'Budget-skipped candidate cannot be evaluated on inner_dev', value: null };
       }
     } else {
-      // Reached inner_dev evaluation!
+      // Each evaluated version and its report must identify exactly one candidate.
+      if (item.innerDevEvaluated !== true
+        || ![item.factorId, item.factorVersionId, item.reportId].every((id) => typeof id === 'string' && id.trim() && id.trim() === id)
+        || ![item.canonicalDefinitionDigest, item.immutabilityDigest].every((d) => typeof d === 'string' && FACTOR_SHA256_RE.test(d))
+        || evaluatedVersions.has(item.factorVersionId) || evaluatedReports.has(item.reportId)) {
+        return { ok: false, code: 'invalid_candidate_binding', error: 'Missing or ambiguous evaluated candidate identity', value: null };
+      }
+      evaluatedVersions.add(item.factorVersionId);
+      evaluatedReports.add(item.reportId);
       evaluated += 1;
       if (item.outcome === 'pending_independent_review') {
         if (item.eliminationStage !== 'none') {

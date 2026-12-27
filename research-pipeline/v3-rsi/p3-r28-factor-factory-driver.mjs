@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -203,6 +203,14 @@ async function submitBatchAndWait(client, { source, stream, observedAt, batchId,
   return batch;
 }
 
+function factoryReportId(candidate) {
+  return `src:eval:p3-${sha256HexBoundary(candidate.factorVersionId)}-inner-dev`;
+}
+
+function bindFactoryReports(ledger) {
+  return ledger.map((row) => row.innerDevEvaluated ? { ...row, reportId: factoryReportId(row) } : row);
+}
+
 async function readByPk(client, type, pkProp, id) {
   const res = await client.query({ type, where: { [pkProp]: id }, limit: 5 });
   const hit = res?.items?.[0];
@@ -226,17 +234,16 @@ export async function buildNextStepResearchQueueFromV3({
   paradigm = 'trend_alpha',
   requestedProductionVersionIds = [],
 }) {
-  const [factoryStatus, factorAssets, knowledgeNetwork, axisRecommendation] = await Promise.all([
-    client.call('QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily }),
-    client.call('QueryFactorAssets', { asOf, datasetFamily, family: factorFamily }),
-    client.call('QueryResearchKnowledgeNetwork', {
-      asOf,
-      paradigm,
-      datasetFamily,
-      queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
-    }),
-    client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily }),
-  ]);
+  // Each Ontology query may use several database connections internally.
+  const factoryStatus = await client.call('QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily });
+  const factorAssets = await client.call('QueryFactorAssets', { asOf, datasetFamily, family: factorFamily });
+  const knowledgeNetwork = await client.call('QueryResearchKnowledgeNetwork', {
+    asOf,
+    paradigm,
+    datasetFamily,
+    queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
+  });
+  const axisRecommendation = await client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily });
   if (!factoryStatus || factoryStatus.schema !== 'monday.v3.factor_factory_status.v1'
     || factoryStatus.boundaryProtectionVerified !== true) {
     throw new Error('Fail-closed: QueryFactorFactoryStatus response lacks verified ProtectedWindowBoundary attestation');
@@ -573,6 +580,19 @@ export async function runIsolatedP3FactorFactoryContractProof({
     markings: [],
   });
 
+  async function evaluatedBinding(factor, version, reportId) {
+    const f = await readByPk(research, 'Factor', 'factorId', factor.factorId);
+    const v = await readByPk(research, 'FactorVersion', 'factorVersionId', version.factorVersionId);
+    return {
+      factorId: factor.factorId,
+      factorVersionId: version.factorVersionId,
+      canonicalDefinitionDigest: f.properties.canonicalDefinitionDigest,
+      immutabilityDigest: v.properties.immutabilityDigest,
+      reportId,
+    };
+  }
+  const passBinding = await evaluatedBinding(fPass, fvPass, REP_PASS);
+  const failBinding = await evaluatedBinding(fFail, fvFail, REP_FAIL);
   const run1Payload = {
     factoryRunId: 'gov:factor-factory-run:p3-e2e-run-1',
     title: 'P3 E2E Contract Run #1 (5 Generated, 2 Evaluated, 1 Pending Independent Review, 1 Falsified)',
@@ -605,8 +625,8 @@ export async function runIsolatedP3FactorFactoryContractProof({
       { candidateId: 'c1', canonicalSlug: 'p3_e2e_probe_lookahead', eliminationStage: 'pit_causality_or_coverage', outcome: 'eliminated_pre_eval', eliminationReason: 'Non-causal lookahead rejected' },
       { candidateId: 'c2', canonicalSlug: 'p3_e2e_probe_expr_dup', eliminationStage: 'stage1_expression_dedup', outcome: 'eliminated_pre_eval', eliminationReason: 'Canonical definition digest duplicate' },
       { candidateId: 'c3', canonicalSlug: 'p3_e2e_probe_corr_dup', eliminationStage: 'stage2_train_rank_corr_dedup', outcome: 'eliminated_pre_eval', correlatedWithSlug: 'r28_ret_24h', maxAbsTrainSpearmanCorr: 0.96, eliminationReason: 'Train Spearman corr >= 0.85' },
-      { candidateId: 'c4', canonicalSlug: 'p3_e2e_synth_cand_pending', eliminationStage: 'none', outcome: 'pending_independent_review', innerDevEvaluated: true },
-      { candidateId: 'c5', canonicalSlug: 'p3_e2e_synth_cand_falsified', eliminationStage: 'inner_dev_full_cost_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'Net -37 bps <= 0' },
+      { ...passBinding, candidateId: 'c4', canonicalSlug: 'p3_e2e_synth_cand_pending', eliminationStage: 'none', outcome: 'pending_independent_review', innerDevEvaluated: true },
+      { ...failBinding, candidateId: 'c5', canonicalSlug: 'p3_e2e_synth_cand_falsified', eliminationStage: 'inner_dev_full_cost_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'Net -37 bps <= 0' },
     ]),
     baselineContextJson: JSON.stringify({
       existingR28FactorCount: 26,
@@ -893,7 +913,7 @@ export async function runIsolatedP3FactorFactoryContractProof({
     newEvaluatedTrials: 1,
     cumulativeTrialsDenominator: 35,
     candidateLedgerJson: JSON.stringify([
-      { candidateId: 'r2_c1', canonicalSlug: 'p3_e2e_r2_fail', eliminationStage: 'cumulative_multiple_testing_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'DSR 0.32 < 0.95 at N=35' },
+      { ...failBinding, candidateId: 'r2_c1', canonicalSlug: fFail.canonicalSlug, eliminationStage: 'cumulative_multiple_testing_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'DSR 0.32 < 0.95 at N=35' },
       { candidateId: 'r2_c2', canonicalSlug: 'p3_e2e_r2_skip', eliminationStage: 'budget_exhausted', outcome: 'skipped_budget_exhausted', eliminationReason: 'maxInnerDevEvaluations=1 reached' },
     ]),
     startedAt: tIso(1200),
@@ -2713,11 +2733,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     );
 
     // Empirical Check 3: Authorized roles (research-agent, independent-evaluator, operator) calling QueryFactorFactoryStatus -> HTTP 200 + 100% raw JSON parity!
-    const [statusResearch, statusEvaluator, statusOperator] = await Promise.all([
-      clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      clients['independent-evaluator'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      clients.operator.call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
-    ]);
+    const statusResearch = await clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const statusEvaluator = await clients['independent-evaluator'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const statusOperator = await clients.operator.call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY });
     const rawJsonParityAll3Authorized = (
       JSON.stringify(statusOperator) === JSON.stringify(statusResearch)
       && JSON.stringify(statusOperator) === JSON.stringify(statusEvaluator)
@@ -2725,11 +2743,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(rawJsonParityAll3Authorized, true);
 
     // Empirical Check 4: Zero regressions on NBA shock (InspectPreGameShockOpportunities + RelateV3DomainRecords) & P0-P2 queries!
-    const [postShockMkt, postShockRes, postShockEval] = await Promise.all([
-      clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-      clients['research-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-      clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
-    ]);
+    const postShockMkt = await clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
+    const postShockRes = await clients['research-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
+    const postShockEval = await clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
     assert.equal(postShockMkt.summary.actionableShadowSnipeCount, 1);
     assert.equal(postShockMkt.opportunities[0].opportunityId, 'src:opp:nba-shock:pre-upgrade-342f5638');
     assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockRes));
@@ -2739,34 +2755,32 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       objectTypes: ['Opportunity'],
     });
 
-    const [knRes, faRes, linRes, apRes, apEvalRes, apOpRes] = await Promise.all([
-      clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
-        asOf: queryAsOf,
-        paradigm: 'trend_alpha',
-        datasetFamily: R28_DATASET_FAMILY,
-        queryText: 'upgrade regression check',
-      }),
-      clients['research-agent'].call('QueryFactorAssets', {
-        asOf: queryAsOf,
-        datasetFamily: R28_DATASET_FAMILY,
-      }),
-      clients['research-agent'].call('QueryModelFactorLineage', {
-        asOf: queryAsOf,
-        datasetFamily: R28_DATASET_FAMILY,
-      }),
-      clients['research-agent'].call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-      clients['independent-evaluator'].call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-      clients.operator.call('QueryHistoricalDataSources', {
-        asOf: queryAsOf,
-        sourceId: ALPHAPILOT_SOURCE_ID,
-      }),
-    ]);
+    const knRes = await clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
+      asOf: queryAsOf,
+      paradigm: 'trend_alpha',
+      datasetFamily: R28_DATASET_FAMILY,
+      queryText: 'upgrade regression check',
+    });
+    const faRes = await clients['research-agent'].call('QueryFactorAssets', {
+      asOf: queryAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+    });
+    const linRes = await clients['research-agent'].call('QueryModelFactorLineage', {
+      asOf: queryAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+    });
+    const apRes = await clients['research-agent'].call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    const apEvalRes = await clients['independent-evaluator'].call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    const apOpRes = await clients.operator.call('QueryHistoricalDataSources', {
+      asOf: queryAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
     assert.equal(knRes.schema, 'monday.v3.research_knowledge_network.v1');
     assert.equal(faRes.schema, 'monday.v3.factor_assets_lineage.v1');
     assert.equal(linRes.schema, 'monday.v3.model_factor_lineage.v1');
@@ -2898,6 +2912,115 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
   }
 }
 
+// The second run is independently measured. Never infer its inputs or counters from the first.
+export function verifyP3SummaryPair(primary, tight) {
+  const rules = loadAndVerifyFrozenP3Rules();
+  const { datasetContract: ds, splitSpec: split, resourceAndSearchBudgets: caps } = rules;
+  assert.ok(primary && tight, 'Both primary and tight summaries are required');
+  assert.notEqual(primary.factoryRunId, tight.factoryRunId);
+  for (const key of ['studyId', 'trainSplitId', 'innerDevSplitId', 'inputShard', 'timeSplit', 'codeProvenance']) {
+    assert.deepEqual(tight[key], primary[key], `Mismatched ${key}`);
+  }
+  assert.equal(primary.trainSplitId, 'gov:split:p3-r28-item212-train-2026-06-08');
+  assert.equal(primary.innerDevSplitId, 'gov:split:p3-r28-item212-inner-dev-2026-08-01');
+  assert.match(primary.studyId, /^gov:study:\S+$/);
+  assert.deepEqual(primary.inputShard, {
+    allowSyntheticTestShard: false, gcsNpzUri: ds.authorizedShardGcsUri,
+    npzSha256: AUTHORIZED_SHARD_SHA256, npzByteSize: AUTHORIZED_SHARD_BYTES,
+    window: {
+      nhour: ds.nhour, availableAtExceedingCutoffCount: 0,
+      startUtc: split.warmup.openUtc[0], startAvailableAtUtc: split.warmup.availableAtUtc[0],
+      endUtc: ds.maxOpenUtc, endAvailableAtUtc: ds.maxAvailableAtUtc,
+    },
+  });
+  for (const key of ['train', 'innerDev']) {
+    assert.deepEqual(primary.timeSplit[`${key}SplitRangeUtc`], split[key].validationSplitRangeUtc.map((s) => s.replace('.000Z', 'Z')));
+    assert.deepEqual(primary.timeSplit[`${key}DecisionAvailableAtWindowUtc`], split[key].decisionAvailableAtUtc);
+  }
+  assert.equal(primary.timeSplit.maxLabelAvailableAtUtc, ds.maxAvailableAtUtc);
+  assert.equal(primary.timeSplit.purgeGapHours, split.trainToInnerDevPurge.purgeGapHours);
+
+  const code = primary.codeProvenance;
+  assert.equal(code.codeProvenanceStatus, 'verified');
+  assert.equal(code.gitDirty, false);
+  assert.equal(code.sourceDirty, false);
+  assert.equal(code.codeRepo, 'proerror77/monday-foundry-solution');
+  assert.equal(code.codePath, 'research-pipeline/v3-rsi/run_p3_r28_factor_factory.py');
+  assert.equal(code.trackedRepoRelativePath, code.codePath);
+  assert.match(code.codeCommitSha, /^[0-9a-f]{40}$/);
+  assert.equal(code.gitHeadSha, code.codeCommitSha);
+  if (code.declaredCodeCommitSha != null) assert.equal(code.declaredCodeCommitSha, code.codeCommitSha);
+  const blob = execFileSync('git', ['show', `${code.codeCommitSha}:${code.codePath}`], { cwd: REPO_ROOT });
+  assert.equal(code.codeDigest, createHash('sha256').update(blob).digest('hex'));
+  assert.equal(code.verifiedCommitBlobSha256, code.codeDigest);
+
+  for (const run of [primary, tight]) {
+    assert.match(run.factoryRunId, /^gov:factor-factory-run:\S+$/);
+    assert.equal(run.schema, 'monday.v3.p3_r28_factor_factory_run_output.v1');
+    assert.equal(run.datasetFamily, R28_DATASET_FAMILY);
+    assert.equal(run.factorFamily, R28_FACTOR_FAMILY);
+    assert.equal(run.frozenRulesDigest, rules.frozenRulesDigest);
+    assert.equal(run.frozenRulesVersion, rules.rulesVersion);
+    const { budget, funnelCounts: counts, multipleTestingLedger: mt, compactCandidateLedger: rows } = run;
+    for (const key of ['maxCandidatesGenerated', 'maxInnerDevEvaluations', 'maxCpuSeconds', 'maxWallSeconds']) {
+      assert.ok(Number.isFinite(budget[key]) && budget[key] > 0 && budget[key] <= caps[key], key);
+    }
+    for (const clock of ['CpuSeconds', 'WallSeconds']) {
+      const used = budget[`consumed${clock}`];
+      assert.ok(Number.isFinite(used) && used >= 0 && used <= budget[`max${clock}`], clock);
+    }
+    assert.ok(Number.isSafeInteger(budget.maxCandidatesGenerated) && Number.isSafeInteger(budget.maxInnerDevEvaluations));
+    assert.equal(counts.generatedCount, rows.length);
+    assert.ok(rows.length <= budget.maxCandidatesGenerated);
+    const evaluated = rows.filter((row) => row.innerDevEvaluated === true);
+    assert.equal(evaluated.length, counts.innerDevEvaluatedCount);
+    assert.ok(evaluated.length <= budget.maxInnerDevEvaluations);
+    assert.equal(run.evaluatedCandidatesDetail.length, evaluated.length);
+    assert.equal(rows.filter((row) => row.outcome === 'skipped_budget_exhausted').length, counts.budgetSkippedCount);
+    assert.equal(mt.failedEvaluationsIncludedInDenominator, true);
+    assert.ok(Number.isSafeInteger(mt.priorCumulativeTrials) && mt.priorCumulativeTrials >= rules.cumulativeMultipleTestingGates.priorHistoricalTrialsFloor);
+    assert.equal(mt.newEvaluatedTrials, evaluated.length);
+    assert.equal(mt.cumulativeTrialsDenominator, mt.priorCumulativeTrials + mt.newEvaluatedTrials);
+    for (const row of evaluated) {
+      const detail = run.evaluatedCandidatesDetail.find((item) => item.factorVersionId === row.factorVersionId);
+      assert.match(row.factorVersionId, /^gov:factor-version:\S+$/);
+      assert.ok(row.factorVersionId.endsWith(`-${run.factoryRunId.split(':').at(-1)}`));
+      assert.equal(row.cumulativeTrialsDenominator, mt.cumulativeTrialsDenominator);
+      assert.equal(detail.multipleTesting.cumulativeTrialsDenominator, mt.cumulativeTrialsDenominator);
+      for (const key of ['candidateId', 'factorId', 'canonicalDefinitionDigest', 'immutabilityDigest', 'outcome']) {
+        assert.equal(detail[key], row[key], key);
+      }
+    }
+    assert.ok(assertHonestDecemberUtc(run.startedAtUtc) <= assertHonestDecemberUtc(run.completedAtUtc));
+  }
+  assert.ok(Date.parse(primary.completedAtUtc) <= Date.parse(tight.startedAtUtc));
+  assert.equal(primary.stopReason, 'completed_queue');
+  assert.equal(primary.funnelCounts.budgetSkippedCount, 0);
+  assert.equal(tight.stopReason, 'budget_exhausted');
+  assert.equal(tight.budget.maxInnerDevEvaluations, 1);
+  assert.ok(tight.budget.maxInnerDevEvaluations < primary.budget.maxInnerDevEvaluations);
+  assert.equal(tight.funnelCounts.innerDevEvaluatedCount, tight.budget.maxInnerDevEvaluations);
+  assert.ok(tight.funnelCounts.budgetSkippedCount > 0);
+  assert.equal(tight.multipleTestingLedger.priorCumulativeTrials, primary.multipleTestingLedger.cumulativeTrialsDenominator);
+  return rules;
+}
+
+export async function publishP3ProofAfterTeardown(collect, teardown, proofOutPath) {
+  let proof;
+  try {
+    proof = await collect();
+  } finally {
+    await teardown();
+  }
+  proof.isolatedDockerMondayV3Readback.teardownCompleted = true;
+  const serializedProof = JSON.stringify(proof, null, 2) + '\n';
+  if (serializedProof.includes('/Users/')) {
+    throw new Error('Refusing to write P3 proof JSON containing local /Users/ workstation path leak!');
+  }
+  if (proofOutPath) writeFileSync(proofOutPath, serializedProof, 'utf8');
+  return proof;
+}
+
 /**
  * Real Local-CPU Execution Ingestion, Readback, Next-Step Consumer & Live Negative Proof
  * against a throwaway isolated Docker `MondayV3` stack.
@@ -2908,39 +3031,16 @@ export async function runRealP3FactorFactoryDockerProof({
   proofOutPath,
   port = 3399,
   project = 'monday-foundry-v3-p3-r28-factory',
-  requireVerifiedCodeCommit = true,
 }) {
-  const rules = loadAndVerifyFrozenP3Rules();
+  assert.ok(tightBudgetSummaryPath, 'Missing required tight summary');
   const runSummary = JSON.parse(readFileSync(factorySummaryPath, 'utf8'));
-  const tightSummary = tightBudgetSummaryPath && existsSync(tightBudgetSummaryPath)
-    ? JSON.parse(readFileSync(tightBudgetSummaryPath, 'utf8'))
-    : null;
-
-  assert.equal(runSummary.frozenRulesDigest, rules.frozenRulesDigest);
-  assert.equal(runSummary.inputShard.allowSyntheticTestShard, false, 'Real P3 proof must use the real authorized shard');
-  assert.equal(runSummary.inputShard.npzSha256, AUTHORIZED_SHARD_SHA256);
-  assert.equal(runSummary.inputShard.npzByteSize, AUTHORIZED_SHARD_BYTES);
-  assert.equal(runSummary.inputShard.window.endUtc, '2026-08-30T23:00:00Z');
-  assert.equal(runSummary.inputShard.window.endAvailableAtUtc, '2026-08-31T00:00:00Z');
-  assert.equal(runSummary.inputShard.window.availableAtExceedingCutoffCount, 0);
-  assert.equal(
-    String(runSummary.inputShard.gcsNpzUri).startsWith(SUPERSEDED_OLD_GCS_PREFIX),
-    false,
-    'Never read superseded 20261226T025424Z prefix',
-  );
-  if (requireVerifiedCodeCommit) {
-    assert.equal(
-      runSummary.codeProvenance?.codeProvenanceStatus,
-      'verified',
-      `Expected verified clean git code provenance, got ${JSON.stringify(runSummary.codeProvenance)}`,
-    );
-    assert.ok(runSummary.codeProvenance?.codeCommitSha, 'Expected verified 40-hex codeCommitSha');
-  }
+  const tightSummary = JSON.parse(readFileSync(tightBudgetSummaryPath, 'utf8'));
+  const rules = verifyP3SummaryPair(runSummary, tightSummary);
 
   const backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-real-backups-'));
   const env = environment(project, port, { backups });
 
-  try {
+  return publishP3ProofAfterTeardown(async () => {
     env.reset({ quiet: true });
     await env.up({ quiet: true, solution: 'solution-v3/package' });
     assertIsolatedLocalUrl(env.base);
@@ -2960,7 +3060,7 @@ export async function runRealP3FactorFactoryDockerProof({
 
     const runStartedIso = assertHonestDecemberUtc(runSummary.startedAtUtc, 'startedAtUtc');
     const runCompletedIso = assertHonestDecemberUtc(runSummary.completedAtUtc, 'completedAtUtc');
-    const regBaseMs = Math.max(Date.parse(runCompletedIso) + 1000, Date.now());
+    const regBaseMs = Math.max(Date.parse(tightSummary.completedAtUtc) + 1000, Date.now());
     const tReg = (offsetMs) => new Date(regBaseMs + offsetMs).toISOString();
 
     const STUDY_ID = runSummary.studyId;
@@ -3085,7 +3185,7 @@ export async function runRealP3FactorFactoryDockerProof({
         splitRef: INNER_DEV_SPLIT_ID,
         studyRef: STUDY_ID,
         codeRepo: 'proerror77/monday-foundry-solution',
-        codeCommitSha: runSummary.codeProvenance.codeCommitSha || '7bc21e0b3766dfabad87dff95f0656f561433ba7',
+        codeCommitSha: runSummary.codeProvenance.codeCommitSha,
         codePath: 'research-pipeline/v3-rsi/run_p3_r28_factor_factory.py',
         codeDigest: runSummary.codeProvenance.codeDigest,
         paramsDigest: cand.paramsDigest,
@@ -3099,7 +3199,7 @@ export async function runRealP3FactorFactoryDockerProof({
 
       const bt = cand.innerDevBacktestPreAllCosts;
       const mt = cand.multipleTesting;
-      const reportId = `src:eval:p3-${cand.canonicalSlug.replace(/_/g, '-')}-inner-dev`;
+      const reportId = factoryReportId(cand);
       const isPassing = cand.outcome === 'pending_independent_review';
       const reportConclusion = isPassing ? 'meets_objectives' : 'does_not_meet';
       const evidenceDigest = sha256HexBoundary(canonicalJsonBoundary({
@@ -3203,7 +3303,7 @@ export async function runRealP3FactorFactoryDockerProof({
       priorCumulativeTrials: mt.priorCumulativeTrials,
       newEvaluatedTrials: mt.newEvaluatedTrials,
       cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
-      candidateLedgerJson: JSON.stringify(runSummary.compactCandidateLedger),
+      candidateLedgerJson: JSON.stringify(bindFactoryReports(runSummary.compactCandidateLedger)),
       baselineContextJson: JSON.stringify(runSummary.baselineContext),
       startedAt: runStartedIso,
       completedAt: runCompletedIso,
@@ -3229,6 +3329,7 @@ export async function runRealP3FactorFactoryDockerProof({
       markings: [],
     });
 
+    let p03BackdatedReviewBeforeRunKnownBlocked409 = false;
     const recordedReviews = [];
     for (const item of registeredCandidateObjects) {
       const c = item.cand;
@@ -3250,6 +3351,14 @@ export async function runRealP3FactorFactoryDockerProof({
         } : {}),
         reviewedAt: reviewAt,
       };
+      if (!recordedReviews.length) {
+        // Keep the candidate, evidence and run fixed. Change only the first review timestamp.
+        await assert.rejects(
+          evaluator.apply('ReviewFactorCandidateAdmission', { ...revInput, reviewedAt: tReg(399) }),
+          (err) => err.status === 409,
+        );
+        p03BackdatedReviewBeforeRunKnownBlocked409 = true;
+      }
       await evaluator.apply('ReviewFactorCandidateAdmission', revInput);
       recordedReviews.push({
         canonicalSlug: item.canonicalSlug,
@@ -3273,27 +3382,17 @@ export async function runRealP3FactorFactoryDockerProof({
     // =========================================================================
 
     // Test 1: Two-Stage PIT `asOf` Isolation (August 31, 2026 vs Post-Registration December 2026)
-    const [
-      augFactoryRes, augFactoryOp,
-      augAssetsRes, augAssetsOp,
-      augLineageRes, augLineageOp,
-      decFactoryRes, decFactoryOp,
-      decAssetsRes, decAssetsOp,
-      decLineageRes, decLineageOp,
-    ] = await Promise.all([
-      research.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+    // Read one role pair at a time. Avoid a burst of twelve reads on the shared gateway pool.
+    const readPair = (query, asOf) => Promise.all([
+      research.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
     ]);
+    const [augFactoryRes, augFactoryOp] = await readPair('QueryFactorFactoryStatus', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augAssetsRes, augAssetsOp] = await readPair('QueryFactorAssets', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augLineageRes, augLineageOp] = await readPair('QueryModelFactorLineage', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [decFactoryRes, decFactoryOp] = await readPair('QueryFactorFactoryStatus', postPrimaryRunAsOf);
+    const [decAssetsRes, decAssetsOp] = await readPair('QueryFactorAssets', postPrimaryRunAsOf);
+    const [decLineageRes, decLineageOp] = await readPair('QueryModelFactorLineage', postPrimaryRunAsOf);
 
     assert.equal(JSON.stringify(augFactoryRes), JSON.stringify(augFactoryOp));
     assert.equal(JSON.stringify(augAssetsRes), JSON.stringify(augAssetsOp));
@@ -3467,32 +3566,13 @@ export async function runRealP3FactorFactoryDockerProof({
       },
     );
 
-    // Ingest tight-budget run (from real tightSummary if supplied, else tight budget envelope) via privileged operator!
-    const tightFc = tightSummary ? tightSummary.funnelCounts : {
-      generatedCount: 6,
-      pitCoverageRejectedCount: 1,
-      exprDedupRejectedCount: 1,
-      corrDedupRejectedCount: 1,
-      innerDevEvaluatedCount: 1,
-      budgetSkippedCount: 2,
-      pendingIndependentReviewCount: 0,
-      falsifiedRetainedCount: 1,
-    };
-    const tightBg = tightSummary ? tightSummary.budget : {
-      maxCandidatesGenerated: 6,
-      maxInnerDevEvaluations: 1,
-      maxCpuSeconds: 120,
-      maxWallSeconds: 180,
-      consumedCpuSeconds: 0.42,
-      consumedWallSeconds: 0.48,
-    };
-    const tightLedger = tightSummary ? tightSummary.compactCandidateLedger : [];
-    const tightRunId = tightSummary ? tightSummary.factoryRunId : 'gov:factor-factory-run:p3-r28-tight-budget-exhausted';
-    const tightRunStarted = tReg(1800);
-    const tightRunCompleted = tReg(1850);
+    const { funnelCounts: tightFc, budget: tightBg, compactCandidateLedger: tightLedger,
+      factoryRunId: tightRunId, multipleTestingLedger: tightMt } = tightSummary;
+    const tightRunStarted = assertHonestDecemberUtc(tightSummary.startedAtUtc);
+    const tightRunCompleted = assertHonestDecemberUtc(tightSummary.completedAtUtc);
     const tightRunKnown = tReg(1900);
-    const tightNewTrials = tightFc.innerDevEvaluatedCount;
-    const tightCumDenom = mt.cumulativeTrialsDenominator + tightNewTrials;
+    const tightNewTrials = tightMt.newEvaluatedTrials;
+    const tightCumDenom = tightMt.cumulativeTrialsDenominator;
 
     await operator.apply('RecordFactorFactoryRun', {
       factoryRunId: tightRunId,
@@ -3502,9 +3582,9 @@ export async function runRealP3FactorFactoryDockerProof({
       factorFamily: R28_FACTOR_FAMILY,
       trainSplitRef: TRAIN_SPLIT_ID,
       innerDevSplitRef: INNER_DEV_SPLIT_ID,
-      frozenRulesDigest: runSummary.frozenRulesDigest,
-      sourceShardDigest: runSummary.inputShard.npzSha256,
-      stopReason: 'budget_exhausted',
+      frozenRulesDigest: tightSummary.frozenRulesDigest,
+      sourceShardDigest: tightSummary.inputShard.npzSha256,
+      stopReason: tightSummary.stopReason,
       maxCandidatesGenerated: tightBg.maxCandidatesGenerated,
       maxInnerDevEvaluations: tightBg.maxInnerDevEvaluations,
       maxCpuSeconds: tightBg.maxCpuSeconds,
@@ -3519,11 +3599,11 @@ export async function runRealP3FactorFactoryDockerProof({
       budgetSkippedCount: tightFc.budgetSkippedCount,
       pendingIndependentReviewCount: tightFc.pendingIndependentReviewCount,
       falsifiedRetainedCount: tightFc.falsifiedRetainedCount,
-      priorCumulativeTrials: mt.cumulativeTrialsDenominator,
+      priorCumulativeTrials: tightMt.priorCumulativeTrials,
       newEvaluatedTrials: tightNewTrials,
       cumulativeTrialsDenominator: tightCumDenom,
-      candidateLedgerJson: JSON.stringify(tightLedger),
-      baselineContextJson: JSON.stringify(runSummary.baselineContext),
+      candidateLedgerJson: JSON.stringify(bindFactoryReports(tightLedger)),
+      baselineContextJson: JSON.stringify(tightSummary.baselineContext),
       startedAt: tightRunStarted,
       completedAt: tightRunCompleted,
       knownAt: tightRunKnown,
@@ -3539,14 +3619,16 @@ export async function runRealP3FactorFactoryDockerProof({
     let evaluatorRecordRunBlocked403 = false;
     let tradingOpsRecordRunBlocked403 = false;
 
-    const targetItem = registeredCandidateObjects[0];
+    // This proves refusal of a real negative candidate. The synthetic contract tests missing attestation separately.
+    const targetItem = registeredCandidateObjects.find((item) => item.outcome === 'falsified_retained');
+    assert.ok(targetItem, 'A real negative candidate is required for the refusal probes');
     await assert.rejects(
       evaluator.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'approved_for_production',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3561,10 +3643,10 @@ export async function runRealP3FactorFactoryDockerProof({
     await assert.rejects(
       operator.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'promoted',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3579,10 +3661,10 @@ export async function runRealP3FactorFactoryDockerProof({
     await assert.rejects(
       research.apply('ReviewFactorCandidateAdmission', {
         factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
         evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
         outcome: 'pending_independent_review',
-        cumulativeTrialsDenominator: tightCumDenom,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
         deflatedSharpeRatio: 0.99,
         bhFdrQValue: 0.01,
         incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
@@ -3668,25 +3750,6 @@ export async function runRealP3FactorFactoryDockerProof({
       (err) => {
         p01DirectEvalPromotionBlocked409 = err.status === 409;
         return p01DirectEvalPromotionBlocked409;
-      },
-    );
-
-    // 2. P0-3: Backdated reviewedAt < factoryRun.knownAt fails closed 409
-    let p03BackdatedReviewBeforeRunKnownBlocked409 = false;
-    await assert.rejects(
-      evaluator.apply('ReviewFactorCandidateAdmission', {
-        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
-        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
-        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
-        outcome: 'falsified_retained',
-        cumulativeTrialsDenominator: tightCumDenom,
-        eliminationStage: 'inner_dev_full_cost_gate',
-        eliminationReason: 'Backdated review before run.knownAt must fail closed',
-        reviewedAt: new Date(Date.parse(tightRunKnown) - 10).toISOString(),
-      }),
-      (err) => {
-        p03BackdatedReviewBeforeRunKnownBlocked409 = err.status === 409;
-        return p03BackdatedReviewBeforeRunKnownBlocked409;
       },
     );
 
@@ -3815,7 +3878,7 @@ export async function runRealP3FactorFactoryDockerProof({
       denied403ProbesVerified: `${primaryRbacVerified.denied403Verified}/${primaryRbacVerified.probesExecuted}`,
     };
 
-    const proof = {
+    return {
       schema: 'monday.v3.p3_r28_automated_factor_factory_proof.v1',
       proofCategory: 'real_source_isolated_nonsealed_local_cpu_factor_factory',
       isSyntheticContractFixture: false,
@@ -3853,10 +3916,10 @@ export async function runRealP3FactorFactoryDockerProof({
       },
       tightBudgetExhaustionRun: {
         factoryRunId: tightRunId,
-        stopReason: 'budget_exhausted',
+        stopReason: tightSummary.stopReason,
         budget: tightBg,
         funnelCounts: tightFc,
-        priorCumulativeTrials: mt.cumulativeTrialsDenominator,
+        priorCumulativeTrials: tightMt.priorCumulativeTrials,
         newEvaluatedTrials: tightNewTrials,
         cumulativeTrialsDenominator: tightCumDenom,
         writtenByPrivilegedOperatorAlongsideMarkedRows: true,
@@ -3868,7 +3931,7 @@ export async function runRealP3FactorFactoryDockerProof({
         baseUrl: env.base,
         ontology: 'MondayV3',
         liveControlPlaneMutated: false,
-        teardownCompleted: true,
+        teardownCompleted: false,
         anyTimestampBackdatedToAugust2026: false,
         timestampsUtc: {
           runStartedIso,
@@ -3936,6 +3999,9 @@ export async function runRealP3FactorFactoryDockerProof({
           denominatorResetOrDecreaseRejected409: denominatorResetRejected409,
         },
         autoPromotionAndRbacBlocks: {
+          refusalScope: 'real_falsified_candidate',
+          factoryRunId: runSummary.factoryRunId,
+          factorVersionId: targetItem.factorVersionId,
           directApprovedForProductionRejected409: autoPromotionApprovedBlocked409,
           directPromotedRejected409: autoPromotionPromotedBlocked409,
           p01DirectRecordFactorEvaluationPromotionBypassRejected409: p01DirectEvalPromotionBlocked409,
@@ -3968,19 +4034,10 @@ export async function runRealP3FactorFactoryDockerProof({
         officialMainlineToP3UpgradeRbacProof: officialMainlineUpgradeRbacProof,
       },
     };
-
-    const serializedProof = JSON.stringify(proof, null, 2) + '\n';
-    if (/\/Users\//.test(serializedProof)) {
-      throw new Error('Refusing to write P3 proof JSON containing local /Users/ workstation path leak!');
-    }
-    if (proofOutPath) {
-      writeFileSync(proofOutPath, serializedProof, 'utf8');
-    }
-    return proof;
-  } finally {
+  }, () => {
     env.reset({ quiet: true });
     rmSync(backups, { recursive: true, force: true });
-  }
+  }, proofOutPath);
 }
 
 function parseCliArgs(argv) {
@@ -3999,12 +4056,11 @@ function parseCliArgs(argv) {
     else if (a === '--proof-out') opts.proofOut = argv[++i];
     else if (a === '--port') opts.port = Number(argv[++i]);
     else if (a === '--project') opts.project = argv[++i];
-    else if (a === '--allow-unverified-code-commit') opts.requireVerifiedCodeCommit = false;
     else if (a === '--require-verified-code-commit') opts.requireVerifiedCodeCommit = true;
     else throw new Error(`Unknown CLI argument: ${a}`);
   }
-  if (!opts.factorySummary || !opts.proofOut) {
-    throw new Error('Usage: node p3-r28-factor-factory-driver.mjs --factory-summary <path> [--tight-summary <path>] --proof-out <path>');
+  if (!opts.factorySummary || !opts.tightSummary || !opts.proofOut) {
+    throw new Error('Usage: node p3-r28-factor-factory-driver.mjs --factory-summary <path> --tight-summary <path> --proof-out <path>');
   }
   return opts;
 }
@@ -4013,7 +4069,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const opts = parseCliArgs(process.argv.slice(2));
   const proof = await runRealP3FactorFactoryDockerProof({
     factorySummaryPath: resolve(opts.factorySummary),
-    tightBudgetSummaryPath: opts.tightSummary ? resolve(opts.tightSummary) : null,
+    tightBudgetSummaryPath: resolve(opts.tightSummary),
     proofOutPath: resolve(opts.proofOut),
     port: opts.port,
     project: opts.project,
