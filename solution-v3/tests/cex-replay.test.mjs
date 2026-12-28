@@ -5,16 +5,27 @@ import { digestReplay, syntheticReplay } from './cex-replay-fixture.mjs';
 
 function setup(venue) {
   const f = syntheticReplay(venue);
-  const study = { ref: f.study, revision: 1, properties: { ...f.studyPayload, state: 'Proposed' } };
+  const study = { ref: f.study, revision: 1, properties: { ...f.studyPayload, state: 'Executing' } };
   const splitRow = properties => ({ ref: { type: 'ValidationSplit', id: properties.splitId }, revision: 2, properties });
   const split = splitRow(f.split);
   const rows = [split, splitRow(f.boundary.validationSplitProperties)];
+  const runs = new Map();
   const objects = {
+    async create(ref, properties) {
+      assert.equal(ref.type, 'ResearchRun');
+      assert.equal(runs.has(ref.id), false);
+      runs.set(ref.id, { ref, revision: 1, properties });
+    },
+    async link(edge) {
+      assert.deepEqual(edge, { type: 'ResearchRunStudy', from: runs.get(edge.from.id).ref, to: f.study });
+    },
     async read(ref) {
+      if (ref.type === 'ResearchRun') return runs.get(ref.id);
       assert.deepEqual(ref, f.study); // No direct read of a potentially marked split.
       return study;
     },
     async query({ type, filter }) {
+      if (type === 'ResearchRun') return { items: [...runs.values()] };
       if (type === 'Study') return { items: [study] };
       if (type === 'OperationalReview') return { items: [] };
       assert.equal(type, 'ValidationSplit');
@@ -22,10 +33,10 @@ function setup(venue) {
       return { items: rows };
     },
     async edit(ref, expected, patch) {
-      assert.deepEqual(ref, f.study);
-      assert.equal(expected, study.revision);
-      Object.assign(study.properties, patch);
-      study.revision += 1;
+      const row = await this.read(ref);
+      assert.equal(expected, row.revision);
+      Object.assign(row.properties, patch);
+      row.revision += 1;
     },
   };
   const ctx = {
@@ -38,41 +49,36 @@ function setup(venue) {
     return edits[name](args, context);
   };
   const request = () => apply('RequestCexReplay', f.request);
-  const inspect = (context = ctx) => queries.InspectCexReplay({ studyId: f.studyId }, context);
-  const approve = async () => {
-    const transition = toState => ({ study: f.study, toState });
-    await apply('AdvanceStudyState', transition('Planning'));
-    await apply('AdvanceStudyState', transition('AwaitingPlanApproval'));
-    const run = transition('Executing');
-    assert.equal(await guards.StudyTransitionIsValid(run, ctx), false);
-    await apply('AdvanceStudyState', run, {
-      ...ctx, principal: { actorOwner: 'usr:reviewer', owner: 'org:monday', role: 'independent-evaluator' },
-    });
+  const inspect = (context = ctx) => queries.InspectCexReplay({ runId: f.run.id }, context);
+  const operator = { ...ctx, principal: { actorOwner: 'usr:reviewer', owner: 'org:monday', role: 'operator' } };
+  const approve = () => apply('ApproveResearchRun', f.approval, operator);
+  return {
+    ...f, get doc() { return runs.get(f.run.id); }, studyRow: study, splitRow: split,
+    rows, ctx, operator, apply, requestReplay: request, inspect, approve,
   };
-  return { ...f, doc: study, splitRow: split, rows, ctx, apply, requestReplay: request, inspect, approve };
 }
 
 test('immutable request, independent approval, terminal digest and retry survive impersonated org ownership', async () => {
   const f = setup();
-  assert.equal((await f.inspect()).status, 'none');
+  assert.equal((await f.inspect()).status, 'blocked');
   await f.requestReplay();
-  assert.equal(f.doc.properties.cexReplayRequestedBy, 'usr:requester');
-  assert.equal(f.doc.properties.cexReplayRequestSha256, f.result.requestSha256);
+  assert.equal(f.doc.properties.requestedBy, 'usr:requester');
+  assert.equal(f.doc.properties.requestSha256, f.result.requestSha256);
   const pending = await f.inspect();
   assert.equal(pending.status, 'pending');
   assert.equal(pending.requestJson, undefined);
   assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
   await f.requestReplay();
-  assert.equal(f.doc.revision, 2);
+  assert.equal(f.doc.revision, 1);
   assert.equal(await guards.CanRequestCexReplay({ ...f.request, engineSha256: '1'.repeat(64) }, f.ctx), false);
   await f.approve();
-  assert.equal(f.doc.properties.cexReplayApprovedBy, 'usr:reviewer');
+  assert.equal(f.doc.properties.approvedBy, 'usr:reviewer');
   assert.equal((await f.inspect()).status, 'ready');
   assert.equal(await guards.CanRequestCexReplay(f.request, f.ctx), false);
   await f.apply('RecordCexReplayResult', f.result);
   const revision = f.doc.revision;
   const expected = {
-    studyId: f.studyId, state: 'Executing', status: 'completed', requestJson: f.request.requestJson,
+    runId: f.run.id, studyId: f.studyId, state: 'Executing', status: 'completed', requestJson: f.request.requestJson,
     engineSha256: f.request.engineSha256, requestSha256: f.result.requestSha256,
     receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
   };
@@ -83,7 +89,7 @@ test('immutable request, independent approval, terminal digest and retry survive
   await f.apply('AdvanceStudyState', { study: f.study, toState: 'Stopped' });
   assert.deepEqual(await f.inspect(), { ...expected, state: 'Stopped' });
   assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
-  f.doc.properties.cexReplayReceiptSha256 = '0'.repeat(64);
+  f.doc.properties.receiptSha256 = '0'.repeat(64);
   assert.equal((await f.inspect()).status, 'blocked');
 });
 
@@ -160,7 +166,7 @@ test('invalid requests, implicit authority, cross-family access and mutable inpu
     { ...f.ctx, objects: { ...f.ctx.objects, model: { document: { id: 'MondayV3' } }, access: { allows: () => false } } },
   ]) {
     assert.equal(await allowed(f.request.requestJson, context), false);
-    assert.deepEqual(await f.inspect(context), { studyId: f.studyId, status: 'blocked' });
+    assert.deepEqual(await f.inspect(context), { runId: f.run.id, status: 'blocked' });
   }
   for (const patch of [
     { studyRef: 'other' }, { datasetFamily: 'monday.binance_5m_oi_vol.v1' }, { frozen: false }, { role: 'validation' },
@@ -180,18 +186,19 @@ test('revalidate approval, frozen revision, protection and embargo on worker pic
   await f.requestReplay();
   await f.approve();
   const blocked = async () => {
-    assert.deepEqual(await f.inspect(), { studyId: f.studyId, status: 'blocked' });
+    assert.deepEqual(await f.inspect(), { runId: f.run.id, status: 'blocked' });
     assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
   };
   for (const patch of [
-    { state: 'Stopped' }, { state: 'Blocked' }, { cexReplayApprovedBy: undefined }, { cexReplayApprovedBy: 'usr:requester' },
-    { cexReplayReceiptJson: f.result.receiptJson },
-    { cexReplayRequestSha256: '0'.repeat(64) }, { periodTo: f.split.rangeFrom }, { datasetFamily: 'monday.bybit_l2_ofp.v1' },
+    { state: 'Stopped' }, { state: 'Blocked' }, { approvedBy: undefined }, { approvedBy: 'usr:requester' },
+    { receiptJson: f.result.receiptJson },
+    { requestSha256: '0'.repeat(64) }, { periodTo: f.split.rangeFrom }, { datasetFamily: 'monday.bybit_l2_ofp.v1' },
   ]) {
-    const original = f.doc.properties;
-    f.doc.properties = { ...original, ...patch };
+    const target = patch.state || patch.periodTo ? f.studyRow : f.doc;
+    const original = target.properties;
+    target.properties = { ...original, ...patch };
     await blocked();
-    f.doc.properties = original;
+    target.properties = original;
   }
   f.splitRow.revision += 1;
   await blocked();
@@ -234,4 +241,76 @@ test('explicit failure is final and cannot carry metrics, arbitrary text or a su
   await f.apply('RecordCexReplayResult', failure);
   assert.equal((await f.inspect()).status, 'failed');
   assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
+});
+
+test('two independent experiments share a study, never its approvals or receipts', async () => {
+  const f = setup();
+  const other = syntheticReplay('bybit_linear', true);
+  const submit = (patch = {}) => guards.CanRequestCexReplay({ ...other.request, ...patch }, f.ctx);
+  const summary = () => queries.CompareResearchRuns({ studyId: f.studyId }, f.ctx);
+  assert.equal(await submit(), false, 'no challenger before baseline');
+  await f.requestReplay();
+  assert.equal(await submit({ variable: 'threshold' }), false);
+  assert.equal(await submit({ engineSha256: 'a'.repeat(64) }), false);
+  assert.equal(await submit({ requestJson: JSON.stringify({ ...other.payload, threshold: 0.5 }) }), false);
+  assert.equal(await submit({ requestJson: JSON.stringify(Object.fromEntries(Object.entries(f.payload).reverse())) }), false);
+  assert.equal(await submit(), true);
+  await f.apply('RequestCexReplay', other.request);
+  await f.approve();
+  await f.approve();
+  assert.equal(f.doc.revision, 2);
+  assert.equal(await guards.CanApproveResearchRun({ ...other.approval, requestSha256: f.approval.requestSha256 }, f.operator), false);
+  assert.equal((await summary()).runs.find(row => row.runId === other.run.id).status, 'pending');
+  await f.apply('ApproveResearchRun', other.approval, f.operator);
+  assert.equal(await guards.CanRecordCexReplayResult({ ...f.result, run: other.run }, f.ctx), false);
+  assert.equal(await guards.CanRecordCexReplayResult({ ...other.result, receiptJson: f.result.receiptJson }, f.ctx), false);
+  await f.apply('RecordCexReplayResult', f.result);
+  await f.apply('RecordCexReplayResult', { ...other.result, receiptJson: JSON.stringify(other.failure) });
+  const counts = {};
+  const query = f.ctx.objects.query;
+  f.ctx.objects.query = spec => {
+    counts[spec.type] = (counts[spec.type] ?? 0) + 1;
+    return query(spec);
+  };
+  const report = await summary();
+  assert.deepEqual(counts, { ResearchRun: 1, ValidationSplit: 1, OperationalReview: 1 });
+  assert.deepEqual(report.runs.map(row => row.status), ['completed', 'failed']);
+  assert.equal(report.runs[0].realizedPnlUsd, f.receipt.realizedPnlUsd);
+  assert.equal(report.runs[1].realizedPnlUsd, undefined);
+  assert.equal(await submit({ requestJson: JSON.stringify({ ...other.payload, latencyMs: 40 }) }), false, 'failures count against maxTrials');
+  assert.equal(f.studyRow.revision, 1);
+  assert.throws(() => edits.RelateV3DomainRecords({ domain: 'Research', objectTypes: ['ResearchRun'] }, f.ctx),
+    /ownership is fixed/);
+});
+
+test('trial authorization is bound to the exact plan, principal and dataset', async () => {
+  const f = setup();
+  const sp = f.studyRow.properties;
+  const canRequest = () => guards.CanRequestCexReplay(f.request, f.ctx);
+  for (const budget of [undefined, '{}', '{"maxTrials":0}', '{"maxTrials":33}', '{"maxTrials":1.2}']) {
+    sp.budgetCapJson = budget;
+    assert.equal(await canRequest(), false);
+  }
+  sp.budgetCapJson = f.studyPayload.budgetCapJson;
+  sp.cexReplayStatus = 'requested';
+  assert.equal(await canRequest(), false);
+  delete sp.cexReplayStatus;
+  assert.equal(await guards.CanRequestCexReplay(f.request, f.operator), false);
+  await f.requestReplay();
+  for (const principal of [
+    f.ctx.principal,
+    { role: 'operator', actorOwner: f.ctx.principal.actorOwner },
+    { role: 'operator', actorOwner: sp.owner },
+    { role: 'independent-evaluator', actorOwner: 'usr:reviewer' },
+  ]) assert.equal(await guards.CanApproveResearchRun(f.approval, { ...f.ctx, principal }), false);
+  assert.equal(await guards.CanApproveResearchRun({ ...f.approval, engineSha256: 'c'.repeat(64) }, f.operator), false);
+  f.studyRow.revision += 1;
+  assert.equal(await guards.CanApproveResearchRun(f.approval, f.operator), false);
+  f.studyRow.revision -= 1;
+  await f.approve();
+  f.studyRow.revision += 1;
+  assert.equal((await f.inspect()).status, 'blocked');
+  assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
+  assert.deepEqual(await queries.CompareResearchRuns({ studyId: f.studyId }, f.ctx),
+    { studyId: f.studyId, status: 'blocked', runs: [] });
 });

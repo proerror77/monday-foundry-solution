@@ -9,7 +9,7 @@ import {
   count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
-import { replayStudyProperties } from '../cex-replay.mjs';
+import { replayStudyProperties, researchRun } from '../cex-replay.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 const DECISION_RECORD_LABELS = {
@@ -417,6 +417,8 @@ export const researchDomain = domain(
         },
       },
     }),
+
+    researchRun,
 
     entity('FactorFactoryRun', '因子自动化工厂批次台账', '受治理的预算约束因子挖掘批次运行台账：冻结事前评估规则 SHA-256、硬算力与搜索预算、两阶段去重漏斗、全摩擦与正交化增量价值门禁、单调递增的累计多重检验总分母（N_cumulative）及零自动晋升准入台账', {
       id: 'factoryRunId',

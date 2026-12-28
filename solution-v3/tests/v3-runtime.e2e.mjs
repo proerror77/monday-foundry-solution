@@ -1011,20 +1011,31 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
 // Run before the isolation suites tear down the shared Compose project.
 test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
   const f = syntheticReplay('binance_usdm');
-  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
-  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
+  const second = syntheticReplay('binance_usdm', true);
+  const inspect = (trial = f) => research.call('InspectCexReplay', { runId: trial.run.id });
+  const runRow = async () => (await research.query({ type: 'ResearchRun', where: { runId: f.run.id } })).items[0];
   const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
   await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
   await research.apply('CreateStudy', f.studyPayload);
   await research.apply('RegisterValidationSplit', f.split);
   await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
-  await research.apply('RequestCexReplay', f.request);
-  assert.equal((await inspect()).status, 'pending');
-  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await assert.rejects(research.apply('RequestCexReplay', f.request), err => err.status === 409);
   await advance(research, 'Planning');
   await advance(research, 'AwaitingPlanApproval');
-  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
   await advance(evaluator, 'Executing');
+  await research.apply('RequestCexReplay', f.request);
+  await research.apply('RequestCexReplay', second.request);
+  assert.equal((await inspect()).status, 'pending');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await assert.rejects(research.apply('ApproveResearchRun', f.approval), err => err.status === 403);
+  await operator.apply('ApproveResearchRun', f.approval);
+  assert.equal((await inspect(second)).status, 'pending');
+  await operator.apply('ApproveResearchRun', second.approval);
+  await assert.rejects(research.apply('RecordCexReplayResult', {
+    ...second.result, receiptJson: f.result.receiptJson,
+  }), err => err.status === 409);
+  await research.apply('RecordCexReplayResult', { ...second.result, receiptJson: JSON.stringify(second.failure) });
+  assert.equal((await inspect(second)).status, 'failed');
   const ready = await inspect();
   assert.equal(ready.status, 'ready');
   assert.equal(ready.requestJson, f.request.requestJson);
@@ -1040,17 +1051,22 @@ test('MondayV3 offline CEX replay through real Actions and independent principal
   });
   assert.deepEqual(await inspect(), ready);
   await research.apply('RecordCexReplayResult', f.result);
-  const written = await studyRow();
-  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
-  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
+  const written = await runRow();
+  assert.ok(written.properties.requestedBy && written.properties.approvedBy);
+  assert.notEqual(written.properties.requestedBy, written.properties.approvedBy);
   await research.apply('RecordCexReplayResult', f.result);
-  assert.equal((await studyRow()).revision, written.revision);
+  assert.equal((await runRow()).revision, written.revision);
   await assert.rejects(research.apply('RecordCexReplayResult', {
     ...f.result, receiptJson: JSON.stringify(f.failure),
   }), err => err.status === 409);
   assert.deepEqual(await inspect(), {
     ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
   });
+  const compare = await research.call('CompareResearchRuns', { studyId: f.studyId });
+  assert.equal(compare.status, 'ok');
+  assert.equal(compare.runs.length, 2);
+  assert.equal(compare.runs.find(r => r.variable === 'baseline').realizedPnlUsd, f.receipt.realizedPnlUsd);
+  assert.equal(compare.runs.find(r => r.variable === 'latencyMs').status, 'failed');
 });
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {

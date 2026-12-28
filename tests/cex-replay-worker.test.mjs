@@ -20,6 +20,7 @@ const request = {
 };
 const requestJson = JSON.stringify(request);
 const requestSha256 = sha(requestJson);
+const runId = 'gov:run:' + requestSha256;
 
 function setup(t, hostBehavior = '') {
   const folder = mkdtempSync(join(tmpdir(), 'cex-replay-test-'));
@@ -52,17 +53,17 @@ function setup(t, hostBehavior = '') {
   writeFileSync(engine, code, { mode: 0o700 });
   writeFileSync(tape, wire);
   const engineSha256 = sha(code);
-  const view = { studyId, state: 'Executing', status: 'ready', requestSha256, requestJson, engineSha256 };
+  const view = { runId, studyId, state: 'Executing', status: 'ready', requestSha256, requestJson, engineSha256 };
   const submissions = [];
   const client = {
     async call(name, args) {
       assert.equal(name, 'InspectCexReplay');
-      assert.deepEqual(args, { studyId });
+      assert.deepEqual(args, { runId });
       return { ...view };
     },
     async apply(name, input, id) {
       assert.equal(name, 'RecordCexReplayResult');
-      assert.deepEqual(input.study, { type: 'Study', id: studyId });
+      assert.deepEqual(input.run, { type: 'ResearchRun', id: runId });
       assert.equal(input.requestSha256, requestSha256);
       assert.equal(input.engineSha256, engineSha256);
       submissions.push({ input, id });
@@ -71,7 +72,7 @@ function setup(t, hostBehavior = '') {
       view.receiptSha256 = sha(input.receiptJson);
     },
   };
-  const run = options => runCexReplay({ client, studyId, engine, engineSha256, tape, evidenceDir, ...options });
+  const run = options => runCexReplay({ client, runId, engine, engineSha256, tape, evidenceDir, ...options });
   return { view, run, dir, marker, evidenceDir, client, submissions, host, tape, engine };
 }
 
@@ -196,6 +197,7 @@ test('failures record only the code and terminal readback must match', async t =
 test('dry run executes the approved host without publishing or retaining evidence', async t => {
   const { run, view, marker, evidenceDir, submissions } = setup(t);
   const result = await run({ dryRun: true });
+  assert.equal(result.runId, runId);
   assert.equal(result.status, 'preview');
   assert.equal(result.preview.state, 'completed');
   assert.equal(result.preview.positionQty, '-0.1');
@@ -241,4 +243,12 @@ test('dry run reports invalid receipts and leaves no terminal failure', async t 
   assert.deepEqual(readdirSync(evidenceDir), []);
   assert.equal(view.status, 'ready');
   assert.equal(submissions.length, 0);
+});
+
+test('refuses another experiment even under the same study', async t => {
+  const { run, view, marker } = setup(t);
+  view.runId = 'gov:run:' + sha('another');
+  await assert.rejects(run(), /wrong research run/);
+  await assert.rejects(run({ runId: view.runId, client: { call: async () => view } }), /invalid request or engine identity/);
+  assert.equal(existsSync(marker), false);
 });

@@ -93,19 +93,23 @@ function verified(record, dir, requestJson, request, binding) {
   check(existsSync(dir), 'missing local replay evidence');
   const local = loadResult(dir, requestJson, request, binding);
   check(JSON.stringify(local) === record.receiptJson, 'replay readback mismatch');
-  return { studyId: record.studyId, status: record.status, requestSha256, receiptSha256 };
+  return { runId: record.runId, studyId: record.studyId, status: record.status, requestSha256, receiptSha256 };
 }
 
-export async function runCexReplay({ client, studyId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000, dryRun = false }) {
+export async function runCexReplay({ client, runId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000, dryRun = false }) {
   check(typeof dryRun === 'boolean', 'invalid dry-run option');
-  const inspect = () => client.call('InspectCexReplay', { studyId });
+  check(typeof runId === 'string' && /^gov:run:[a-f0-9]{64}$/.test(runId), 'invalid research run');
+  const inspect = async () => {
+    const view = await client.call('InspectCexReplay', { runId });
+    check(view.runId === runId, 'wrong research run');
+    return view;
+  };
   const initial = await inspect();
-  check(initial.studyId === studyId && typeof studyId === 'string' && studyId.length > 0, 'wrong study');
-  const { requestJson, requestSha256, status } = initial;
-  if (status !== 'ready' && status !== 'completed' && status !== 'failed') return { studyId, status };
-  if (status === 'ready' && initial.state !== 'Executing') return { studyId, status: 'blocked' };
+  const { studyId, requestJson, requestSha256, status } = initial;
+  if (status !== 'ready' && status !== 'completed' && status !== 'failed') return { runId, studyId, status };
+  if (status === 'ready' && initial.state !== 'Executing') return { runId, studyId, status: 'blocked' };
   const request = parseCexReplayRequest(requestJson);
-  check(request?.studyId === studyId && requestSha256 === sha(requestJson)
+  check(runId === 'gov:run:' + requestSha256 && request?.studyId === studyId && requestSha256 === sha(requestJson)
     && /^[0-9a-f]{64}$/.test(engineSha256) && initial.engineSha256 === engineSha256, 'invalid request or engine identity');
   const binding = { requestSha256, engineSha256 };
   const dir = resolve(evidenceDir, requestSha256);
@@ -140,7 +144,7 @@ export async function runCexReplay({ client, studyId, engine, engineSha256, tape
         writeOnce(join(stage, 'request.json'), requestJson);
         const preview = execute(binary, wire, stage, request, binding, timeoutMs);
         await recheck();
-        return { studyId, status: 'preview', requestSha256, preview };
+        return { runId, studyId, status: 'preview', requestSha256, preview };
       } finally {
         rmdirSync(dir);
       }
@@ -159,13 +163,13 @@ export async function runCexReplay({ client, studyId, engine, engineSha256, tape
   }
 
   await client.apply('RecordCexReplayResult', {
-    study: { type: 'Study', id: studyId }, ...binding, receiptJson: JSON.stringify(result),
+    run: { type: 'ResearchRun', id: runId }, ...binding, receiptJson: JSON.stringify(result),
   }, 'cex-replay-' + requestSha256);
   return verified(await inspect(), dir, requestJson, request, binding);
 }
 
 async function main() {
-  const names = ['study-id', 'engine', 'engine-sha256', 'tape', 'evidence-dir', 'foundry-url', 'token-file'];
+  const names = ['run-id', 'engine', 'engine-sha256', 'tape', 'evidence-dir', 'foundry-url', 'token-file'];
   const { values } = parseArgs({ options: {
     ...Object.fromEntries(names.map(k => [k, { type: 'string' }])),
     'dry-run': { type: 'boolean', default: false },
@@ -182,7 +186,7 @@ async function main() {
     }),
   });
   const result = await runCexReplay({
-    client, studyId: values['study-id'], engine: values.engine, engineSha256: values['engine-sha256'],
+    client, runId: values['run-id'], engine: values.engine, engineSha256: values['engine-sha256'],
     tape: values.tape, evidenceDir: values['evidence-dir'], dryRun: values['dry-run'],
   });
   console.log(JSON.stringify(result));

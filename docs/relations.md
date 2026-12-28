@@ -55,3 +55,10 @@ stateDiagram-v2
 | 主机与发布 | CloudHost、ServiceUnit、ReleaseUnit、GateVerdict、RolloutTransition | 云厂商与每次 cutover 的回执 | 采集监控现在暂停，恢复后再接 |
 | 交易所 | InstrumentSpec、FeeSchedule | 交易所接口 | 必须带生效时间，否则会用今天的费率算过去 |
 | 运行时 | RuntimeInstance、TradingAccount、PositionState、SentinelAlert、AttributionEvent | hft-live 的本地签名日志 | 运行时还没有上线 |
+
+## 研究实验的归属
+
+`ResearchRunStudy` 将每个 `ResearchRun` 固定到一个 `Study`。每个课题最多拥有经预算批准的 32 项实验。
+实验原始依据为已冻结的请求和 Rust 离线回执。唯一写入路径为实验治理 Action。
+研究员申请实验，独立操作员审批，受控工作进程登记结果。研究员通过 `CompareResearchRuns` 比较同一基线的单变量变化。
+算力任务、重试、环境配置和日志留在 Foundry 原生资源与离线工作进程。

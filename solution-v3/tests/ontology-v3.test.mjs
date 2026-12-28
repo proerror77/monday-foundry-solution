@@ -41,7 +41,7 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.16.0 compiles cleanly with 32 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.16.0 compiles cleanly with 33 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
   assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.16.0']);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
@@ -59,10 +59,22 @@ test('MondayV3 3.16.0 compiles cleanly with 32 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 32 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 38 total objectTypes
-  assert.equal(model.document.objectTypes.length, 38);
-  assert.equal(model.document.linkTypes.length, 89, 'MondayV3 must have exactly 89 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
+  // 33 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 39 total objectTypes
+  assert.equal(model.document.objectTypes.length, 39);
+  assert.equal(model.document.linkTypes.length, 90, 'MondayV3 must have exactly 90 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
   assert.ok(model.links.has('StudyParentStudy'));
+  const trial = model.object('ResearchRun');
+  assert.ok(model.implements('ResearchRun', 'EvidenceBacked'));
+  assert.ok(model.navigation('Study', 'researchRuns'));
+  assert.equal(model.links.get('ResearchRunStudy').from.cardinality, 'one');
+  assert.equal(trial.properties.studyRef.required, true);
+  for (const key of ['arm', 'variable', 'engineSha256', 'requestSha256', 'studyRevision', 'maxTrials']) {
+    assert.equal(trial.properties[key].required, true);
+  }
+  for (const key of ['computeEndpoint', 'command', 'workerId', 'retryCount', 'jobId']) {
+    assert.equal(trial.properties[key], undefined);
+  }
+  assert.equal(roles.principals['research-agent'].actions.includes('ApproveResearchRun'), false);
   assert.equal(model.links.get('StudyParentStudy')?.from.cardinality, 'one', 'StudyParentStudy must stay bounded one-parent per Study');
   assert.ok(model.objects.has('HistoricalDataSource'));
   assert.ok(model.links.has('OperationalReviewHistoricalDataSource'));
@@ -122,7 +134,7 @@ test('Orthogonal Market/Instrument separation & Platform Resource eviction invar
   // Infrastructure/Data/Compute plumbing tables are evicted to native Foundry Resources
   const evictedTypes = [
     'RuntimeDeployment', 'DataSource', 'Dataset', 'DatasetVersion', 'DataQualityIncident',
-    'Budget', 'ComputeLease', 'ResearchRun', 'Artifact', 'MarketObservation', 'PortfolioSnapshot',
+    'Budget', 'ComputeLease', 'ComputeJob', 'TrainingRun', 'Artifact', 'MarketObservation', 'PortfolioSnapshot',
     'Order', 'Fill', 'RiskLimit', 'Strategy', 'StrategyVersion', 'StrategyValidation',
   ];
   for (const retired of evictedTypes) {
@@ -289,8 +301,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 32 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 32);
+  // Every ObjectView validates against objectViewSchema, covers all 33 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 33);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -542,7 +554,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 32);
+  assert.equal(coreBusinessTypes.length, 33);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1295,8 +1307,8 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
 });
 
 test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog schema & agent bindings', () => {
-  // 32 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 38
-  assert.equal(model.document.objectTypes.length, 38);
+  // 33 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 39
+  assert.equal(model.document.objectTypes.length, 39);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
