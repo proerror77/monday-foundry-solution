@@ -912,11 +912,31 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanUpdateStudyPlan({ study, parentStudyRef, budgetCapJson }, { objects } = {}) {
+    async CanUpdateStudyPlan(
+      {
+        study, parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      },
+      { objects } = {},
+    ) {
       if (!study || study.type !== 'Study' || typeof study.id !== 'string' || !study.id) return false;
       const doc = await tryRead(objects, study);
       if (!doc) return false;
-      if (['Concluded', 'Stopped'].includes(doc.properties?.state)) return false;
+      const currentState = doc.properties?.state;
+      if (['Concluded', 'Stopped'].includes(currentState)) return false;
+
+      // Once submitted for approval or executing, block direct mutation of execution-critical plan fields;
+      // allow only harmless Git/report provenance updates. Revising an approved plan requires returning to Planning.
+      const mutatesExecutionCriticalPlan = [
+        parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      ].some((v) => v !== undefined);
+      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+        return false;
+      }
+
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;

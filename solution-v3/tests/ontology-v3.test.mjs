@@ -1928,6 +1928,7 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
   const { guards, edits, queries } = bundled;
   const store = new Map();
   const links = [];
+  const recordedQueries = [];
   const keyOf = (ref) => `${ref.type}:${ref.id}`;
   const putObj = (type, id, properties) => {
     const k = `${type}:${id}`;
@@ -1940,7 +1941,9 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
       if (!hit) throw new Error(`Missing ${keyOf(ref)}`);
       return hit;
     },
-    async query({ type, where = {}, filter }) {
+    async query(q) {
+      recordedQueries.push(q);
+      const { type, where = {}, filter } = q;
       const items = [];
       for (const item of store.values()) {
         if (item.ref.type !== type) continue;
@@ -2018,6 +2021,19 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     recordedAt: '2026-12-20T00:00:00.000Z',
     dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
     markings: ['SEALED_HOLDOUT'],
+  });
+  // Seed historically quarantined unmarked directive (must be excluded by containment checks!)
+  putObj('LearningDirective', 'gov:dir:funding-outerloop-20261223t063011z', {
+    directiveId: 'gov:dir:funding-outerloop-20261223t063011z',
+    title: 'Historical quarantined unmarked directive',
+    status: 'active',
+    scope: 'cross_arb_carry',
+    summary: 'Quarantined unmarked sealed holdout leak.',
+    falsifiedClaim: 'Quarantined.',
+    recordedBy: 'operator',
+    recordedAt: '2026-12-23T06:30:11.000Z',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
   });
   // Seed valid non-expired boundary projection for prediction_parity datasetFamily so StudyTransitionIsValid holdout check passes
   const { buildProtectedWindowBoundaryPayload } = await import('../handlers/protected-window-boundary.mjs');
@@ -2128,7 +2144,45 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     'Structured lab study must fail closed when falsifiableHypothesis/acceptanceCriteria are missing',
   );
 
-  // Populate falsifiableHypothesis + acceptanceCriteria + screeningSpecDigest via UpdateStudyPlan
+  // Post-submission immutability (Codex P1): cannot mutate execution-critical fields while in AwaitingPlanApproval / Executing,
+  // but provenance-only updates (reportArtifactUri/Digest, gitCommitSha) remain allowed!
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      {
+        study: { type: 'Study', id: 'gov:study:r007-screening' },
+        budgetCapJson: '{"maxTokens":9999999}',
+      },
+      { objects },
+    ),
+    false,
+    'CanUpdateStudyPlan must reject mutating execution-critical fields while in AwaitingPlanApproval',
+  );
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' } },
+      { objects },
+    ),
+    true,
+    'CanUpdateStudyPlan must still permit provenance-only updates (git/report refs) post-submission',
+  );
+
+  // Return to Planning, populate falsifiableHypothesis + acceptanceCriteria + screeningSpecDigest via UpdateStudyPlan, then re-submit to AwaitingPlanApproval
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'Planning',
+  });
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      {
+        study: { type: 'Study', id: 'gov:study:r007-screening' },
+        falsifiableHypothesis: 'Top-decile historical Fed wallets fail to beat random baseline by >50bps OOS after V2 fees.',
+        acceptanceCriteria: 'Purged OOS net EV > +50bps with t-stat > 2.0 across >=25 unseen markets.',
+        screeningSpecDigest: 'b'.repeat(64),
+      },
+      { objects },
+    ),
+    true,
+  );
   await edits.UpdateStudyPlan({
     study: { type: 'Study', id: 'gov:study:r007-screening' },
     falsifiableHypothesis: 'Top-decile historical Fed wallets fail to beat random baseline by >50bps OOS after V2 fees.',
@@ -2136,6 +2190,10 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     screeningSpecDigest: 'b'.repeat(64),
     addressedDirectiveRefs: ['gov:dir:pm-maker-fee'],
   }, makeContext('research-agent'));
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'AwaitingPlanApproval',
+  });
 
   // Self-approval by owner still blocked; independent evaluator now passes when no P0 review is open
   assert.equal(
@@ -2205,18 +2263,29 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
     { objects },
   );
+  // Temporal query check (Codex P2): explicit asOf must forward `asOf: { validAt }` to Study & OperationalReview queries
+  assert.ok(
+    recordedQueries.some((q) => q.type === 'Study' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
+    'QueryResearchLabIndex must pass asOf.validAt to Study temporal query',
+  );
+  assert.ok(
+    recordedQueries.some((q) => q.type === 'OperationalReview' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
+    'QueryResearchLabIndex must pass asOf.validAt to OperationalReview temporal query',
+  );
   assert.equal(labIndex.schema, 'monday.v3.research_lab_index.v1');
   assert.equal(labIndex.summary.totalStudies, 2);
   assert.equal(labIndex.summary.totalChildBranches, 1);
   assert.equal(labIndex.summary.openP0Reviews, 1);
   assert.equal(labIndex.summary.openP1Reviews, 1);
-  assert.equal(labIndex.summary.activeUnmarkedDirectives, 1, 'SEALED_HOLDOUT directive must never leak into lab index');
+  assert.equal(labIndex.summary.activeUnmarkedDirectives, 1, 'SEALED_HOLDOUT and quarantined historical directives must never leak into lab index');
   assert.deepEqual(labIndex.activeDirectives.map((d) => d.directiveId), ['gov:dir:pm-maker-fee']);
+  assert.deepEqual(labIndex.studies[1].missingActiveDirectiveIds, [], 'Quarantined directives must not appear in missingActiveDirectiveIds');
   assert.deepEqual(
     labIndex.studies.map((s) => s.canonicalPath),
     ['r007-fed-warsh-wallets/01-theory', 'r007-fed-warsh-wallets/02-screening'],
   );
   assert.deepEqual(labIndex.studies[0].childStudyIds, ['gov:study:r007-screening']);
+  assert.equal(labIndex.studies[0].readyForExecution, false, 'Proposed study must never be marked readyForExecution');
   assert.equal(labIndex.studies[1].blockedByP0, true);
   assert.equal(labIndex.studies[1].readyForExecution, false);
   assert.deepEqual(
@@ -2224,7 +2293,7 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     ['P0:gov:review:r007-p0-screening', 'P1:gov:review:r007-p1-exploratory'],
   );
 
-  // Close the P0 review -> Study is unblocked and readyForExecution becomes true!
+  // Close the P0 review -> Study (in AwaitingPlanApproval) is unblocked and readyForExecution becomes true!
   await edits.AdvanceOperationalReview(
     { review: { type: 'OperationalReview', id: 'gov:review:r007-p0-screening' }, toStatus: 'resolved' },
     makeContext('independent-evaluator'),
@@ -2244,4 +2313,23 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
   assert.equal(afterClose.summary.openP0Reviews, 0);
   assert.equal(afterClose.studies[1].blockedByP0, false);
   assert.equal(afterClose.studies[1].readyForExecution, true);
+
+  // Executing study must block direct plan mutation via UpdateStudyPlan and report readyForExecution=false (already executing)
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'Executing',
+  });
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, falsifiableHypothesis: 'tampered post-approval' },
+      { objects },
+    ),
+    false,
+    'CanUpdateStudyPlan must block post-approval plan tampering in Executing state',
+  );
+  const whileExecuting = await queries.QueryResearchLabIndex(
+    { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { objects },
+  );
+  assert.equal(whileExecuting.studies[1].readyForExecution, false, 'Executing study is no longer in AwaitingPlanApproval');
 });

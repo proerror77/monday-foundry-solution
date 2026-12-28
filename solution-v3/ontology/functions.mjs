@@ -923,7 +923,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'object' },
-    dependencies: { objectTypes: ['Study', 'OperationalReview', 'LearningDirective'] },
+    dependencies: { objectTypes: ['Study', 'OperationalReview', 'LearningDirective', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation'] },
     typeClasses: [{ kind: 'function-kind', name: 'research-lab-index' }],
   },
   {
@@ -948,7 +948,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'CanUpdateStudyPlan',
-    description: '校验待更新 Study 存在且非终态（Concluded/Stopped），parentStudyRef 存在且不构成自环，budgetCapJson 为合法非负预算 JSON 对象',
+    description: '校验待更新 Study 存在且非终态（Concluded/Stopped），提交/审批后禁止直接改写执行关键计划字段（仅允许 Git/报告溯源字段），parentStudyRef 存在且不构成自环，budgetCapJson 为合法非负预算 JSON 对象',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -956,7 +956,18 @@ export const GUARD_FUNCTIONS = [
       properties: {
         study: objRef('Study'),
         parentStudyRef: key,
+        studySlug: key,
+        stageKey: { type: 'string', minLength: 1, maxLength: 200 },
+        branchRole: { type: 'string', enum: ['mainline', 'stage', 'hypothesis_fork'] },
+        problem: text,
+        falsifiableHypothesis: text,
+        acceptanceCriteria: text,
+        screeningSpecDigest: sha256,
         budgetCapJson: { type: 'string', minLength: 2, maxLength: 8192 },
+        addressedDirectiveRefs: { type: 'array', items: key },
+        periodFrom: instant,
+        periodTo: instant,
+        datasetFamily: text,
       },
     },
     returns: { type: 'boolean' },

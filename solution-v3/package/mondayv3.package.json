@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.13.0",
-  "digest": "c5c6c5e2c025372a1d58ac53ddfadf14d4d4c7ba51c946f3154185bc37e3cc69",
+  "digest": "9513bba1e09ba259652f78c698b04ff47918ec7f5df998bca9fb90a24b4c6433",
   "document": {
     "id": "MondayV3",
     "version": "3.13.0",
@@ -20476,7 +20476,11 @@
           "objectTypes": [
             "Study",
             "OperationalReview",
-            "LearningDirective"
+            "LearningDirective",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -20530,7 +20534,7 @@
       },
       {
         "apiName": "CanUpdateStudyPlan",
-        "description": "校验待更新 Study 存在且非终态（Concluded/Stopped），parentStudyRef 存在且不构成自环，budgetCapJson 为合法非负预算 JSON 对象",
+        "description": "校验待更新 Study 存在且非终态（Concluded/Stopped），提交/审批后禁止直接改写执行关键计划字段（仅允许 Git/报告溯源字段），parentStudyRef 存在且不构成自环，budgetCapJson 为合法非负预算 JSON 对象",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -20563,10 +20567,66 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
+            "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
             "budgetCapJson": {
               "type": "string",
               "minLength": 2,
               "maxLength": 8192
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           }
         },
@@ -29009,11 +29069,44 @@
               "parentStudyRef": {
                 "parameter": "parentStudyRef"
               },
+              "studySlug": {
+                "parameter": "studySlug"
+              },
+              "stageKey": {
+                "parameter": "stageKey"
+              },
+              "branchRole": {
+                "parameter": "branchRole"
+              },
+              "problem": {
+                "parameter": "problem"
+              },
+              "falsifiableHypothesis": {
+                "parameter": "falsifiableHypothesis"
+              },
+              "acceptanceCriteria": {
+                "parameter": "acceptanceCriteria"
+              },
+              "screeningSpecDigest": {
+                "parameter": "screeningSpecDigest"
+              },
               "budgetCapJson": {
                 "parameter": "budgetCapJson"
+              },
+              "addressedDirectiveRefs": {
+                "parameter": "addressedDirectiveRefs"
+              },
+              "periodFrom": {
+                "parameter": "periodFrom"
+              },
+              "periodTo": {
+                "parameter": "periodTo"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
               }
             },
-            "message": "更新 Study 方案前课题必须存在且非终态（Concluded/Stopped），parentStudyRef 必须存在且不可构成自环，budgetCapJson 须为合法非负预算 JSON 对象"
+            "message": "更新 Study 方案前课题必须存在且非终态（Concluded/Stopped）；进入 AwaitingPlanApproval/Executing/RunningOnCloud/AwaitingEvidence/Reviewing 后仅允许更新 Git/报告溯源字段，修改执行关键计划字段须先退回 Planning 重新四眼审批；parentStudyRef 不可构成自环且 budgetCapJson 须为合法非负预算 JSON 对象"
           }
         ],
         "function": "UpdateStudyPlan"

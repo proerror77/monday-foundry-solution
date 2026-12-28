@@ -4351,11 +4351,31 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanUpdateStudyPlan({ study, parentStudyRef, budgetCapJson }, { objects } = {}) {
+    async CanUpdateStudyPlan(
+      {
+        study, parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      },
+      { objects } = {},
+    ) {
       if (!study || study.type !== 'Study' || typeof study.id !== 'string' || !study.id) return false;
       const doc = await tryReadGuard(objects, study);
       if (!doc) return false;
-      if (['Concluded', 'Stopped'].includes(doc.properties?.state)) return false;
+      const currentState = doc.properties?.state;
+      if (['Concluded', 'Stopped'].includes(currentState)) return false;
+
+      // Once submitted for approval or executing, block direct mutation of execution-critical plan fields;
+      // allow only harmless Git/report provenance updates. Revising an approved plan requires returning to Planning.
+      const mutatesExecutionCriticalPlan = [
+        parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      ].some((v) => v !== undefined);
+      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+        return false;
+      }
+
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
@@ -17195,53 +17215,32 @@ const queries = {
     { asOf, paradigm, studySlug, includeTerminal = false } = {},
     { objects },
   ) => {
-    let asOfIso;
-    if (asOf !== undefined && asOf !== null) {
-      if (typeof asOf !== 'string' || !STRICT_ISO_UTC_RE_KN.test(asOf.trim()) || !Number.isFinite(Date.parse(asOf.trim()))) {
-        throw new Error(`Fail-closed: QueryResearchLabIndex asOf must be a valid ISO-8601 UTC timestamp, got ${JSON.stringify(asOf)}`);
-      }
-      asOfIso = new Date(Date.parse(asOf.trim())).toISOString();
-    } else {
-      asOfIso = new Date().toISOString();
-    }
-    const asOfMs = Date.parse(asOfIso);
+    const { hasAsOf, asOfMs: parsedAsOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'QueryResearchLabIndex');
+    const asOfIso = hasAsOf ? asOfNormalized : new Date().toISOString();
+    const asOfMs = hasAsOf ? parsedAsOfMs : Date.parse(asOfIso);
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const temporalClause = !isScenarioView && hasAsOf ? { asOf: { validAt: asOfNormalized } } : {};
 
-    const UNMARKED_SQL_FILTER_LAB_INDEX = {
-      op: 'all',
-      predicates: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'].map((m) => ({
-        op: 'not',
-        predicate: { op: 'contains', property: 'markings', value: m },
-      })),
-    };
-
-    const [allStudies, allStudyReviews, activeDirectivesRaw] = await Promise.all([
-      queryAllQuery(objects, { type: 'Study' }),
-      queryAllQuery(objects, { type: 'OperationalReview', where: { targetType: 'Study' } }),
-      queryAllQuery(objects, {
-        type: 'LearningDirective',
-        where: { status: 'active' },
-        filter: UNMARKED_SQL_FILTER_LAB_INDEX,
+    const [allStudies, allStudyReviews, feedbackCollected] = await Promise.all([
+      queryAllQuery(objects, { type: 'Study', ...temporalClause }),
+      queryAllQuery(objects, { type: 'OperationalReview', where: { targetType: 'Study' }, ...temporalClause }),
+      collectPermittedResearchFeedbackQuery(objects, {
+        asOfMs,
+        wallNowMs: Date.now(),
       }),
     ]);
 
-    const activeDirectives = [];
-    for (const d of activeDirectivesRaw) {
-      const dp = d.properties ?? {};
-      const markings = Array.isArray(dp.markings) ? dp.markings : [];
-      if (markings.length > 0) continue;
-      if (dp.recordedAt) {
-        const recMs = Date.parse(dp.recordedAt);
-        if (Number.isFinite(recMs) && recMs > asOfMs) continue;
-      }
-      activeDirectives.push({
-        directiveId: dp.directiveId ?? d.ref?.id,
-        title: dp.title ?? d.ref?.id,
+    // Reuse canonical containment-filtered eligible directives (excludes sealed/folded markings,
+    // historically quarantined leaked directives, and contaminated references).
+    const activeDirectives = (feedbackCollected.eligibleDirectives ?? [])
+      .map((dp) => ({
+        directiveId: dp.directiveId,
+        title: dp.title ?? dp.directiveId,
         scope: dp.scope ?? null,
         summary: dp.summary ?? null,
         recordedAt: dp.recordedAt ?? null,
-      });
-    }
-    activeDirectives.sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
+      }))
+      .sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
     const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
 
     const priorityRank = (priority, status) => {
@@ -17368,7 +17367,8 @@ const queries = {
         openReviews: reviews,
         blockedByP0,
         readyForExecution: Boolean(
-          !blockedByP0
+          sp.state === 'AwaitingPlanApproval'
+          && !blockedByP0
           && missingActiveDirectiveIds.length === 0
           && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0
           && typeof sp.acceptanceCriteria === 'string' && sp.acceptanceCriteria.trim().length > 0,
