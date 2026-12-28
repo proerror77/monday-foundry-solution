@@ -463,7 +463,13 @@ test('ordinary split creation respects reserved keys while protected facts can s
     }
     for (const { splitId } of x.splits) {
       const holdout = { ...split, splitId, role: 'holdout' };
+      const draft = { ...holdout, frozen: false };
+      assert.equal(await guards.CanRegisterValidationSplit(draft, x.research), false);
+      assert.equal(await guards.CanRegisterValidationSplit({ ...draft, splitId: split.splitId }, x.research), true);
       assert.equal(await guards.CanRegisterValidationSplit(holdout, x.evaluator), true);
+      assert.equal(await guards.CanRegisterValidationSplit({ ...holdout, frozen: undefined }, x.evaluator), true);
+      assert.equal(await guards.CanRegisterValidationSplit({ ...draft, markings: ['FOLD_VALIDATION'],
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['FOLD_VALIDATION'] } }, x.evaluator), true);
       assert.equal(await guards.CanRegisterValidationSplit({ ...holdout, role: 'sealed_holdout', markings: ['SEALED_HOLDOUT'],
         dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }, x.evaluator), true);
     }

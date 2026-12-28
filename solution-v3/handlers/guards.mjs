@@ -1381,6 +1381,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
             || !forwardSplitAllowed(studyDoc.properties, input)) return false;
       }
 
+      // Only a frozen or restricted holdout takes priority over a reserved split key.
+      if (role === 'holdout' && input.frozen === false && !hasRestrictedMarkingGuard(input)) {
+        const studies = await forwardStudyRows(objects);
+        return Boolean(studies) && !studies.some(st => forwardSplitConflict(st.properties, [splitId], input));
+      }
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
         // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
