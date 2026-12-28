@@ -171,17 +171,17 @@ test('a worse independent-period result refutes the paired improvement', async (
 
 test('each period must preregister paired_net_lift_usd at zero even if both agree on another goal', async () => {
   for (const mode of ['historical', 'synthetic']) {
-    const x = experiment({ mode });
-    await x.request();
-    const studies = [0, 2].map(i => x.rows.get(x.requests[i].request.study.id).properties);
     for (const [key, value] of [['targetMetric', 'synthetic_frames'], ['targetThreshold', 1], ['targetThreshold', -1]]) {
       for (const indexes of [[0, 1], [0], [1]]) {
-        const original = studies[0][key];
+        const x = experiment({ mode });
+        const studies = [0, 2].map(i => x.rows.get(x.requests[i].request.study.id).properties);
         for (const i of indexes) studies[i][key] = value;
+        await x.request();
         assert.equal(await guards.CanFreezeResearchReplication(x.binding, x.research), false);
-        for (const i of indexes) studies[i][key] = original;
       }
     }
+    const x = experiment({ mode });
+    await x.request();
     await x.freeze();
   }
 });
