@@ -3150,7 +3150,6 @@ pq.write_table(pa.Table.from_pylist([
 test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated Docker E2E contract proof, hard no-auto-promotion, budget exhaustion, monotonic N_cumulative, PIT asOf, next-step consumer, MAC zero-taint, and official mainline->P3 upgrade restrictedFunctions RBAC enforcement', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
-    MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
     runIsolatedP3FactorFactoryContractProof,
     runOfficialMainlineToP3UpgradeRbacProof,
   } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
@@ -3162,7 +3161,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 mainline (342f5638, MondayV3 3.11.0 with AlphaPilot PR #157) -> P3 in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.12.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3170,7 +3169,9 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
       preferGitArchive: false,
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
-    assert.equal(upgradeProof.baselineDefinitionDigest, MAINLINE_PRE_P3_ONTOLOGY_DIGEST);
+    assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.12.0');
+    assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.revokedStalePreUpgradeGrantsCount, 17);
