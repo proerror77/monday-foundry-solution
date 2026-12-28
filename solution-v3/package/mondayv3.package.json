@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.11.0",
-  "digest": "160ed02d3dc3adac2884fd4133729e6fc150d09ef2c314f9d0489e9ca4b2694b",
+  "digest": "f75fd9f4f106ee20edca2969b73d8497200eb22ffd10633427b8f58de39f5727",
   "document": {
     "id": "MondayV3",
     "version": "3.11.0",
@@ -12862,6 +12862,20 @@
               "prominent": true
             }
           },
+          "frozenProtocolDigest": {
+            "description": "事前冻结 P4 等预算协议契约的 64 位 SHA-256 摘要（须命中预注册权威协议注册表）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "冻结协议 SHA-256",
+              "group": "评估窗口与来源",
+              "prominent": true
+            }
+          },
           "datasetSourceDigest": {
             "description": "评估数据源分片的 64 位 SHA-256 摘要（严禁混合封存包）",
             "schema": {},
@@ -12950,7 +12964,7 @@
             }
           },
           "seed": {
-            "description": "确定性随机种子标识",
+            "description": "确定性随机种子标识（须命中预注册协议 3-种子白名单）",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -12963,8 +12977,32 @@
               "prominent": true
             }
           },
+          "maxCandidates": {
+            "description": "单个种子允许生成的候选上限（须严格等于预注册协议上限）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "候选数上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "candidatesEvaluated": {
+            "description": "单个种子实际处理候选总数（trialsExecuted + preEvalEliminatedCount，须 <= maxCandidates）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "已处理候选数",
+              "group": "预算与漏斗统计"
+            }
+          },
           "trialsPlanned": {
-            "description": "计划评估试错预算上限",
+            "description": "计划评估试错预算上限（须严格等于预注册协议上限）",
             "schema": {
               "type": "integer",
               "minimum": 0
@@ -13346,7 +13384,7 @@
             }
           },
           "frozenProtocolDigest": {
-            "description": "事前冻结 P4 等预算协议契约的 64 位 SHA-256 摘要",
+            "description": "事前冻结 P4 等预算协议契约的 64 位 SHA-256 摘要（须命中预注册权威协议注册表）",
             "schema": {},
             "required": true,
             "valueType": {
@@ -13359,7 +13397,7 @@
             }
           },
           "trajectoryRefsJson": {
-            "description": "参与聚合的无标记 ResearchTrajectory ID 排序数组 JSON",
+            "description": "参与聚合的无标记 ResearchTrajectory ID 排序数组 JSON（须完整覆盖预注册协议全部 3 个种子）",
             "schema": {
               "type": "string",
               "minLength": 2,
@@ -13368,6 +13406,19 @@
             "required": true,
             "renderHints": {
               "label": "关联轨迹清单 JSON",
+              "group": "协议与覆盖"
+            }
+          },
+          "evalSplitRef": {
+            "description": "参与聚合轨迹共同绑定的无标记评估切分标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "评估切分标识",
               "group": "协议与覆盖"
             }
           },
@@ -13432,8 +13483,66 @@
               "group": "协议与覆盖"
             }
           },
+          "maxCandidatesPerSeed": {
+            "description": "单种子候选数硬上限（须等于预注册协议值）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单种子候选上限",
+              "group": "协议与覆盖"
+            }
+          },
+          "trialsPlannedPerSeed": {
+            "description": "单种子计划试错硬上限（须等于预注册协议值）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单种子试错上限",
+              "group": "协议与覆盖"
+            }
+          },
+          "cpuSecondsCapPerSeed": {
+            "description": "单种子 CPU 秒数硬上限（须等于预注册协议值）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单种子 CPU 上限",
+              "group": "协议与覆盖"
+            }
+          },
+          "wallClockSecondsCapPerSeed": {
+            "description": "单种子墙钟秒数硬上限（须等于预注册协议值）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "单种子墙钟上限",
+              "group": "协议与覆盖"
+            }
+          },
+          "incompleteOrFailedSeedCount": {
+            "description": "未完成或 fail_closed_gate_error 终止的种子数（adopt 要求严格为 0）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "异常/未完成种子数",
+              "group": "聚合效率指标"
+            }
+          },
           "seedCount": {
-            "description": "参与聚合的独立种子数",
+            "description": "参与聚合的独立种子数（须完整覆盖预注册协议全部 3 种子）",
             "schema": {
               "type": "integer",
               "minimum": 0
@@ -24484,6 +24593,7 @@
             "studyRef",
             "researcherVersionRef",
             "datasetFamily",
+            "frozenProtocolDigest",
             "datasetSourceDigest",
             "datasetSourceUri",
             "evalSplitRef",
@@ -24492,6 +24602,8 @@
             "evalLabelHorizonHours",
             "evalPurgeHours",
             "seed",
+            "maxCandidates",
+            "candidatesEvaluated",
             "trialsPlanned",
             "trialsExecuted",
             "validCount",
@@ -24531,6 +24643,9 @@
             "datasetFamily": {
               "type": "string"
             },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
             "datasetSourceDigest": {
               "type": "string"
             },
@@ -24554,6 +24669,12 @@
             },
             "seed": {
               "type": "string"
+            },
+            "maxCandidates": {
+              "type": "integer"
+            },
+            "candidatesEvaluated": {
+              "type": "integer"
             },
             "trialsPlanned": {
               "type": "integer"
@@ -24648,11 +24769,17 @@
             "benchmarkId",
             "frozenProtocolDigest",
             "trajectoryRefsJson",
+            "evalSplitRef",
             "datasetSourceDigest",
             "evalCoverageFrom",
             "evalCoverageTo",
             "evalLabelHorizonHours",
             "evalPurgeHours",
+            "maxCandidatesPerSeed",
+            "trialsPlannedPerSeed",
+            "cpuSecondsCapPerSeed",
+            "wallClockSecondsCapPerSeed",
+            "incompleteOrFailedSeedCount",
             "seedCount",
             "totalTrialsExecuted",
             "validYieldPerTrial",
@@ -24696,6 +24823,9 @@
             "trajectoryRefsJson": {
               "type": "string"
             },
+            "evalSplitRef": {
+              "type": "string"
+            },
             "datasetSourceDigest": {
               "type": "string"
             },
@@ -24710,6 +24840,21 @@
             },
             "evalPurgeHours": {
               "type": "number"
+            },
+            "maxCandidatesPerSeed": {
+              "type": "integer"
+            },
+            "trialsPlannedPerSeed": {
+              "type": "integer"
+            },
+            "cpuSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "wallClockSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "incompleteOrFailedSeedCount": {
+              "type": "integer"
             },
             "seedCount": {
               "type": "integer"
@@ -29396,6 +29541,7 @@
             "studyRef",
             "researcherVersionRef",
             "datasetFamily",
+            "frozenProtocolDigest",
             "datasetSourceDigest",
             "datasetSourceUri",
             "evalSplitRef",
@@ -29404,6 +29550,8 @@
             "evalLabelHorizonHours",
             "evalPurgeHours",
             "seed",
+            "maxCandidates",
+            "candidatesEvaluated",
             "trialsPlanned",
             "trialsExecuted",
             "validCount",
@@ -29445,6 +29593,9 @@
             "datasetFamily": {
               "type": "string"
             },
+            "frozenProtocolDigest": {
+              "type": "string"
+            },
             "datasetSourceDigest": {
               "type": "string"
             },
@@ -29468,6 +29619,12 @@
             },
             "seed": {
               "type": "string"
+            },
+            "maxCandidates": {
+              "type": "integer"
+            },
+            "candidatesEvaluated": {
+              "type": "integer"
             },
             "trialsPlanned": {
               "type": "integer"
@@ -29572,11 +29729,17 @@
             "benchmarkId",
             "frozenProtocolDigest",
             "trajectoryRefsJson",
+            "evalSplitRef",
             "datasetSourceDigest",
             "evalCoverageFrom",
             "evalCoverageTo",
             "evalLabelHorizonHours",
             "evalPurgeHours",
+            "maxCandidatesPerSeed",
+            "trialsPlannedPerSeed",
+            "cpuSecondsCapPerSeed",
+            "wallClockSecondsCapPerSeed",
+            "incompleteOrFailedSeedCount",
             "seedCount",
             "totalTrialsExecuted",
             "validYieldPerTrial",
@@ -29622,6 +29785,9 @@
             "trajectoryRefsJson": {
               "type": "string"
             },
+            "evalSplitRef": {
+              "type": "string"
+            },
             "datasetSourceDigest": {
               "type": "string"
             },
@@ -29636,6 +29802,21 @@
             },
             "evalPurgeHours": {
               "type": "number"
+            },
+            "maxCandidatesPerSeed": {
+              "type": "integer"
+            },
+            "trialsPlannedPerSeed": {
+              "type": "integer"
+            },
+            "cpuSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "wallClockSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "incompleteOrFailedSeedCount": {
+              "type": "integer"
             },
             "seedCount": {
               "type": "integer"
@@ -35452,6 +35633,7 @@
             "studyRef",
             "researcherVersionRef",
             "datasetFamily",
+            "frozenProtocolDigest",
             "datasetSourceDigest",
             "datasetSourceUri",
             "evalSplitRef",
@@ -35460,6 +35642,8 @@
             "evalLabelHorizonHours",
             "evalPurgeHours",
             "seed",
+            "maxCandidates",
+            "candidatesEvaluated",
             "trialsPlanned",
             "trialsExecuted",
             "validCount",
@@ -35508,6 +35692,10 @@
               "minLength": 1,
               "maxLength": 200
             },
+            "frozenProtocolDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
             "datasetSourceDigest": {
               "type": "string",
               "maxLength": 128
@@ -35539,6 +35727,12 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            },
+            "maxCandidates": {
+              "type": "integer"
+            },
+            "candidatesEvaluated": {
+              "type": "integer"
             },
             "trialsPlanned": {
               "type": "integer"
@@ -35627,6 +35821,9 @@
               "datasetFamily": {
                 "parameter": "datasetFamily"
               },
+              "frozenProtocolDigest": {
+                "parameter": "frozenProtocolDigest"
+              },
               "datasetSourceDigest": {
                 "parameter": "datasetSourceDigest"
               },
@@ -35650,6 +35847,12 @@
               },
               "seed": {
                 "parameter": "seed"
+              },
+              "maxCandidates": {
+                "parameter": "maxCandidates"
+              },
+              "candidatesEvaluated": {
+                "parameter": "candidatesEvaluated"
               },
               "trialsPlanned": {
                 "parameter": "trialsPlanned"
@@ -35735,11 +35938,17 @@
             "benchmarkId",
             "frozenProtocolDigest",
             "trajectoryRefsJson",
+            "evalSplitRef",
             "datasetSourceDigest",
             "evalCoverageFrom",
             "evalCoverageTo",
             "evalLabelHorizonHours",
             "evalPurgeHours",
+            "maxCandidatesPerSeed",
+            "trialsPlannedPerSeed",
+            "cpuSecondsCapPerSeed",
+            "wallClockSecondsCapPerSeed",
+            "incompleteOrFailedSeedCount",
             "seedCount",
             "totalTrialsExecuted",
             "validYieldPerTrial",
@@ -35796,6 +36005,11 @@
               "type": "string",
               "maxLength": 16384
             },
+            "evalSplitRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
             "datasetSourceDigest": {
               "type": "string",
               "maxLength": 128
@@ -35813,6 +36027,21 @@
             },
             "evalPurgeHours": {
               "type": "number"
+            },
+            "maxCandidatesPerSeed": {
+              "type": "integer"
+            },
+            "trialsPlannedPerSeed": {
+              "type": "integer"
+            },
+            "cpuSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "wallClockSecondsCapPerSeed": {
+              "type": "number"
+            },
+            "incompleteOrFailedSeedCount": {
+              "type": "integer"
             },
             "seedCount": {
               "type": "integer"
@@ -35893,6 +36122,9 @@
               "trajectoryRefsJson": {
                 "parameter": "trajectoryRefsJson"
               },
+              "evalSplitRef": {
+                "parameter": "evalSplitRef"
+              },
               "datasetSourceDigest": {
                 "parameter": "datasetSourceDigest"
               },
@@ -35907,6 +36139,21 @@
               },
               "evalPurgeHours": {
                 "parameter": "evalPurgeHours"
+              },
+              "maxCandidatesPerSeed": {
+                "parameter": "maxCandidatesPerSeed"
+              },
+              "trialsPlannedPerSeed": {
+                "parameter": "trialsPlannedPerSeed"
+              },
+              "cpuSecondsCapPerSeed": {
+                "parameter": "cpuSecondsCapPerSeed"
+              },
+              "wallClockSecondsCapPerSeed": {
+                "parameter": "wallClockSecondsCapPerSeed"
+              },
+              "incompleteOrFailedSeedCount": {
+                "parameter": "incompleteOrFailedSeedCount"
               },
               "seedCount": {
                 "parameter": "seedCount"

@@ -24,6 +24,7 @@ import {
   computeResearchEfficiencyDigest,
   computeResearchTrajectoryDigest,
   recomputeResearchEfficiencyFromTrajectories,
+  resolveRegisteredP4Protocol,
   validateAddressedDirectiveRefsJson,
   validateFeedbackLineageJson,
   validateResearchTrajectoryCostAccountingJson,
@@ -2477,9 +2478,10 @@ export function createEdits({ domainRelations }) {
 
     RecordResearchTrajectory({
       trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
-      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      datasetFamily, frozenProtocolDigest, datasetSourceDigest, datasetSourceUri, evalSplitRef,
       evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
-      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      seed, maxCandidates, candidatesEvaluated,
+      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
       preEvalEliminatedCount, repeatedFailureCount,
       cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
       stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
@@ -2491,6 +2493,7 @@ export function createEdits({ domainRelations }) {
       const cleanVersion = researcherVersionRef.trim();
       const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
       const cleanDatasetFamily = datasetFamily.trim();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
       const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
       const normFrom = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeFrom', evalLabelRangeFrom);
       const normTo = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeTo', evalLabelRangeTo);
@@ -2505,6 +2508,7 @@ export function createEdits({ domainRelations }) {
         researcherVersionRef: cleanVersion,
         factoryRunRef: cleanFactoryRun,
         datasetFamily: cleanDatasetFamily,
+        frozenProtocolDigest: normProtocolDigest,
         datasetSourceDigest: normSourceDigest,
         datasetSourceUri: datasetSourceUri.trim(),
         evalSplitRef: evalSplitRef.trim(),
@@ -2513,6 +2517,8 @@ export function createEdits({ domainRelations }) {
         evalLabelHorizonHours,
         evalPurgeHours,
         seed: seed.trim(),
+        maxCandidates,
+        candidatesEvaluated,
         trialsPlanned,
         trialsExecuted,
         validCount,
@@ -2544,6 +2550,7 @@ export function createEdits({ domainRelations }) {
           researcherVersionRef: cleanVersion,
           ...(cleanFactoryRun ? { factoryRunRef: cleanFactoryRun } : {}),
           datasetFamily: cleanDatasetFamily,
+          frozenProtocolDigest: normProtocolDigest,
           datasetSourceDigest: normSourceDigest,
           datasetSourceUri: datasetSourceUri.trim(),
           evalSplitRef: evalSplitRef.trim(),
@@ -2552,6 +2559,8 @@ export function createEdits({ domainRelations }) {
           evalLabelHorizonHours,
           evalPurgeHours,
           seed: seed.trim(),
+          maxCandidates,
+          candidatesEvaluated,
           trialsPlanned,
           trialsExecuted,
           validCount,
@@ -2578,7 +2587,7 @@ export function createEdits({ domainRelations }) {
 
     RecordResearchEfficiency({
       efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
-      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson, evalSplitRef,
       datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
       evalLabelHorizonHours, evalPurgeHours,
       evaluatedAt, knownAt,
@@ -2589,8 +2598,10 @@ export function createEdits({ domainRelations }) {
       const cleanVersion = researcherVersionRef.trim();
       const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
       const cleanDatasetFamily = datasetFamily.trim();
+      const cleanEvalSplitRef = evalSplitRef.trim();
       const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
       const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const protocol = resolveRegisteredP4Protocol(normProtocolDigest);
       const normEvalFrom = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageFrom', evalCoverageFrom);
       const normEvalTo = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageTo', evalCoverageTo);
       const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evaluatedAt', evaluatedAt);
@@ -2603,7 +2614,7 @@ export function createEdits({ domainRelations }) {
         const existing = await tryRead(graph, ref);
         if (existing) return;
         const trajDocs = await Promise.all(cleanTrajRefs.map((tid) => graph.read({ type: 'ResearchTrajectory', id: tid })));
-        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs, protocol);
         if (!recomp.ok) {
           throw new Error(`Fail-closed: ResearchEfficiency recomputation failed (${recomp.reason})`);
         }
@@ -2617,11 +2628,17 @@ export function createEdits({ domainRelations }) {
           benchmarkId: benchmarkId.trim(),
           frozenProtocolDigest: normProtocolDigest,
           trajectoryRefs: cleanTrajRefs,
+          evalSplitRef: cleanEvalSplitRef,
           datasetSourceDigest: normSourceDigest,
           evalCoverageFrom: normEvalFrom,
           evalCoverageTo: normEvalTo,
           evalLabelHorizonHours,
           evalPurgeHours,
+          maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+          trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+          cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+          wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+          incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
           seedCount: m.seedCount,
           totalTrialsExecuted: m.totalTrialsExecuted,
           validYieldPerTrial: m.validYieldPerTrial,
@@ -2646,11 +2663,17 @@ export function createEdits({ domainRelations }) {
           benchmarkId: benchmarkId.trim(),
           frozenProtocolDigest: normProtocolDigest,
           trajectoryRefsJson: JSON.stringify(cleanTrajRefs),
+          evalSplitRef: cleanEvalSplitRef,
           datasetSourceDigest: normSourceDigest,
           evalCoverageFrom: normEvalFrom,
           evalCoverageTo: normEvalTo,
           evalLabelHorizonHours,
           evalPurgeHours,
+          maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+          trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+          cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+          wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+          incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
           seedCount: m.seedCount,
           totalTrialsExecuted: m.totalTrialsExecuted,
           validYieldPerTrial: m.validYieldPerTrial,

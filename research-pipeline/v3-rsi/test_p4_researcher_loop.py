@@ -245,18 +245,73 @@ class TestP4ResearcherLoop(unittest.TestCase):
         t_v1_bad = run_all(V1_BAD_POLICY, "gov:researcher:r28:v1-bad")
         t_v1_good = run_all(V1_GOOD_POLICY, "gov:researcher:r28:v1-good")
 
-        ok_eq, err_eq = p4.verify_equal_budget_parity(t_v0, t_v1_good)
+        ok_eq, err_eq = p4.verify_equal_budget_parity(t_v0, t_v1_good, protocol)
         self.assertTrue(ok_eq, err_eq)
 
         # Unequal budget detection
         tampered = [dict(t_v1_good[0], trialsPlanned=99), *t_v1_good[1:]]
-        ok_unequal, err_unequal = p4.verify_equal_budget_parity(t_v0, tampered)
+        ok_unequal, err_unequal = p4.verify_equal_budget_parity(t_v0, tampered, protocol)
         self.assertFalse(ok_unequal)
-        self.assertIn("unequal_budget_or_window", err_unequal or "")
+        self.assertIn("protocol_binding_violation", err_unequal or "")
 
-        eff_v0 = p4.recompute_efficiency_metrics(t_v0)
-        eff_v1_bad = p4.recompute_efficiency_metrics(t_v1_bad)
-        eff_v1_good = p4.recompute_efficiency_metrics(t_v1_good)
+        # Both arms passing the SAME forged protocol digest -> rejected!
+        forged_digest = "f" * 64
+        forged_v0 = [dict(t, frozenProtocolDigest=forged_digest) for t in t_v0]
+        forged_v1 = [dict(t, frozenProtocolDigest=forged_digest) for t in t_v1_good]
+        ok_forged, err_forged = p4.verify_equal_budget_parity(forged_v0, forged_v1, protocol)
+        self.assertFalse(ok_forged)
+        self.assertIn("unregistered_or_mismatched_protocol_digest", err_forged or "")
+
+        # Both arms missing the same seed (2/3 seeds) -> rejected!
+        ok_miss, err_miss = p4.verify_equal_budget_parity(t_v0[:2], t_v1_good[:2], protocol)
+        self.assertFalse(ok_miss)
+        self.assertEqual(err_miss, "incomplete_or_unregistered_seed_set")
+
+        # Both arms changing the same budget cap -> rejected!
+        for field_name, bad_val in (
+            ("maxCandidates", 10),
+            ("trialsPlanned", 6),
+            ("cpuSecondsCap", 20.0),
+            ("wallClockSecondsCap", 40.0),
+        ):
+            bad_v0 = [dict(t, **{field_name: bad_val}) for t in t_v0]
+            bad_v1 = [dict(t, **{field_name: bad_val}) for t in t_v1_good]
+            ok_cap, err_cap = p4.verify_equal_budget_parity(bad_v0, bad_v1, protocol)
+            self.assertFalse(ok_cap, f"Expected both arms altering {field_name} to fail")
+            self.assertIn("protocol_binding_violation", err_cap or "")
+
+        # Partial completion falsely reporting stopReason='completed_queue' -> rejected!
+        partial_forged = dict(
+            t_v1_good[0],
+            trialsExecuted=3,
+            validCount=2,
+            falsifiedCount=1,
+            preEvalEliminatedCount=2,
+            candidatesEvaluated=5,
+            stopReason="completed_queue",
+        )
+        ok_part, err_part = p4.validate_trajectory_stop_reason_and_budget(partial_forged, protocol)
+        self.assertFalse(ok_part)
+        self.assertEqual(err_part, "partial_completion_forged_completed_queue")
+
+        # Unsubstantiated budget_exhausted & wall_timeout -> rejected!
+        ok_be, err_be = p4.validate_trajectory_stop_reason_and_budget(
+            dict(t_v1_good[0], trialsExecuted=3, validCount=2, falsifiedCount=1, preEvalEliminatedCount=2, candidatesEvaluated=5, cpuSecondsUsed=5.0, stopReason="budget_exhausted"),
+            protocol,
+        )
+        self.assertFalse(ok_be)
+        self.assertEqual(err_be, "unsubstantiated_budget_exhausted")
+
+        ok_wt, err_wt = p4.validate_trajectory_stop_reason_and_budget(
+            dict(t_v1_good[0], trialsExecuted=3, validCount=2, falsifiedCount=1, preEvalEliminatedCount=2, candidatesEvaluated=5, wallClockSecondsUsed=10.0, stopReason="wall_timeout"),
+            protocol,
+        )
+        self.assertFalse(ok_wt)
+        self.assertEqual(err_wt, "unsubstantiated_wall_timeout")
+
+        eff_v0 = p4.recompute_efficiency_metrics(t_v0, protocol)
+        eff_v1_bad = p4.recompute_efficiency_metrics(t_v1_bad, protocol)
+        eff_v1_good = p4.recompute_efficiency_metrics(t_v1_good, protocol)
 
         ok_bad, bad_reasons = p4.evaluate_adoption_thresholds(eff_v0, eff_v1_bad, protocol)
         self.assertFalse(ok_bad)
@@ -264,8 +319,74 @@ class TestP4ResearcherLoop(unittest.TestCase):
 
         ok_good, good_reasons = p4.evaluate_adoption_thresholds(eff_v0, eff_v1_good, protocol)
         self.assertTrue(ok_good, good_reasons)
-        self.assertGreater(eff_v1_good["meanNetReturnBps"], eff_v0["meanNetReturnBps"] + 2.0)
-        self.assertLess(eff_v1_good["repeatedFailureRate"], eff_v0["repeatedFailureRate"])
+        self.assertGreaterEqual(eff_v1_good["meanNetReturnBps"] - eff_v0["meanNetReturnBps"], 5.0)
+        self.assertLessEqual(eff_v1_good["repeatedFailureRate"], 0.10)
+        self.assertLessEqual(eff_v1_good["repeatedFailureRate"], 0.5 * eff_v0["repeatedFailureRate"])
+
+    def test_restored_unrelaxed_threshold_exact_boundaries(self) -> None:
+        protocol, _ = p4.load_frozen_protocol()
+        th = protocol["independentEvaluatorThresholds"]
+        self.assertEqual(th["minAbsoluteNetReturnBps"], 0)
+        self.assertTrue(th["minAbsoluteNetReturnBpsStrictPositive"])
+        self.assertEqual(th["minNetLiftBps"], 5)
+        self.assertEqual(th["maxRepeatedFailureRateAbs"], 0.1)
+        self.assertEqual(th["maxRepeatedFailureRateRatioVsBaseline"], 0.5)
+        self.assertEqual(th["maxWallClockRatio"], 1.1)
+        self.assertNotIn("minValidYieldLiftFallback", th)
+
+        def mk_eff(net: float, rep: float, wall: float, ortho: float = 2.0, yield_v: float = 0.5, seeds: int = 3, trials: int = 18, inc: int = 0) -> dict:
+            return {
+                "seedCount": seeds,
+                "totalTrialsExecuted": trials,
+                "incompleteOrFailedSeedCount": inc,
+                "validYieldPerTrial": yield_v,
+                "meanNetReturnBps": net,
+                "meanOrthogonalizedIncrementalNetBps": ortho,
+                "repeatedFailureRate": rep,
+                "totalWallClockSeconds": wall,
+            }
+
+        # 1. candNet > 0 strict positivity (0.0 FAIL, 0.01 PASS with base=-5.0)
+        ok, _ = p4.evaluate_adoption_thresholds(mk_eff(-5.0, 0.20, 30.0), mk_eff(0.0, 0.10, 30.0), protocol)
+        self.assertFalse(ok, "candNet == 0.0 must FAIL")
+        ok, errs = p4.evaluate_adoption_thresholds(mk_eff(-5.0, 0.20, 30.0), mk_eff(0.01, 0.10, 30.0), protocol)
+        self.assertTrue(ok, f"candNet == 0.01 must PASS: {errs}")
+
+        # 2. netLift >= 5.0 bps (4.99 FAIL, 5.00 PASS)
+        ok, _ = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0), mk_eff(5.99, 0.10, 30.0), protocol)
+        self.assertFalse(ok, "netLift == 4.99 must FAIL")
+        ok, errs = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0), mk_eff(6.00, 0.10, 30.0), protocol)
+        self.assertTrue(ok, f"netLift == 5.00 must PASS: {errs}")
+
+        # 3. Repeated failure rate halved AND <= 0.10 (no fallback shortcut even with huge yield lift!)
+        for base_r, cand_r, expect_ok in (
+            (0.20, 0.10, True),
+            (0.20, 0.1001, False),
+            (0.30, 0.15, False),   # halved, but > 0.10
+            (0.30, 0.10, True),
+            (0.16, 0.09, False),   # <= 0.10, but > 0.5 * 0.16 = 0.08
+            (0.16, 0.08, True),
+            (0.0, 0.0, True),
+            (0.0, 0.0001, False),
+        ):
+            ok, errs = p4.evaluate_adoption_thresholds(
+                mk_eff(1.0, base_r, 30.0, yield_v=0.2),
+                mk_eff(7.0, cand_r, 30.0, yield_v=0.95),
+                protocol,
+            )
+            self.assertEqual(ok, expect_ok, f"repFail boundary base={base_r}, cand={cand_r}: errs={errs}")
+
+        # 4. Wall-clock ratio <= 1.10 (1.1001 FAIL, 1.10 PASS)
+        ok, _ = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0), mk_eff(7.0, 0.10, 33.003), protocol)
+        self.assertFalse(ok, "wallClockRatio == 1.1001 must FAIL")
+        ok, errs = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0), mk_eff(7.0, 0.10, 33.0), protocol)
+        self.assertTrue(ok, f"wallClockRatio == 1.10 must PASS: {errs}")
+
+        # 5. Incomplete / failed seed count > 0 or seedCount != 3 -> FAIL
+        ok, _ = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0), mk_eff(7.0, 0.10, 30.0, inc=1), protocol)
+        self.assertFalse(ok, "incompleteOrFailedSeedCount == 1 must FAIL")
+        ok, _ = p4.evaluate_adoption_thresholds(mk_eff(1.0, 0.20, 30.0, seeds=2), mk_eff(7.0, 0.10, 30.0, seeds=2), protocol)
+        self.assertFalse(ok, "seedCount == 2 must FAIL")
 
     def test_next_round_live_query_consumer_resolves_active_version_without_hardcoded_flag(self) -> None:
         recorded_actions = []

@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { ISSUER, TENANT } from '../../scripts/environment.mjs';
 import {
+  CANONICAL_P4_PROTOCOL_DIGEST,
+  CANONICAL_P4_PROTOCOL_SPEC,
   buildProtectedWindowBoundaryPayload,
   canonicalJsonBoundary,
   computeResearcherConfigDigest,
@@ -29,6 +31,11 @@ export function loadFrozenP4Protocol() {
   const raw = readFileSync(P4_PROTOCOL_PATH, 'utf8');
   const protocol = JSON.parse(raw);
   const frozenProtocolDigest = sha256HexBoundary(canonicalJsonBoundary(protocol));
+  assert.equal(
+    frozenProtocolDigest,
+    CANONICAL_P4_PROTOCOL_DIGEST,
+    'p4-equal-budget-protocol.v1.json must match compiled Ontology CANONICAL_P4_PROTOCOL_DIGEST verbatim',
+  );
   return { protocol, frozenProtocolDigest };
 }
 
@@ -154,7 +161,7 @@ function buildEfficiencyInput({
   evaluatedAt,
   knownAt,
 }) {
-  const recomp = recomputeResearchEfficiencyFromTrajectories(trajectories);
+  const recomp = recomputeResearchEfficiencyFromTrajectories(trajectories, CANONICAL_P4_PROTOCOL_SPEC);
   assert.equal(recomp.ok, true, `Efficiency recomputation failed: ${recomp.reason}`);
   const m = recomp.metrics;
   const trajIds = trajectories.map((t) => t.trajectoryId).sort();
@@ -168,11 +175,17 @@ function buildEfficiencyInput({
     benchmarkId,
     frozenProtocolDigest,
     trajectoryRefsJson: JSON.stringify(trajIds),
+    evalSplitRef: m.evalSplitRef,
     datasetSourceDigest,
     evalCoverageFrom: m.evalCoverageFrom,
     evalCoverageTo: m.evalCoverageTo,
     evalLabelHorizonHours,
     evalPurgeHours,
+    maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+    trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+    cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+    wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+    incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
     seedCount: m.seedCount,
     totalTrialsExecuted: m.totalTrialsExecuted,
     validYieldPerTrial: m.validYieldPerTrial,
@@ -398,28 +411,34 @@ export async function runIsolatedP4Gate1ContractProof({
     updatedAt: '2026-06-21T00:00:00.000Z',
   });
 
-  const recordSingleSeedHistEff = async (verId, pol, tag) => {
-    const t = runPythonSyntheticSeed({
-      policySpec: pol,
-      benchmarkId: 'p4-synth-hist36-bench',
-      seed: seeds[0],
-      priorCumulativeTrials: 0,
-      researcherVersionRef: verId,
-      studyRef: studyId,
-      datasetFamily,
-      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
-      datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
-      evalSplitRef: unseenJulySplitId,
-      evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
-      evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
-      evalLabelHorizonHours: 24,
-      evalPurgeHours: 24,
-      trajectoryId: `gov:traj:hist36-${tag}`,
-      startedAt: '2026-07-16T01:00:00.000Z',
-      completedAt: '2026-07-16T01:05:00.000Z',
-      knownAt: '2026-07-16T01:06:00.000Z',
-    }).trajectory;
-    await research.apply('RecordResearchTrajectory', t);
+  const recordThreeSeedHistEff = async (verId, pol, tag) => {
+    const trajs = [];
+    let cum = 0;
+    for (let sIdx = 0; sIdx < seeds.length; sIdx += 1) {
+      const t = runPythonSyntheticSeed({
+        policySpec: pol,
+        benchmarkId: 'p4-synth-hist36-bench',
+        seed: seeds[sIdx],
+        priorCumulativeTrials: cum,
+        researcherVersionRef: verId,
+        studyRef: studyId,
+        datasetFamily,
+        datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+        datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
+        evalSplitRef: unseenJulySplitId,
+        evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
+        evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+        evalLabelHorizonHours: 24,
+        evalPurgeHours: 24,
+        trajectoryId: `gov:traj:hist36-${tag}-s${sIdx + 1}`,
+        startedAt: '2026-07-16T01:00:00.000Z',
+        completedAt: '2026-07-16T01:05:00.000Z',
+        knownAt: '2026-07-16T01:06:00.000Z',
+      }).trajectory;
+      cum = t.cumulativeTrialsDenominator;
+      await research.apply('RecordResearchTrajectory', t);
+      trajs.push(t);
+    }
     const effInput = buildEfficiencyInput({
       efficiencyId: `gov:eff:hist36-${tag}`,
       title: `Hist36 Eff ${tag}`,
@@ -429,7 +448,7 @@ export async function runIsolatedP4Gate1ContractProof({
       datasetFamily,
       benchmarkId: 'p4-synth-hist36-bench',
       frozenProtocolDigest,
-      trajectories: [t],
+      trajectories: trajs,
       datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
       evalLabelHorizonHours: 24,
       evalPurgeHours: 24,
@@ -440,7 +459,7 @@ export async function runIsolatedP4Gate1ContractProof({
     return effInput.efficiencyId;
   };
 
-  const histV0EffId = await recordSingleSeedHistEff(histV0Id, SYNTH_POLICIES.v0, 'v0');
+  const histV0EffId = await recordThreeSeedHistEff(histV0Id, SYNTH_POLICIES.v0, 'v0');
   const histBaseMs = Date.parse('2026-07-17T00:00:00.000Z');
   const histCheckpoints = [];
   for (let k = 1; k <= 18; k += 1) {
@@ -464,7 +483,7 @@ export async function runIsolatedP4Gate1ContractProof({
       effectiveAt: '2026-06-22T00:00:00.000Z',
       updatedAt: '2026-06-22T00:00:00.000Z',
     });
-    const candEffId = await recordSingleSeedHistEff(candId, candPol, `v${k}`);
+    const candEffId = await recordThreeSeedHistEff(candId, candPol, `v${k}`);
     const adoptTs = new Date(histBaseMs + ((k * 2 - 1) * 60_000)).toISOString();
     const rollbackTs = new Date(histBaseMs + ((k * 2) * 60_000)).toISOString();
     await evaluator.apply('RecordImprovementDecision', {
@@ -1027,12 +1046,213 @@ export async function runIsolatedP4Gate1ContractProof({
   const futureSuite = await recordSeedSuite({ versionRef: v1FutureId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-future' });
   const retroSuite = await recordSeedSuite({ versionRef: v1RetroId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-retro' });
   const missingSuite = await recordSeedSuite({ versionRef: v1MissingId, policySpec: SYNTH_POLICIES.v1Good, prefix: 'v1-missing' });
-  const unequalSuite = await recordSeedSuite({
-    versionRef: v1GoodId,
-    policySpec: SYNTH_POLICIES.v1Good,
-    prefix: 'v1-unequal',
-    overrideTrialsPlanned: 12,
+
+  // Neg 4 (Coordinator Review Blocker Fix): Pre-registered protocol binding, complete 3-seed, budget caps & stopReason completeness -> ALL HTTP 409!
+  const FORGED_PROTO_E2E = 'f'.repeat(64);
+  // 4a. Forged frozenProtocolDigest rejected at RecordResearchTrajectory & RecordResearchEfficiency & RecordImprovementDecision (even when both arms pass SAME forged digest!)
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...goodSuite.trajs[0],
+      trajectoryId: 'gov:traj:p4-neg-forged-proto',
+      frozenProtocolDigest: FORGED_PROTO_E2E,
+    }),
+    (err) => err.status === 409,
+    'Forged frozenProtocolDigest must fail closed 409 on RecordResearchTrajectory',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordResearchEfficiency', {
+      ...goodSuite.effInput,
+      efficiencyId: 'gov:eff:p4-neg-forged-proto',
+      frozenProtocolDigest: FORGED_PROTO_E2E,
+    }),
+    (err) => err.status === 409,
+    'Forged frozenProtocolDigest must fail closed 409 on RecordResearchEfficiency',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-forged-proto',
+      title: 'Neg Forged Protocol Digest Adopt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest: FORGED_PROTO_E2E,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1GoodId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: goodSuite.effId },
+      verdict: 'adopt',
+      rationale: 'Must reject forged frozenProtocolDigest',
+      overlapAuditJson: makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST),
+      decidedAt: '2026-07-16T03:00:00.000Z',
+      knownAt: '2026-07-16T03:01:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Forged frozenProtocolDigest must fail closed 409 on RecordImprovementDecision',
+  );
+
+  // 4b. Altered budget caps (maxCandidates != 12, trialsPlanned != 8, cpuSecondsCap != 30, wallClockSecondsCap != 45) -> ALL HTTP 409!
+  for (const [capLabel, capOverride] of [
+    ['maxCandidates=10', { maxCandidates: 10, candidatesEvaluated: 10, preEvalEliminatedCount: 4 }],
+    ['trialsPlanned=12', { trialsPlanned: 12 }],
+    ['cpuSecondsCap=20', { cpuSecondsCap: 20 }],
+    ['wallClockSecondsCap=40', { wallClockSecondsCap: 40 }],
+  ]) {
+    await assert.rejects(
+      research.apply('RecordResearchTrajectory', {
+        ...goodSuite.trajs[0],
+        trajectoryId: `gov:traj:p4-neg-cap-${capLabel.replace(/[^a-z0-9]/gi, '-')}`,
+        ...capOverride,
+      }),
+      (err) => err.status === 409,
+      `Altered budget cap (${capLabel}) must fail closed 409 on RecordResearchTrajectory`,
+    );
+  }
+
+  // 4c. Missing seeds (1/3 seeds, 2/3 seeds, duplicate seed) -> ALL HTTP 409 on RecordResearchEfficiency!
+  const oneSeedRecomp = recomputeResearchEfficiencyFromTrajectories([goodSuite.trajs[0]], CANONICAL_P4_PROTOCOL_SPEC).metrics;
+  await assert.rejects(
+    evaluator.apply('RecordResearchEfficiency', {
+      ...goodSuite.effInput,
+      efficiencyId: 'gov:eff:p4-neg-1seed',
+      trajectoryRefsJson: JSON.stringify([goodSuite.trajs[0].trajectoryId]),
+      seedCount: 1,
+      totalTrialsExecuted: oneSeedRecomp.totalTrialsExecuted,
+      validYieldPerTrial: oneSeedRecomp.validYieldPerTrial,
+      validYieldPerCpuSec: oneSeedRecomp.validYieldPerCpuSec,
+      repeatedFailureRate: oneSeedRecomp.repeatedFailureRate,
+      preEvalWasteRate: oneSeedRecomp.preEvalWasteRate,
+      meanNetReturnBps: oneSeedRecomp.meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps: oneSeedRecomp.meanOrthogonalizedIncrementalNetBps,
+      totalCpuSeconds: oneSeedRecomp.totalCpuSeconds,
+      totalWallClockSeconds: oneSeedRecomp.totalWallClockSeconds,
+      cumulativeTrialsDenominator: oneSeedRecomp.cumulativeTrialsDenominator,
+    }),
+    (err) => err.status === 409,
+    '1/3 seeds must fail closed 409 on RecordResearchEfficiency',
+  );
+  const twoSeedRecomp = recomputeResearchEfficiencyFromTrajectories(goodSuite.trajs.slice(0, 2), CANONICAL_P4_PROTOCOL_SPEC).metrics;
+  await assert.rejects(
+    evaluator.apply('RecordResearchEfficiency', {
+      ...goodSuite.effInput,
+      efficiencyId: 'gov:eff:p4-neg-2seeds',
+      trajectoryRefsJson: JSON.stringify(goodSuite.trajs.slice(0, 2).map((t) => t.trajectoryId).sort()),
+      seedCount: 2,
+      totalTrialsExecuted: twoSeedRecomp.totalTrialsExecuted,
+      validYieldPerTrial: twoSeedRecomp.validYieldPerTrial,
+      validYieldPerCpuSec: twoSeedRecomp.validYieldPerCpuSec,
+      repeatedFailureRate: twoSeedRecomp.repeatedFailureRate,
+      preEvalWasteRate: twoSeedRecomp.preEvalWasteRate,
+      meanNetReturnBps: twoSeedRecomp.meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps: twoSeedRecomp.meanOrthogonalizedIncrementalNetBps,
+      totalCpuSeconds: twoSeedRecomp.totalCpuSeconds,
+      totalWallClockSeconds: twoSeedRecomp.totalWallClockSeconds,
+      cumulativeTrialsDenominator: twoSeedRecomp.cumulativeTrialsDenominator,
+    }),
+    (err) => err.status === 409,
+    '2/3 seeds must fail closed 409 on RecordResearchEfficiency',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordResearchEfficiency', {
+      ...goodSuite.effInput,
+      efficiencyId: 'gov:eff:p4-neg-dupseed',
+      trajectoryRefsJson: JSON.stringify([goodSuite.trajs[0].trajectoryId, goodSuite.trajs[0].trajectoryId, goodSuite.trajs[1].trajectoryId]),
+      seedCount: 3,
+    }),
+    (err) => err.status === 409,
+    'Duplicate seed must fail closed 409 on RecordResearchEfficiency',
+  );
+
+  // 4d. Partial completion falsely reporting stopReason='completed_queue' -> HTTP 409!
+  await assert.rejects(
+    research.apply('RecordResearchTrajectory', {
+      ...goodSuite.trajs[0],
+      trajectoryId: 'gov:traj:p4-neg-partial-completed-queue',
+      trialsExecuted: 3,
+      validCount: 2,
+      falsifiedCount: 1,
+      preEvalEliminatedCount: 2,
+      candidatesEvaluated: 5,
+      repeatedFailureCount: 0,
+      stopReason: 'completed_queue',
+    }),
+    (err) => err.status === 409,
+    'Partial completion falsely claiming stopReason=completed_queue must fail closed 409',
+  );
+
+  // 4e. Failed sample (stopReason='fail_closed_gate_error') included in candidate 3-seed efficiency -> HTTP 409 on adopt!
+  const failSampleTrajs = [
+    { ...goodSuite.trajs[0], trajectoryId: 'gov:traj:p4-failsamp-s1' },
+    { ...goodSuite.trajs[1], trajectoryId: 'gov:traj:p4-failsamp-s2' },
+    {
+      ...goodSuite.trajs[2],
+      trajectoryId: 'gov:traj:p4-failsamp-s3',
+      trialsExecuted: 0,
+      validCount: 0,
+      falsifiedCount: 0,
+      preEvalEliminatedCount: 0,
+      candidatesEvaluated: 0,
+      repeatedFailureCount: 0,
+      cpuSecondsUsed: 0,
+      wallClockSecondsUsed: 0,
+      stopReason: 'fail_closed_gate_error',
+      costAccountingJson: JSON.stringify({
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 0,
+        feeBps: 0,
+        slippageBps: 0,
+        totalCostBps: 0,
+        netReturnBps: 0,
+        residualBps: 0,
+      }),
+      netReturnBps: 0,
+      orthogonalizedIncrementalNetBps: 0,
+      cumulativeTrialsDenominator: goodSuite.trajs[1].cumulativeTrialsDenominator,
+    },
+  ];
+  for (const ft of failSampleTrajs) {
+    await research.apply('RecordResearchTrajectory', ft);
+  }
+  const failSampleEffInput = buildEfficiencyInput({
+    efficiencyId: 'gov:eff:p4-failsamp-cand',
+    title: 'P4 Efficiency Candidate With Failed Seed Sample',
+    studyRef: studyId,
+    researcherVersionRef: v1GoodId,
+    baselineVersionRef: v0Id,
+    datasetFamily,
+    benchmarkId,
+    frozenProtocolDigest,
+    trajectories: failSampleTrajs,
+    datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    evaluatedAt: '2026-07-16T02:00:00.000Z',
+    knownAt: '2026-07-16T02:01:00.000Z',
   });
+  assert.equal(failSampleEffInput.incompleteOrFailedSeedCount, 1);
+  await evaluator.apply('RecordResearchEfficiency', failSampleEffInput);
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-neg-adopt-failsamp',
+      title: 'Neg Adopt Candidate Containing Failed Seed Sample',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1GoodId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: failSampleEffInput.efficiencyId },
+      verdict: 'adopt',
+      rationale: 'Must reject adopt containing a fail_closed_gate_error seed',
+      overlapAuditJson: makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST),
+      decidedAt: '2026-07-16T03:00:00.000Z',
+      knownAt: '2026-07-16T03:01:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Candidate efficiency containing fail_closed_gate_error seed must fail closed 409 on adopt',
+  );
 
   // Verify ALL negative adoption rejections (HTTP 409):
   const overlapAuditOkJson = makeValidOverlapAudit(UNSEEN_SOURCE_DIGEST);
@@ -1133,29 +1353,7 @@ export async function runIsolatedP4Gate1ContractProof({
     'Missing lineage evidence adopt must fail closed 409',
   );
 
-  // Neg 4: Unequal budget (candidate trialsPlanned=12 > baseline trialsPlanned=8) -> adopt rejected 409
-  await assert.rejects(
-    evaluator.apply('RecordImprovementDecision', {
-      decisionId: 'gov:dec:p4-neg-unequal',
-      title: 'Neg Unequal Budget Adopt',
-      studyRef: studyId,
-      family: mainFamily,
-      datasetFamily,
-      benchmarkId,
-      frozenProtocolDigest,
-      baselineVersionRef: v0Id,
-      candidateVersionRef: v1GoodId,
-      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
-      candidateEfficiency: { type: 'ResearchEfficiency', id: unequalSuite.effId },
-      verdict: 'adopt',
-      rationale: 'Must be rejected for unequal trialsPlanned budget',
-      overlapAuditJson: overlapAuditOkJson,
-      decidedAt: '2026-07-16T03:00:00.000Z',
-      knownAt: '2026-07-16T03:01:00.000Z',
-    }),
-    (err) => err.status === 409,
-    'Unequal budget adopt must fail closed 409',
-  );
+  // (Neg 4 unequal/altered budget, forged protocol, missing seeds, partial completed_queue & failed sample checks verified above!)
 
   // Neg 5: Sub-threshold / non-positive net return (v1_bad) -> adopt rejected 409
   await assert.rejects(
@@ -1511,52 +1709,60 @@ export async function runIsolatedP4Gate1ContractProof({
     effectiveAt: '2026-06-22T00:45:00.000Z',
     updatedAt: '2026-06-22T00:45:00.000Z',
   });
-  const recordChainEff = async (verRef, tag, { gross, validCount, falsifiedCount, preEval, repFail, ortho }) => {
+  const recordChainEff = async (verRef, tag, { gross, perSeed, ortho, wallUsed = 12.0, benchId = 'p4-synth-chain-bench' }) => {
     const fee = 6.0;
     const slip = 2.0;
     const net = Number((gross - fee - slip).toFixed(6));
-    const traj = {
-      trajectoryId: `gov:traj:p4-chain-${tag}`,
-      title: `Chain Rollback Traj ${tag}`,
-      studyRef: studyId,
-      researcherVersionRef: verRef,
-      datasetFamily,
-      datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
-      datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
-      evalSplitRef: unseenJulySplitId,
-      evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
-      evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
-      evalLabelHorizonHours: 24,
-      evalPurgeHours: 24,
-      seed: seeds[0],
-      trialsPlanned: 8,
-      trialsExecuted: 8,
-      validCount,
-      falsifiedCount,
-      preEvalEliminatedCount: preEval,
-      repeatedFailureCount: repFail,
-      cpuSecondsUsed: 10.0,
-      cpuSecondsCap: 30.0,
-      wallClockSecondsUsed: 12.0,
-      wallClockSecondsCap: 45.0,
-      stopReason: 'completed_queue',
-      costAccountingJson: JSON.stringify({
-        grossAccountingBasis: 'pre_all_costs',
-        grossReturnBps: gross,
-        feeBps: fee,
-        slippageBps: slip,
-        totalCostBps: 8.0,
+    const trajs = [];
+    for (let sIdx = 0; sIdx < seeds.length; sIdx += 1) {
+      const sc = perSeed[sIdx];
+      const traj = {
+        trajectoryId: `gov:traj:p4-chain-${tag}-s${sIdx + 1}`,
+        title: `Chain Rollback Traj ${tag} s${sIdx + 1}`,
+        studyRef: studyId,
+        researcherVersionRef: verRef,
+        datasetFamily,
+        frozenProtocolDigest,
+        datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+        datasetSourceUri: 'artifact://synthetic/p4-unseen-july.parquet',
+        evalSplitRef: unseenJulySplitId,
+        evalLabelRangeFrom: '2026-07-01T00:00:00.000Z',
+        evalLabelRangeTo: '2026-07-15T00:00:00.000Z',
+        evalLabelHorizonHours: 24,
+        evalPurgeHours: 24,
+        seed: seeds[sIdx],
+        maxCandidates: 12,
+        candidatesEvaluated: 8 + sc.preEval,
+        trialsPlanned: 8,
+        trialsExecuted: 8,
+        validCount: sc.validCount,
+        falsifiedCount: sc.falsifiedCount,
+        preEvalEliminatedCount: sc.preEval,
+        repeatedFailureCount: sc.repFail,
+        cpuSecondsUsed: 10.0,
+        cpuSecondsCap: 30.0,
+        wallClockSecondsUsed: wallUsed,
+        wallClockSecondsCap: 45.0,
+        stopReason: 'completed_queue',
+        costAccountingJson: JSON.stringify({
+          grossAccountingBasis: 'pre_all_costs',
+          grossReturnBps: gross,
+          feeBps: fee,
+          slippageBps: slip,
+          totalCostBps: 8.0,
+          netReturnBps: net,
+          residualBps: 0,
+        }),
         netReturnBps: net,
-        residualBps: 0,
-      }),
-      netReturnBps: net,
-      orthogonalizedIncrementalNetBps: ortho,
-      cumulativeTrialsDenominator: 8,
-      startedAt: '2026-07-16T01:00:00.000Z',
-      completedAt: '2026-07-16T01:05:00.000Z',
-      knownAt: '2026-07-16T01:06:00.000Z',
-    };
-    await research.apply('RecordResearchTrajectory', traj);
+        orthogonalizedIncrementalNetBps: ortho,
+        cumulativeTrialsDenominator: (sIdx + 1) * 8,
+        startedAt: '2026-07-16T01:00:00.000Z',
+        completedAt: '2026-07-16T01:05:00.000Z',
+        knownAt: '2026-07-16T01:06:00.000Z',
+      };
+      await research.apply('RecordResearchTrajectory', traj);
+      trajs.push(traj);
+    }
     const effId = `gov:eff:p4-chain-${tag}`;
     await evaluator.apply('RecordResearchEfficiency', buildEfficiencyInput({
       efficiencyId: effId,
@@ -1565,9 +1771,9 @@ export async function runIsolatedP4Gate1ContractProof({
       researcherVersionRef: verRef,
       baselineVersionRef: verRef === chainC0Id ? undefined : chainC0Id,
       datasetFamily,
-      benchmarkId: 'p4-synth-chain-bench',
+      benchmarkId: benchId,
       frozenProtocolDigest,
-      trajectories: [traj],
+      trajectories: trajs,
       datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
       evalLabelHorizonHours: 24,
       evalPurgeHours: 24,
@@ -1576,9 +1782,30 @@ export async function runIsolatedP4Gate1ContractProof({
     }));
     return effId;
   };
-  const chainC0Eff = await recordChainEff(chainC0Id, 'c0', { gross: 10.0, validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 4, ortho: 1.0 });
-  const chainC1Eff = await recordChainEff(chainC1Id, 'c1', { gross: 14.0, validCount: 4, falsifiedCount: 4, preEval: 2, repFail: 2, ortho: 3.0 });
-  const chainC2Eff = await recordChainEff(chainC2Id, 'c2', { gross: 18.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0 });
+  const chainC0Eff = await recordChainEff(chainC0Id, 'c0', {
+    gross: 10.0, ortho: 1.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=2.0, repFail=6/20=0.30
+  });
+  const chainC1Eff = await recordChainEff(chainC1Id, 'c1', {
+    gross: 15.0, ortho: 3.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=7.0 (+5.0), repFail=2/20=0.10
+  });
+  const chainC2Eff = await recordChainEff(chainC2Id, 'c2', {
+    gross: 20.0, ortho: 5.0,
+    perSeed: [
+      { validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0 },
+      { validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0 },
+      { validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0 },
+    ], // net=12.0 (+5.0), repFail=0.0
+  });
   await evaluator.apply('RecordImprovementDecision', {
     decisionId: 'gov:dec:p4-chain-adopt-c1',
     title: 'Live Chain Adopt c0 -> c1',
@@ -1677,6 +1904,188 @@ export async function runIsolatedP4Gate1ContractProof({
     knownAt: '2026-07-16T05:31:00.000Z',
   });
   assert.equal((await research.call('ResolveActiveResearcherVersion', { family: chainFamily, asOf: '2026-07-16T05:32:00.000Z', datasetFamily })).versionId, chainC0Id);
+
+  // 4D-3. LIVE DOCKER EXACT RESTORED THRESHOLD BOUNDARY PROOFS (BOTH 409 FAIL-JUST-OUTSIDE AND 200 PASS-AT-BOUNDARY!)
+  const bndBench = 'p4-synth-boundary-bench';
+  const makeBoundaryFamilyPair = async (suffix) => {
+    const fam = `p4_bnd_${suffix}_fam`;
+    const bId = `gov:researcher:p4-bnd-${suffix}:v0`;
+    const cId = `gov:researcher:p4-bnd-${suffix}:v1`;
+    const bPol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: `bnd_${suffix}_v0` });
+    const cPol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: `bnd_${suffix}_v1` });
+    await evaluator.apply('RegisterResearcherVersion', {
+      versionId: bId,
+      title: `Boundary ${suffix} Base v0`,
+      family: fam,
+      status: 'active',
+      policySpecJson: bPol,
+      configDigest: computeResearcherConfigDigest(bPol),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: zeroPriorLineage,
+      createdAt: '2026-06-21T00:00:00.000Z',
+      knownAt: '2026-06-21T00:00:00.000Z',
+      effectiveAt: '2026-06-21T00:00:00.000Z',
+      updatedAt: '2026-06-21T00:00:00.000Z',
+    });
+    await evaluator.apply('RegisterResearcherVersion', {
+      versionId: cId,
+      title: `Boundary ${suffix} Cand v1`,
+      family: fam,
+      parentVersionRef: bId,
+      status: 'candidate',
+      policySpecJson: cPol,
+      configDigest: computeResearcherConfigDigest(cPol),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: cleanPriorLineage,
+      createdAt: '2026-06-22T00:30:00.000Z',
+      knownAt: '2026-06-22T00:30:00.000Z',
+      effectiveAt: '2026-06-22T00:30:00.000Z',
+      updatedAt: '2026-06-22T00:30:00.000Z',
+    });
+    return { fam, bId, cId };
+  };
+
+  const rep20Base = [
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+    { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+  ]; // 4/20 = 0.20
+  const rep30Base = [
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+    { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+  ]; // 6/20 = 0.30
+  const rep16Base = [
+    { validCount: 1, falsifiedCount: 7, preEval: 2, repFail: 2 },
+    { validCount: 2, falsifiedCount: 6, preEval: 2, repFail: 1 },
+    { validCount: 2, falsifiedCount: 6, preEval: 2, repFail: 1 },
+  ]; // 4/25 = 0.16
+  const rep10Cand = [
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+    { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+  ]; // 2/20 = 0.10
+  const rep15Cand = [
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+    { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+    { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+  ]; // 3/20 = 0.15 (> 0.10)
+  const rep0909Cand = [
+    { validCount: 1, falsifiedCount: 7, preEval: 4, repFail: 1 },
+    { validCount: 1, falsifiedCount: 7, preEval: 4, repFail: 1 },
+    { validCount: 1, falsifiedCount: 7, preEval: 4, repFail: 1 },
+  ]; // 3/33 = 0.090909 (<= 0.10, > 0.08 = 0.5*0.16)
+  const rep1034Cand = [
+    { validCount: 1, falsifiedCount: 7, preEval: 3, repFail: 1 },
+    { validCount: 1, falsifiedCount: 7, preEval: 3, repFail: 1 },
+    { validCount: 2, falsifiedCount: 6, preEval: 3, repFail: 1 },
+  ]; // 3/29 = 0.103448 (> 0.10)
+
+  // Boundary Group 1: candNet === 0.0 (409) vs candNet === 0.01 (200)
+  const bndNet = await makeBoundaryFamilyPair('net');
+  const bndNetBaseEff = await recordChainEff(bndNet.bId, 'bnd-net-base', { gross: 3.0, perSeed: rep20Base, ortho: 0.0, wallUsed: 10.0, benchId: bndBench });
+  const bndNetZeroEff = await recordChainEff(bndNet.cId, 'bnd-net-zero', { gross: 8.0, perSeed: rep10Cand, ortho: 0.0, wallUsed: 10.0, benchId: bndBench });
+  const bndNetPosEff = await recordChainEff(bndNet.cId, 'bnd-net-pos001', { gross: 8.01, perSeed: rep10Cand, ortho: 0.0, wallUsed: 10.0, benchId: bndBench });
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-bnd-net-zero-fail',
+      title: 'Live Boundary candNet === 0.0 Must Fail 409',
+      studyRef: studyId, family: bndNet.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+      baselineVersionRef: bndNet.bId, candidateVersionRef: bndNet.cId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: bndNetBaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: bndNetZeroEff },
+      verdict: 'adopt', rationale: 'candNet === 0.0 must fail closed',
+      overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:35:00.000Z', knownAt: '2026-07-16T05:35:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Live Docker Boundary: candNet === 0.0 must fail closed 409',
+  );
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-bnd-net-pos001-pass',
+    title: 'Live Boundary candNet === 0.01 Must Pass 200',
+    studyRef: studyId, family: bndNet.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+    baselineVersionRef: bndNet.bId, candidateVersionRef: bndNet.cId,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: bndNetBaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: bndNetPosEff },
+    verdict: 'adopt', rationale: 'candNet === 0.01 with +5.01 lift passes',
+    overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:36:00.000Z', knownAt: '2026-07-16T05:36:00.000Z',
+  });
+
+  // Boundary Group 2: netLift === 4.99 (409) vs netLift === 5.00 (200), AND repFail 0.30->0.15 (409), 0.16->0.0909 (409), 0.20->0.1034 (409) vs 0.20->0.10 (200)
+  const bndLift = await makeBoundaryFamilyPair('lift');
+  const bndLiftBase30Eff = await recordChainEff(bndLift.bId, 'bnd-lift-base30', { gross: 9.0, perSeed: rep30Base, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndLiftBase16Eff = await recordChainEff(bndLift.bId, 'bnd-lift-base16', { gross: 9.0, perSeed: rep16Base, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndLiftBase20Eff = await recordChainEff(bndLift.bId, 'bnd-lift-base20', { gross: 9.0, perSeed: rep20Base, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndLift499Eff = await recordChainEff(bndLift.cId, 'bnd-lift-499', { gross: 13.99, perSeed: rep10Cand, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndRep15Eff = await recordChainEff(bndLift.cId, 'bnd-rep-15', { gross: 14.0, perSeed: rep15Cand, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndRep0909Eff = await recordChainEff(bndLift.cId, 'bnd-rep-0909', { gross: 14.0, perSeed: rep0909Cand, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndRep1034Eff = await recordChainEff(bndLift.cId, 'bnd-rep-1034', { gross: 14.0, perSeed: rep1034Cand, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndLift500Rep10Eff = await recordChainEff(bndLift.cId, 'bnd-lift-500-rep10', { gross: 14.0, perSeed: rep10Cand, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  for (const [tag, bEff, cEff, msg] of [
+    ['lift-499', bndLiftBase30Eff, bndLift499Eff, 'netLift === 4.99 must fail closed 409'],
+    ['rep-30-to-15', bndLiftBase30Eff, bndRep15Eff, 'baseRep=0.30, candRep=0.15 (> 0.10) must fail closed 409'],
+    ['rep-16-to-0909', bndLiftBase16Eff, bndRep0909Eff, 'baseRep=0.16, candRep=0.0909 (> 0.08) must fail closed 409'],
+    ['rep-20-to-1034', bndLiftBase20Eff, bndRep1034Eff, 'baseRep=0.20, candRep=0.1034 (> 0.10) must fail closed 409'],
+  ]) {
+    await assert.rejects(
+      evaluator.apply('RecordImprovementDecision', {
+        decisionId: `gov:dec:p4-bnd-${tag}-fail`,
+        title: `Live Boundary ${tag} Must Fail 409`,
+        studyRef: studyId, family: bndLift.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+        baselineVersionRef: bndLift.bId, candidateVersionRef: bndLift.cId,
+        baselineEfficiency: { type: 'ResearchEfficiency', id: bEff },
+        candidateEfficiency: { type: 'ResearchEfficiency', id: cEff },
+        verdict: 'adopt', rationale: msg,
+        overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:37:00.000Z', knownAt: '2026-07-16T05:37:00.000Z',
+      }),
+      (err) => err.status === 409,
+      `Live Docker Boundary: ${msg}`,
+    );
+  }
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-bnd-lift500-rep10-pass',
+    title: 'Live Boundary netLift === 5.00 & repFail 0.20 -> 0.10 Must Pass 200',
+    studyRef: studyId, family: bndLift.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+    baselineVersionRef: bndLift.bId, candidateVersionRef: bndLift.cId,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: bndLiftBase20Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: bndLift500Rep10Eff },
+    verdict: 'adopt', rationale: 'Exact boundary netLift=5.00 and repFail 0.20->0.10 passes',
+    overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:38:00.000Z', knownAt: '2026-07-16T05:38:00.000Z',
+  });
+
+  // Boundary Group 3: wallClockRatio === 1.1001 (409) vs wallClockRatio === 1.10 (200)
+  const bndWall = await makeBoundaryFamilyPair('wall');
+  const bndWallBaseEff = await recordChainEff(bndWall.bId, 'bnd-wall-base', { gross: 9.0, perSeed: rep20Base, ortho: 1.0, wallUsed: 10.0, benchId: bndBench });
+  const bndWall11001Eff = await recordChainEff(bndWall.cId, 'bnd-wall-11001', { gross: 14.0, perSeed: rep10Cand, ortho: 1.0, wallUsed: 11.001, benchId: bndBench });
+  const bndWall11000Eff = await recordChainEff(bndWall.cId, 'bnd-wall-11000', { gross: 14.0, perSeed: rep10Cand, ortho: 1.0, wallUsed: 11.0, benchId: bndBench });
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-bnd-wall-11001-fail',
+      title: 'Live Boundary wallClockRatio === 1.1001 Must Fail 409',
+      studyRef: studyId, family: bndWall.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+      baselineVersionRef: bndWall.bId, candidateVersionRef: bndWall.cId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: bndWallBaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: bndWall11001Eff },
+      verdict: 'adopt', rationale: 'wallClockRatio=1.1001 must fail closed',
+      overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:39:00.000Z', knownAt: '2026-07-16T05:39:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Live Docker Boundary: wallClockRatio === 1.1001 must fail closed 409',
+  );
+  await evaluator.apply('RecordImprovementDecision', {
+    decisionId: 'gov:dec:p4-bnd-wall-11000-pass',
+    title: 'Live Boundary wallClockRatio === 1.10 Must Pass 200',
+    studyRef: studyId, family: bndWall.fam, datasetFamily, benchmarkId: bndBench, frozenProtocolDigest,
+    baselineVersionRef: bndWall.bId, candidateVersionRef: bndWall.cId,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: bndWallBaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: bndWall11000Eff },
+    verdict: 'adopt', rationale: 'wallClockRatio === 1.10 passes',
+    overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:40:00.000Z', knownAt: '2026-07-16T05:40:00.000Z',
+  });
 
   // 4E. POST-ROLLBACK LIVE DOCKER REGRESSIONS FOR ATTACK_1B (rolled_back revival) + ATTACK_3D + ATTACK_3B + ATTACK_3A
   const waitApplied = async (batchId) => {

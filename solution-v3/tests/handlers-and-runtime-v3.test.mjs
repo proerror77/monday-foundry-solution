@@ -12498,8 +12498,11 @@ pq.write_table(pa.Table.from_pylist([
 
 test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 governed transitions, single-active mutual exclusion, all Round-1 P0/P1 adversarial regressions (ATTACK_1A..6 + P1-3), efficiency recomputation, RBAC, and reject->adopt->rollback lifecycle', async () => {
   const {
+    CANONICAL_P4_PROTOCOL_DIGEST,
+    CANONICAL_P4_PROTOCOL_SPEC,
     canonicalJsonBoundary,
     computeResearcherConfigDigest,
+    evaluateP4AdoptionThresholds,
     evaluateP4OverlapAndCausality,
     recomputeResearchEfficiencyFromTrajectories,
   } = await import('../handlers/index.mjs');
@@ -12517,7 +12520,8 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
   const sealedSplitId = 'gov:split:p4-unit-sealed';
   const SOURCE_PRIOR = 'a'.repeat(64);
   const SOURCE_UNSEEN = 'c'.repeat(64);
-  const PROTOCOL_DIGEST = 'e'.repeat(64);
+  const PROTOCOL_DIGEST = CANONICAL_P4_PROTOCOL_DIGEST;
+  const CANONICAL_SEEDS = CANONICAL_P4_PROTOCOL_SPEC.equalBudgetCaps.seeds;
   const COMMIT_SHA = '4f1df45823298b75307778c7c8a40d5fb95a190a';
   const CODE_DIGEST = 'b'.repeat(64);
 
@@ -12881,30 +12885,35 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     const fee = opts.fee ?? 6.0;
     const slip = opts.slip ?? 2.0;
     const net = Number((gross - fee - slip).toFixed(6));
+    const trialsExec = opts.trialsExecuted ?? 8;
+    const preEval = opts.preEval ?? 0;
     return {
       trajectoryId: id,
       title: `Traj ${id}`,
       studyRef: opts.studyRef ?? studyId,
       researcherVersionRef: verRef,
       datasetFamily: opts.datasetFamily ?? FAM,
+      frozenProtocolDigest: opts.frozenProtocolDigest ?? PROTOCOL_DIGEST,
       datasetSourceDigest: opts.sourceDigest ?? SOURCE_UNSEEN,
       datasetSourceUri: 'artifact://synthetic/p4-unit.parquet',
       evalSplitRef: opts.evalSplitRef ?? unseenSplitId,
       evalLabelRangeFrom: opts.from ?? '2026-07-01T00:00:00.000Z',
       evalLabelRangeTo: opts.to ?? '2026-07-15T00:00:00.000Z',
-      evalLabelHorizonHours: 24,
-      evalPurgeHours: 24,
-      seed: opts.seed ?? 'seed-1',
+      evalLabelHorizonHours: opts.evalLabelHorizonHours ?? 24,
+      evalPurgeHours: opts.evalPurgeHours ?? 24,
+      seed: opts.seed ?? CANONICAL_SEEDS[0],
+      maxCandidates: opts.maxCandidates ?? 12,
+      candidatesEvaluated: opts.candidatesEvaluated ?? (trialsExec + preEval),
       trialsPlanned: opts.trialsPlanned ?? 8,
-      trialsExecuted: opts.trialsExecuted ?? 8,
+      trialsExecuted: trialsExec,
       validCount: opts.validCount ?? 3,
       falsifiedCount: opts.falsifiedCount ?? 5,
-      preEvalEliminatedCount: opts.preEval ?? 0,
+      preEvalEliminatedCount: preEval,
       repeatedFailureCount: opts.repFail ?? 3,
       cpuSecondsUsed: opts.cpuUsed ?? 10.0,
-      cpuSecondsCap: 30.0,
+      cpuSecondsCap: opts.cpuSecondsCap ?? 30.0,
       wallClockSecondsUsed: opts.wallUsed ?? 12.0,
-      wallClockSecondsCap: 45.0,
+      wallClockSecondsCap: opts.wallClockSecondsCap ?? 45.0,
       stopReason: opts.stopReason ?? 'completed_queue',
       costAccountingJson: JSON.stringify({
         grossAccountingBasis: 'pre_all_costs',
@@ -12917,7 +12926,7 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
       }),
       netReturnBps: net,
       orthogonalizedIncrementalNetBps: opts.ortho ?? 2.0,
-      cumulativeTrialsDenominator: opts.cumTrials ?? 8,
+      cumulativeTrialsDenominator: opts.cumTrials ?? trialsExec,
       startedAt: '2026-07-16T01:00:00.000Z',
       completedAt: '2026-07-16T01:05:00.000Z',
       knownAt: '2026-07-16T01:06:00.000Z',
@@ -12961,23 +12970,38 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
   );
 
   const recordTrajAndEff = async (prefix, verRef, opts = {}) => {
-    const t = makeTraj(`gov:traj:${prefix}`, verRef, opts);
-    await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
-    const m = recomputeResearchEfficiencyFromTrajectories([t]).metrics;
+    const perSeed = Array.isArray(opts.perSeed) ? opts.perSeed : CANONICAL_SEEDS.map(() => opts);
+    const trajs = [];
+    let cum = 0;
+    for (let i = 0; i < CANONICAL_SEEDS.length; i += 1) {
+      const sOpts = { ...opts, ...(perSeed[i] ?? {}), seed: CANONICAL_SEEDS[i] };
+      const tExec = sOpts.trialsExecuted ?? 8;
+      cum += tExec;
+      const t = makeTraj(`gov:traj:${prefix}-s${i + 1}`, verRef, { ...sOpts, cumTrials: cum });
+      await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
+      trajs.push(t);
+    }
+    const m = recomputeResearchEfficiencyFromTrajectories(trajs, CANONICAL_P4_PROTOCOL_SPEC).metrics;
     const eff = {
       efficiencyId: `gov:eff:${prefix}`,
       title: `Eff ${prefix}`,
-      studyRef: t.studyRef,
+      studyRef: trajs[0].studyRef,
       researcherVersionRef: verRef,
-      datasetFamily: t.datasetFamily,
-      benchmarkId: 'unit-bench-1',
+      datasetFamily: trajs[0].datasetFamily,
+      benchmarkId: opts.benchmarkId ?? 'unit-bench-1',
       frozenProtocolDigest: PROTOCOL_DIGEST,
-      trajectoryRefsJson: JSON.stringify([t.trajectoryId]),
-      datasetSourceDigest: t.datasetSourceDigest,
+      trajectoryRefsJson: JSON.stringify(trajs.map((t) => t.trajectoryId).sort()),
+      evalSplitRef: m.evalSplitRef,
+      datasetSourceDigest: trajs[0].datasetSourceDigest,
       evalCoverageFrom: m.evalCoverageFrom,
       evalCoverageTo: m.evalCoverageTo,
       evalLabelHorizonHours: 24,
       evalPurgeHours: 24,
+      maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+      trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+      cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+      wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
       seedCount: m.seedCount,
       totalTrialsExecuted: m.totalTrialsExecuted,
       validYieldPerTrial: m.validYieldPerTrial,
@@ -13306,9 +13330,25 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
   }, 'independent-evaluator');
   await registerCand(c1Id, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], chainFam, c0Id);
   await registerCand(c2Id, polC2, cleanLineage(), '2026-06-22T01:00:00.000Z', [priorDirId], chainFam, c1Id);
-  const c0Eff = await recordTrajAndEff('ch-c0', c0Id, { gross: 10.0, validCount: 2, falsifiedCount: 6, repFail: 4, ortho: 1.0 });
-  const c1Eff = await recordTrajAndEff('ch-c1', c1Id, { gross: 14.0, validCount: 4, falsifiedCount: 4, preEval: 2, repFail: 2, ortho: 3.0 });
-  const c2Eff = await recordTrajAndEff('ch-c2', c2Id, { gross: 18.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0 });
+  const c0Eff = await recordTrajAndEff('ch-c0', c0Id, {
+    gross: 10.0, ortho: 1.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=2.0, repFail = 6/20 = 0.30
+  });
+  const c1Eff = await recordTrajAndEff('ch-c1', c1Id, {
+    gross: 15.0, ortho: 3.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=7.0 (+5.0), repFail = 2/20 = 0.10 (<= 0.15 and <= 0.10)
+  });
+  const c2Eff = await recordTrajAndEff('ch-c2', c2Id, {
+    gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0,
+  }); // net=12.0 (+5.0), repFail = 0.0 (<= 0.05 and <= 0.10)
   await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
     ...baseDec,
     decisionId: 'gov:dec:ch-adopt-c1',
@@ -13451,4 +13491,346 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
     resCtx(),
   );
   assert.equal(pitStep36.versionId, histV0Id, 'Engine bi-temporal PIT query must reconstruct governed transition #36 (v0 restored)');
+
+  // =========================================================================
+  // P4 Gate-1 Protocol Binding, Complete 3-Seed, Budget/StopReason & Exact Restored Threshold Boundary Regressions
+  // =========================================================================
+  const FORGED_PROTO = 'f'.repeat(64);
+  const protoBindFam = 'p4_proto_bind_unit_fam';
+  const pbBaseId = 'gov:researcher:pb:v0';
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: pbBaseId,
+    title: 'Protocol Binding Unit Baseline v0',
+    family: protoBindFam,
+    status: 'active',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  }, 'independent-evaluator');
+
+  // 1. Forged/unregistered frozenProtocolDigest -> REJECTED at Trajectory, Efficiency, AND Decision (even when both arms pass the SAME forged digest!)
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-forged-proto', pbBaseId, { frozenProtocolDigest: FORGED_PROTO }), resCtx()),
+    false,
+    'Forged frozenProtocolDigest must be rejected at CanRecordResearchTrajectory',
+  );
+  // Also test unregistered task datasetFamily & unregistered seed!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-bad-seed', pbBaseId, { seed: 'unregistered-seed-999' }), resCtx()),
+    false,
+    'Unregistered seedId must be rejected at CanRecordResearchTrajectory',
+  );
+  // Altered budget caps (maxCandidates != 12, trialsPlanned != 8, cpuSecondsCap != 30, wallClockSecondsCap != 45) -> ALL REJECTED!
+  for (const [label, override] of [
+    ['maxCandidates=10', { maxCandidates: 10 }],
+    ['trialsPlanned=6', { trialsPlanned: 6, trialsExecuted: 6, validCount: 3, falsifiedCount: 3 }],
+    ['cpuSecondsCap=20', { cpuSecondsCap: 20 }],
+    ['wallClockSecondsCap=40', { wallClockSecondsCap: 40 }],
+  ]) {
+    assert.equal(
+      await guards.CanRecordResearchTrajectory(makeTraj(`gov:traj:pb-cap-${label}`, pbBaseId, override), resCtx()),
+      false,
+      `Altered budget cap (${label}) must be rejected at CanRecordResearchTrajectory`,
+    );
+  }
+  // Strict stopReason completeness: partial completion falsely reporting completed_queue, spoofed candidatesEvaluated, unsubstantiated budget_exhausted / wall_timeout -> ALL REJECTED!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-partial-completed', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, repFail: 0, stopReason: 'completed_queue',
+    }), resCtx()),
+    false,
+    'Partial completion falsely claiming stopReason=completed_queue must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-spoofed-candeval', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 12, repFail: 0, stopReason: 'completed_queue',
+    }), resCtx()),
+    false,
+    'Spoofed candidatesEvaluated != trialsExecuted + preEvalEliminatedCount must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-fake-budget-ex', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, cpuUsed: 5.0, repFail: 0, stopReason: 'budget_exhausted',
+    }), resCtx()),
+    false,
+    'Unsubstantiated budget_exhausted with low CPU and unfinished trials must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-fake-wall-to', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, wallUsed: 10.0, repFail: 0, stopReason: 'wall_timeout',
+    }), resCtx()),
+    false,
+    'Unsubstantiated wall_timeout with wallClockUsed < cap - 0.25 must be rejected',
+  );
+
+  // 2. Missing seeds (1/3 seeds, 2/3 seeds, duplicate seed) -> REJECTED at CanRecordResearchEfficiency!
+  const pbBaseEffId = await recordTrajAndEff('pb-base', pbBaseId, {
+    gross: 10.0, ortho: 1.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=2.0, repFail=6/20=0.30, wall=36.0
+  });
+  const pbBaseEffDoc = (await g.objects.read({ type: 'ResearchEfficiency', id: pbBaseEffId })).properties;
+  const pbBaseTrajs = JSON.parse(pbBaseEffDoc.trajectoryRefsJson);
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-1seed',
+      trajectoryRefsJson: JSON.stringify([pbBaseTrajs[0]]),
+      seedCount: 1,
+      totalTrialsExecuted: 8,
+    }, evalCtx()),
+    false,
+    '1/3 seeds must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-2seeds',
+      trajectoryRefsJson: JSON.stringify(pbBaseTrajs.slice(0, 2)),
+      seedCount: 2,
+      totalTrialsExecuted: 16,
+    }, evalCtx()),
+    false,
+    '2/3 seeds must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-dup-seed',
+      trajectoryRefsJson: JSON.stringify([pbBaseTrajs[0], pbBaseTrajs[0], pbBaseTrajs[1]]),
+      seedCount: 3,
+    }, evalCtx()),
+    false,
+    'Duplicate seed trajectoryRefs must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-forged-proto-eff',
+      frozenProtocolDigest: FORGED_PROTO,
+    }, evalCtx()),
+    false,
+    'Forged frozenProtocolDigest must be rejected at CanRecordResearchEfficiency',
+  );
+
+  // Defense-in-depth at CanRecordImprovementDecision: even if two arms spoofed the SAME forged protocol digest OR SAME altered budget cap directly in storage -> REJECTED!
+  const pbCandSpoofId = 'gov:researcher:pb:v1-spoof';
+  await registerCand(pbCandSpoofId, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const pbCandGoodEffId = await recordTrajAndEff('pb-cand-good', pbCandSpoofId, {
+    gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 3.0,
+  });
+  const pbCandGoodEffDoc = (await g.objects.read({ type: 'ResearchEfficiency', id: pbCandGoodEffId })).properties;
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-base' }, { ...pbBaseEffDoc, efficiencyId: 'gov:eff:pb-forged-base', frozenProtocolDigest: FORGED_PROTO });
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-cand' }, { ...pbCandGoodEffDoc, efficiencyId: 'gov:eff:pb-forged-cand', frozenProtocolDigest: FORGED_PROTO });
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-both-forged-proto',
+      title: 'Both Arms Same Forged Protocol Digest',
+      family: protoBindFam,
+      frozenProtocolDigest: FORGED_PROTO,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandSpoofId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-base' },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-cand' },
+      verdict: 'adopt',
+      rationale: 'Must fail closed even when both arms submit identical forged protocol digest',
+    }, evalCtx()),
+    false,
+    'Both arms passing SAME forged frozenProtocolDigest must fail closed at CanRecordImprovementDecision',
+  );
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-base' }, { ...pbBaseEffDoc, efficiencyId: 'gov:eff:pb-altcap-base', maxCandidatesPerSeed: 10 });
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-cand' }, { ...pbCandGoodEffDoc, efficiencyId: 'gov:eff:pb-altcap-cand', maxCandidatesPerSeed: 10 });
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-both-alt-cap',
+      title: 'Both Arms Same Altered Budget Cap',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandSpoofId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-base' },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-cand' },
+      verdict: 'adopt',
+      rationale: 'Must fail closed even when both arms alter maxCandidatesPerSeed identically',
+    }, evalCtx()),
+    false,
+    'Both arms changing SAME budget cap must fail closed at CanRecordImprovementDecision',
+  );
+
+  // 3. Failed trajectory (stopReason='fail_closed_gate_error') honestly recorded in 3-seed efficiency (incompleteOrFailedSeedCount=1) -> REJECTED on adopt, ALLOWED on reject!
+  const pbCandFailSampleId = 'gov:researcher:pb:v1-fail-sample';
+  await registerCand(pbCandFailSampleId, polV1Good, cleanLineage(), '2026-06-22T00:05:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const pbFailSampleEffId = await recordTrajAndEff('pb-fail-sample', pbCandFailSampleId, {
+    perSeed: [
+      { gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0, stopReason: 'completed_queue' },
+      { gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0, stopReason: 'completed_queue' },
+      { gross: 0.0, fee: 0.0, slip: 0.0, trialsExecuted: 0, validCount: 0, falsifiedCount: 0, preEval: 0, candidatesEvaluated: 0, repFail: 0, cpuUsed: 0.0, wallUsed: 0.0, ortho: 0.0, stopReason: 'fail_closed_gate_error' },
+    ],
+  });
+  const pbFailEffStored = (await g.objects.read({ type: 'ResearchEfficiency', id: pbFailSampleEffId })).properties;
+  assert.equal(pbFailEffStored.incompleteOrFailedSeedCount, 1, 'Efficiency must accurately track incompleteOrFailedSeedCount=1');
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-adopt-fail-sample',
+      title: 'Adopt Candidate With Failed Seed Sample',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandFailSampleId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: pbBaseEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: pbFailSampleEffId },
+      verdict: 'adopt',
+      rationale: 'Must reject adopt when any seed ended in fail_closed_gate_error',
+    }, evalCtx()),
+    false,
+    'Candidate with fail_closed_gate_error seed must fail closed on adopt',
+  );
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-reject-fail-sample',
+      title: 'Reject Candidate With Failed Seed Sample',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandFailSampleId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: pbBaseEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: pbFailSampleEffId },
+      verdict: 'reject',
+      rationale: 'Honestly reject candidate containing a failed seed',
+    }, evalCtx()),
+    true,
+    'Candidate with fail_closed_gate_error seed may still be honestly rejected',
+  );
+
+  // 4. Exact Restored Unrelaxed Threshold Boundary Tests (direct evaluator AND full guarded CanRecordImprovementDecision!)
+  const mkEffRow = (net, rep, wall, ortho = 2.0, yieldV = 0.5, seeds = 3, trials = 18, inc = 0) => ({
+    seedCount: seeds,
+    totalTrialsExecuted: trials,
+    incompleteOrFailedSeedCount: inc,
+    validYieldPerTrial: yieldV,
+    meanNetReturnBps: net,
+    meanOrthogonalizedIncrementalNetBps: ortho,
+    repeatedFailureRate: rep,
+    totalWallClockSeconds: wall,
+  });
+  // Direct exact decimal boundary matrix:
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(-5.0, 0.20, 30.0), mkEffRow(0.0, 0.10, 30.0)).ok, false, 'candNet === 0.0 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(-5.0, 0.20, 30.0), mkEffRow(0.01, 0.10, 30.0)).ok, true, 'candNet === 0.01 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(5.99, 0.10, 30.0)).ok, false, 'netLift === 4.99 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(6.00, 0.10, 30.0)).ok, true, 'netLift === 5.00 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.30, 30.0), mkEffRow(7.0, 0.15, 30.0)).ok, false, 'base=0.30, cand=0.15 (>0.10) must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.30, 30.0), mkEffRow(7.0, 0.10, 30.0)).ok, true, 'base=0.30, cand=0.10 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.16, 30.0), mkEffRow(7.0, 0.09, 30.0)).ok, false, 'base=0.16, cand=0.09 (>0.08) must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.16, 30.0), mkEffRow(7.0, 0.08, 30.0)).ok, true, 'base=0.16, cand=0.08 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.1001, 30.0)).ok, false, 'base=0.20, cand=0.1001 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 30.0)).ok, true, 'base=0.20, cand=0.10 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.0, 30.0), mkEffRow(7.0, 0.0, 30.0)).ok, true, 'base=0.0, cand=0.0 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 33.003)).ok, false, 'wallClockRatio === 1.1001 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 33.0)).ok, true, 'wallClockRatio === 1.10 must PASS');
+
+  // Guard-level CanRecordImprovementDecision boundary proofs with real 3-seed trajectories!
+  const bndCandId = 'gov:researcher:pb:v1-bnd';
+  await registerCand(bndCandId, polV1Good, cleanLineage(), '2026-06-22T00:10:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const bndNegBaseEff = await recordTrajAndEff('pb-bnd-negbase', pbBaseId, {
+    gross: 3.0, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+    ], // net=-5.0, repFail=4/20=0.20, wall=30.0
+  });
+  const bndZeroNetEff = await recordTrajAndEff('pb-bnd-zeronet', bndCandId, {
+    gross: 8.0, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=0.0, lift=+5.0, repFail=2/20=0.10, wall=30.0
+  });
+  const bndPos001Eff = await recordTrajAndEff('pb-bnd-pos001', bndCandId, {
+    gross: 8.01, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=0.01, lift=+5.01, repFail=2/20=0.10, wall=30.0
+  });
+  const bndLiftBaseEff = await recordTrajAndEff('pb-bnd-liftbase', pbBaseId, {
+    gross: 9.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=1.0, repFail=6/20=0.30, wall=30.0
+  });
+  const bndLift499Eff = await recordTrajAndEff('pb-bnd-lift499', bndCandId, {
+    gross: 13.99, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=5.99, lift=4.99 -> FAIL
+  });
+  const bndLift500Eff = await recordTrajAndEff('pb-bnd-lift500', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=6.00, lift=5.00 -> PASS
+  });
+  const bndRep015Eff = await recordTrajAndEff('pb-bnd-rep015', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+    ], // repFail=3/20=0.15 (halved vs 0.30, but > 0.10) -> FAIL
+  });
+  const bndWall11001Eff = await recordTrajAndEff('pb-bnd-wall11001', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 11.001,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // wall=33.003/30.0=1.1001 -> FAIL
+  });
+  const bndWall11000Eff = await recordTrajAndEff('pb-bnd-wall11000', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 11.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // wall=33.0/30.0=1.10 -> PASS
+  });
+  for (const [label, bEff, cEff, expectedOk] of [
+    ['candNet=0.0 FAIL', bndNegBaseEff, bndZeroNetEff, false],
+    ['candNet=0.01 PASS', bndNegBaseEff, bndPos001Eff, true],
+    ['netLift=4.99 FAIL', bndLiftBaseEff, bndLift499Eff, false],
+    ['netLift=5.00 PASS', bndLiftBaseEff, bndLift500Eff, true],
+    ['baseRep=0.30 candRep=0.15 FAIL', bndLiftBaseEff, bndRep015Eff, false],
+    ['wallRatio=1.1001 FAIL', bndLiftBaseEff, bndWall11001Eff, false],
+    ['wallRatio=1.10 PASS', bndLiftBaseEff, bndWall11000Eff, true],
+  ]) {
+    assert.equal(
+      await guards.CanRecordImprovementDecision({
+        ...baseDec,
+        decisionId: `gov:dec:pb-bnd-${label.replace(/[^a-z0-9]/gi, '-')}`,
+        title: `Boundary ${label}`,
+        family: protoBindFam,
+        baselineVersionRef: pbBaseId,
+        candidateVersionRef: bndCandId,
+        baselineEfficiency: { type: 'ResearchEfficiency', id: bEff },
+        candidateEfficiency: { type: 'ResearchEfficiency', id: cEff },
+        verdict: 'adopt',
+        rationale: `Boundary check: ${label}`,
+      }, evalCtx()),
+      expectedOk,
+      `CanRecordImprovementDecision boundary ${label}`,
+    );
+  }
 });

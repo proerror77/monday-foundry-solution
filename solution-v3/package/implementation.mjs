@@ -3565,15 +3565,210 @@ const P4_COMMIT_SHA_RE = /^[a-f0-9]{7,64}$/;
 const P4_STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const P4_LOCAL_PATH_RE = /(?:^|[\s"'`])(?:\/Users\/|\/home\/|[A-Za-z]:\\Users\\)/;
 
-const P4_ADOPTION_THRESHOLDS = Object.freeze({
-  minNetLiftBps: 2.0,
-  minAbsoluteNetReturnBps: 0.0,
-  minRepeatedFailureReductionAbs: 0.05,
-  minValidYieldLiftFallback: 0.05,
-  maxWallClockRatio: 1.25,
-  maxCostResidualAbs: 1e-6,
-  metricDriftTolerance: 1e-5,
+const CANONICAL_P4_PROTOCOL_SPEC = Object.freeze({
+  schema: 'monday.v3.p4_equal_budget_protocol.v1',
+  version: '1.0.0',
+  gateMode: 'gate1_pure_code_and_synthetic_contract_only',
+  realDataExecutionAuthorized: false,
+  taskBinding: Object.freeze({
+    taskId: 'p4-gate1-synthetic-unseen-task-v1',
+    allowedDatasetFamilies: Object.freeze([
+      'p4-synth-gate1-dataset',
+      'p4-unit-synth-family',
+      'p4-unit-overlap-family',
+      'synth-p4-family',
+    ]),
+    allowedEvalSplitRoles: Object.freeze(['train', 'inner_dev']),
+    evalLabelHorizonHours: 24,
+    minEvalPurgeHours: 24,
+    requireFrozenEvalSplit: true,
+    requireUnmarkedEvalSplit: true,
+  }),
+  unseenTaskAndSourceIndependence: Object.freeze({
+    minPurgeHours: 24,
+    requireStrictPreWindowFeedbackCausality: true,
+    causalityRule: 'Every directive, study, factor factory run, evaluation report, and consumed interval in candidateVersion.feedbackLineageJson or addressedDirectiveRefsJson MUST satisfy knownAt <= evalCoverageFrom AND knownAt <= decidedAt.',
+    overlapRule: 'Evaluation label coverage [evalCoverageFrom, evalCoverageTo + evalLabelHorizonHours] with >= 24h purge margin MUST have zero overlap with any prior consumed interval on the same datasetSourceDigest, any transitive feedback lineage split, or any active ProtectedWindowBoundary window.',
+    missingEvidencePolicy: 'fail_closed_409_missing_independence_evidence',
+    forbiddenDisqualifiedWindows: Object.freeze([
+      Object.freeze({
+        sourceDigestPrefix: 'ab8290ad',
+        windowDescription: 'Bybit 1h bars 1464..2159 (including sub-slice 1704..2159 already consumed by P2/P3 factor discovery and inner_dev evaluation)',
+        reason: '100% overlap with P2/P3 consumed research window',
+      }),
+    ]),
+    forbiddenMonolithicShardDigests: Object.freeze([
+      '955cf24264f478d5e4306cc44b4870b5c0c98830d6f0009b42718f54f85a6f33',
+    ]),
+    sealedHoldoutFloorUtc: '2026-09-01T00:00:00.000Z',
+  }),
+  equalBudgetCaps: Object.freeze({
+    seeds: Object.freeze([
+      'p4-synth-seed-101',
+      'p4-synth-seed-202',
+      'p4-synth-seed-303',
+    ]),
+    requireCompleteSeedSet: true,
+    maxCandidatesPerSeed: 12,
+    trialsPlannedPerSeed: 8,
+    cpuSecondsCapPerSeed: 30,
+    wallClockSecondsCapPerSeed: 45,
+    allowedStopReasons: Object.freeze([
+      'completed_queue',
+      'budget_exhausted',
+      'wall_timeout',
+      'fail_closed_gate_error',
+    ]),
+    stopReasonCompletenessContract: Object.freeze({
+      completedQueueRule: 'trialsExecuted >= 1 AND (trialsExecuted == trialsPlanned OR candidatesEvaluated == maxCandidates)',
+      budgetExhaustedRule: 'trialsExecuted == trialsPlanned OR cpuSecondsUsed >= cpuSecondsCap - 0.25',
+      wallTimeoutRule: 'wallClockSecondsUsed >= wallClockSecondsCap - 0.25',
+      capToleranceSeconds: 0.25,
+      adoptForbidsStopReasons: Object.freeze(['fail_closed_gate_error']),
+      adoptRequiresAllSeedsValidAndExecuted: true,
+    }),
+  }),
+  costAccountingContract: Object.freeze({
+    grossAccountingBasis: 'pre_all_costs',
+    identityFormula: 'grossReturnBps - feeBps - slippageBps == netReturnBps',
+    maxResidualAbs: 0.000001,
+    requireZeroResidual: true,
+    requireMonotonicCumulativeTrialsDenominator: true,
+  }),
+  independentEvaluatorThresholds: Object.freeze({
+    zeroForcedPromotion: true,
+    minAbsoluteNetReturnBps: 0,
+    minAbsoluteNetReturnBpsStrictPositive: true,
+    minNetLiftBps: 5,
+    requireNonRegressingOrthogonalizedIncrementalNetBps: true,
+    maxRepeatedFailureRateAbs: 0.1,
+    maxRepeatedFailureRateRatioVsBaseline: 0.5,
+    maxWallClockRatio: 1.1,
+    metricDriftTolerance: 0.00001,
+  }),
 });
+
+const CANONICAL_P4_PROTOCOL_DIGEST = sha256HexBoundary(canonicalJsonBoundary(CANONICAL_P4_PROTOCOL_SPEC));
+
+const P4_REGISTERED_PROTOCOLS = new Map([
+  [CANONICAL_P4_PROTOCOL_DIGEST, CANONICAL_P4_PROTOCOL_SPEC],
+]);
+
+function resolveRegisteredP4Protocol(frozenProtocolDigest) {
+  if (typeof frozenProtocolDigest !== 'string') return null;
+  const norm = frozenProtocolDigest.trim().toLowerCase();
+  if (!P4_SHA256_RE.test(norm)) return null;
+  return P4_REGISTERED_PROTOCOLS.get(norm) ?? null;
+}
+
+const P4_ADOPTION_THRESHOLDS = Object.freeze({
+  minNetLiftBps: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minNetLiftBps,
+  minAbsoluteNetReturnBps: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minAbsoluteNetReturnBps,
+  minAbsoluteNetReturnBpsStrictPositive: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minAbsoluteNetReturnBpsStrictPositive,
+  maxRepeatedFailureRateAbs: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxRepeatedFailureRateAbs,
+  maxRepeatedFailureRateRatioVsBaseline: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxRepeatedFailureRateRatioVsBaseline,
+  maxWallClockRatio: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxWallClockRatio,
+  maxCostResidualAbs: CANONICAL_P4_PROTOCOL_SPEC.costAccountingContract.maxResidualAbs,
+  metricDriftTolerance: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.metricDriftTolerance,
+});
+
+function validateP4TrajectoryStopReasonAndBudget(traj, protocol = CANONICAL_P4_PROTOCOL_SPEC) {
+  if (!traj || typeof traj !== 'object' || !protocol) {
+    return { ok: false, reason: 'missing_trajectory_or_protocol' };
+  }
+  const caps = protocol.equalBudgetCaps;
+  const task = protocol.taskBinding;
+  const stopContract = caps.stopReasonCompletenessContract;
+  const capTol = Number(stopContract.capToleranceSeconds ?? 0.25);
+
+  const seed = typeof traj.seed === 'string' ? traj.seed.trim() : '';
+  if (!caps.seeds.includes(seed)) {
+    return { ok: false, reason: `unregistered_seed:${seed}` };
+  }
+  const dsFam = typeof traj.datasetFamily === 'string' ? traj.datasetFamily.trim() : '';
+  if (!task.allowedDatasetFamilies.includes(dsFam)) {
+    return { ok: false, reason: `unregistered_task_dataset_family:${dsFam}` };
+  }
+  if (Number(traj.evalLabelHorizonHours) !== Number(task.evalLabelHorizonHours)) {
+    return { ok: false, reason: 'eval_label_horizon_mismatch_protocol' };
+  }
+  if (!Number.isFinite(Number(traj.evalPurgeHours)) || Number(traj.evalPurgeHours) < Number(task.minEvalPurgeHours)) {
+    return { ok: false, reason: 'eval_purge_hours_below_protocol_floor' };
+  }
+
+  const maxCandidates = traj.maxCandidates;
+  const candidatesEvaluated = traj.candidatesEvaluated;
+  const trialsPlanned = traj.trialsPlanned;
+  const trialsExecuted = traj.trialsExecuted;
+  const validCount = traj.validCount;
+  const falsifiedCount = traj.falsifiedCount;
+  const preEvalEliminatedCount = traj.preEvalEliminatedCount;
+  const repeatedFailureCount = traj.repeatedFailureCount;
+  const cpuUsed = traj.cpuSecondsUsed;
+  const cpuCap = traj.cpuSecondsCap;
+  const wallUsed = traj.wallClockSecondsUsed;
+  const wallCap = traj.wallClockSecondsCap;
+  const stopReason = traj.stopReason;
+
+  if (![
+    maxCandidates, candidatesEvaluated, trialsPlanned, trialsExecuted,
+    validCount, falsifiedCount, preEvalEliminatedCount, repeatedFailureCount,
+  ].every((n) => Number.isInteger(n) && n >= 0)) {
+    return { ok: false, reason: 'non_integer_or_negative_budget_counts' };
+  }
+  if (maxCandidates !== caps.maxCandidatesPerSeed) {
+    return { ok: false, reason: `max_candidates_mismatch_protocol:${maxCandidates}!=${caps.maxCandidatesPerSeed}` };
+  }
+  if (trialsPlanned !== caps.trialsPlannedPerSeed) {
+    return { ok: false, reason: `trials_planned_mismatch_protocol:${trialsPlanned}!=${caps.trialsPlannedPerSeed}` };
+  }
+  if (typeof cpuCap !== 'number' || !Number.isFinite(cpuCap) || Math.abs(cpuCap - caps.cpuSecondsCapPerSeed) > 1e-9) {
+    return { ok: false, reason: `cpu_cap_mismatch_protocol:${cpuCap}!=${caps.cpuSecondsCapPerSeed}` };
+  }
+  if (typeof wallCap !== 'number' || !Number.isFinite(wallCap) || Math.abs(wallCap - caps.wallClockSecondsCapPerSeed) > 1e-9) {
+    return { ok: false, reason: `wall_cap_mismatch_protocol:${wallCap}!=${caps.wallClockSecondsCapPerSeed}` };
+  }
+  if (typeof cpuUsed !== 'number' || !Number.isFinite(cpuUsed) || cpuUsed < 0 || cpuUsed > cpuCap + 1e-9) {
+    return { ok: false, reason: 'cpu_used_exceeds_cap' };
+  }
+  if (typeof wallUsed !== 'number' || !Number.isFinite(wallUsed) || wallUsed < 0 || wallUsed > wallCap + 1e-9) {
+    return { ok: false, reason: 'wall_used_exceeds_cap' };
+  }
+
+  if (validCount + falsifiedCount !== trialsExecuted) {
+    return { ok: false, reason: 'funnel_conservation_violation' };
+  }
+  if (trialsExecuted > trialsPlanned) {
+    return { ok: false, reason: 'trials_executed_exceeds_planned' };
+  }
+  if (candidatesEvaluated !== trialsExecuted + preEvalEliminatedCount) {
+    return { ok: false, reason: 'candidates_evaluated_funnel_mismatch' };
+  }
+  if (candidatesEvaluated < trialsExecuted || candidatesEvaluated > maxCandidates) {
+    return { ok: false, reason: 'candidates_evaluated_out_of_bounds' };
+  }
+  if (repeatedFailureCount > (falsifiedCount + preEvalEliminatedCount)) {
+    return { ok: false, reason: 'repeated_failure_count_exceeds_eliminations' };
+  }
+  if (!RESEARCH_TRAJECTORY_STOP_REASONS.has(stopReason) || !caps.allowedStopReasons.includes(stopReason)) {
+    return { ok: false, reason: `invalid_stop_reason:${stopReason}` };
+  }
+
+  if (stopReason === 'completed_queue') {
+    if (trialsExecuted < 1 || (trialsExecuted !== trialsPlanned && candidatesEvaluated !== maxCandidates)) {
+      return { ok: false, reason: 'partial_completion_forged_completed_queue' };
+    }
+  } else if (stopReason === 'budget_exhausted') {
+    if (trialsExecuted < 1 || (trialsExecuted !== trialsPlanned && cpuUsed < (cpuCap - capTol - 1e-9))) {
+      return { ok: false, reason: 'unsubstantiated_budget_exhausted' };
+    }
+  } else if (stopReason === 'wall_timeout') {
+    if (trialsExecuted < 1 || wallUsed < (wallCap - capTol - 1e-9)) {
+      return { ok: false, reason: 'unsubstantiated_wall_timeout' };
+    }
+  }
+  return { ok: true, reason: null };
+}
 
 function isStrictIsoP4(raw) {
   if (typeof raw !== 'string') return false;
@@ -3610,6 +3805,7 @@ function computeResearchTrajectoryDigest(payload) {
     researcherVersionRef: payload.researcherVersionRef,
     factoryRunRef: payload.factoryRunRef ?? null,
     datasetFamily: payload.datasetFamily,
+    frozenProtocolDigest: payload.frozenProtocolDigest,
     datasetSourceDigest: payload.datasetSourceDigest,
     datasetSourceUri: payload.datasetSourceUri,
     evalSplitRef: payload.evalSplitRef,
@@ -3618,6 +3814,8 @@ function computeResearchTrajectoryDigest(payload) {
     evalLabelHorizonHours: payload.evalLabelHorizonHours,
     evalPurgeHours: payload.evalPurgeHours,
     seed: payload.seed,
+    maxCandidates: payload.maxCandidates,
+    candidatesEvaluated: payload.candidatesEvaluated,
     trialsPlanned: payload.trialsPlanned,
     trialsExecuted: payload.trialsExecuted,
     validCount: payload.validCount,
@@ -3650,11 +3848,17 @@ function computeResearchEfficiencyDigest(payload) {
     benchmarkId: payload.benchmarkId,
     frozenProtocolDigest: payload.frozenProtocolDigest,
     trajectoryRefs: payload.trajectoryRefs,
+    evalSplitRef: payload.evalSplitRef,
     datasetSourceDigest: payload.datasetSourceDigest,
     evalCoverageFrom: payload.evalCoverageFrom,
     evalCoverageTo: payload.evalCoverageTo,
     evalLabelHorizonHours: payload.evalLabelHorizonHours,
     evalPurgeHours: payload.evalPurgeHours,
+    maxCandidatesPerSeed: payload.maxCandidatesPerSeed,
+    trialsPlannedPerSeed: payload.trialsPlannedPerSeed,
+    cpuSecondsCapPerSeed: payload.cpuSecondsCapPerSeed,
+    wallClockSecondsCapPerSeed: payload.wallClockSecondsCapPerSeed,
+    incompleteOrFailedSeedCount: payload.incompleteOrFailedSeedCount,
     seedCount: payload.seedCount,
     totalTrialsExecuted: payload.totalTrialsExecuted,
     validYieldPerTrial: payload.validYieldPerTrial,
@@ -3960,7 +4164,7 @@ function validateResearchTrajectoryCostAccountingJson(raw, expectedNetReturnBps)
   };
 }
 
-function recomputeResearchEfficiencyFromTrajectories(trajectories) {
+function recomputeResearchEfficiencyFromTrajectories(trajectories, protocol = null) {
   if (!Array.isArray(trajectories) || trajectories.length === 0) {
     return { ok: false, reason: 'empty_trajectories' };
   }
@@ -3974,9 +4178,16 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories) {
   let sumNetBps = 0;
   let sumOrthoBps = 0;
   let maxCumulativeTrials = 0;
+  let incompleteOrFailedSeedCount = 0;
   let minCoverageFromMs = Number.POSITIVE_INFINITY;
   let maxCoverageToMs = Number.NEGATIVE_INFINITY;
   let maxCompletedOrKnownMs = Number.NEGATIVE_INFINITY;
+  let commonEvalSplitRef = null;
+  let commonProtocolDigest = null;
+  let commonMaxCandidates = null;
+  let commonTrialsPlanned = null;
+  let commonCpuCap = null;
+  let commonWallCap = null;
   const seeds = new Set();
 
   for (const t of trajectories) {
@@ -3985,6 +4196,37 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories) {
     const seed = typeof p.seed === 'string' ? p.seed.trim() : '';
     if (!seed || seeds.has(seed)) return { ok: false, reason: 'duplicate_or_missing_seed' };
     seeds.add(seed);
+
+    const evalSplitRef = typeof p.evalSplitRef === 'string' ? p.evalSplitRef.trim() : '';
+    if (!evalSplitRef) return { ok: false, reason: 'missing_eval_split_ref' };
+    if (commonEvalSplitRef === null) commonEvalSplitRef = evalSplitRef;
+    else if (commonEvalSplitRef !== evalSplitRef) return { ok: false, reason: 'mismatched_eval_split_ref' };
+
+    const protoDigest = typeof p.frozenProtocolDigest === 'string' ? p.frozenProtocolDigest.trim().toLowerCase() : '';
+    if (!P4_SHA256_RE.test(protoDigest)) return { ok: false, reason: 'missing_or_invalid_protocol_digest' };
+    if (commonProtocolDigest === null) commonProtocolDigest = protoDigest;
+    else if (commonProtocolDigest !== protoDigest) return { ok: false, reason: 'mismatched_protocol_digest' };
+
+    const maxCand = Number(p.maxCandidates);
+    const trialsPlan = Number(p.trialsPlanned);
+    const cpuCap = Number(p.cpuSecondsCap);
+    const wallCap = Number(p.wallClockSecondsCap);
+    if (![maxCand, trialsPlan, cpuCap, wallCap].every((n) => Number.isFinite(n))) {
+      return { ok: false, reason: 'non_finite_budget_cap' };
+    }
+    if (commonMaxCandidates === null) {
+      commonMaxCandidates = maxCand;
+      commonTrialsPlanned = trialsPlan;
+      commonCpuCap = cpuCap;
+      commonWallCap = wallCap;
+    } else if (
+      commonMaxCandidates !== maxCand
+      || commonTrialsPlanned !== trialsPlan
+      || Math.abs(commonCpuCap - cpuCap) > 1e-9
+      || Math.abs(commonWallCap - wallCap) > 1e-9
+    ) {
+      return { ok: false, reason: 'mismatched_budget_caps' };
+    }
 
     const trialsExec = Number(p.trialsExecuted);
     const valid = Number(p.validCount);
@@ -4000,6 +4242,16 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories) {
       return { ok: false, reason: 'non_finite_trajectory_metric' };
     }
     if (valid + falsified !== trialsExec) return { ok: false, reason: 'trajectory_funnel_mismatch' };
+    const stopForbid = protocol?.equalBudgetCaps?.stopReasonCompletenessContract?.adoptForbidsStopReasons ?? ['fail_closed_gate_error'];
+    const isFailedOrIncomplete = (
+      stopForbid.includes(p.stopReason)
+      || trialsExec < 1
+      || (protocol ? !validateP4TrajectoryStopReasonAndBudget(p, protocol).ok : false)
+    );
+    if (isFailedOrIncomplete) {
+      incompleteOrFailedSeedCount += 1;
+    }
+
     totalTrialsExecuted += trialsExec;
     totalValid += valid;
     totalFalsified += falsified;
@@ -4032,6 +4284,14 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories) {
     metrics: {
       seedCount,
       seedsSorted: [...seeds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      evalSplitRef: commonEvalSplitRef,
+      frozenProtocolDigest: commonProtocolDigest,
+      maxCandidatesPerSeed: commonMaxCandidates,
+      trialsPlannedPerSeed: commonTrialsPlanned,
+      cpuSecondsCapPerSeed: commonCpuCap,
+      wallClockSecondsCapPerSeed: commonWallCap,
+      incompleteOrFailedSeedCount,
+      totalValidCount: totalValid,
       totalTrialsExecuted,
       validYieldPerTrial: totalTrialsExecuted > 0 ? roundP4(totalValid / totalTrialsExecuted, 6) : 0,
       validYieldPerCpuSec: totalCpuSeconds > 0 ? roundP4(totalValid / totalCpuSeconds, 6) : 0,
@@ -4538,59 +4798,76 @@ function validateP4OverlapAuditJson(raw, {
   };
 }
 
-function evaluateP4AdoptionThresholds(baselineEff, candidateEff, thresholds = P4_ADOPTION_THRESHOLDS) {
+function evaluateP4AdoptionThresholds(
+  baselineEff,
+  candidateEff,
+  thresholds = P4_ADOPTION_THRESHOLDS,
+  protocol = CANONICAL_P4_PROTOCOL_SPEC,
+) {
   const bp = baselineEff?.properties ?? baselineEff;
   const cp = candidateEff?.properties ?? candidateEff;
   const failures = [];
   if (!bp || !cp) {
     return { ok: false, failures: ['missing_efficiency_records'] };
   }
+  const requiredSeedCount = protocol?.equalBudgetCaps?.seeds?.length ?? 3;
   const baseNet = Number(bp.meanNetReturnBps);
   const candNet = Number(cp.meanNetReturnBps);
   const baseOrtho = Number(bp.meanOrthogonalizedIncrementalNetBps);
   const candOrtho = Number(cp.meanOrthogonalizedIncrementalNetBps);
   const baseRepFail = Number(bp.repeatedFailureRate);
   const candRepFail = Number(cp.repeatedFailureRate);
-  const baseYield = Number(bp.validYieldPerTrial);
   const candYield = Number(cp.validYieldPerTrial);
   const baseWall = Number(bp.totalWallClockSeconds);
   const candWall = Number(cp.totalWallClockSeconds);
+  const baseTrials = Number(bp.totalTrialsExecuted);
   const candTrials = Number(cp.totalTrialsExecuted);
+  const baseSeeds = Number(bp.seedCount);
   const candSeeds = Number(cp.seedCount);
+  const baseIncomplete = Number(bp.incompleteOrFailedSeedCount ?? 0);
+  const candIncomplete = Number(cp.incompleteOrFailedSeedCount ?? 0);
 
-  if (![baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail, baseYield, candYield, baseWall, candWall, candTrials, candSeeds].every((n) => Number.isFinite(n))) {
+  if (![
+    baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail,
+    candYield, baseWall, candWall, baseTrials, candTrials, baseSeeds, candSeeds,
+    baseIncomplete, candIncomplete,
+  ].every((n) => Number.isFinite(n))) {
     return { ok: false, failures: ['non_finite_efficiency_metrics'] };
   }
-  if (candSeeds < 1 || candTrials < candSeeds) {
-    failures.push(`insufficient_executed_trials:${candTrials}<${candSeeds}`);
+  if (baseSeeds !== requiredSeedCount || candSeeds !== requiredSeedCount) {
+    failures.push(`incomplete_seed_count:base=${baseSeeds},cand=${candSeeds},required=${requiredSeedCount}`);
+  }
+  if (baseIncomplete > 0 || candIncomplete > 0) {
+    failures.push(`incomplete_or_failed_seeds_forbidden_on_adopt:base=${baseIncomplete},cand=${candIncomplete}`);
+  }
+  if (candTrials < candSeeds || baseTrials < baseSeeds) {
+    failures.push(`insufficient_executed_trials:base=${baseTrials}/${baseSeeds},cand=${candTrials}/${candSeeds}`);
   }
   if (!(candYield > 0)) {
     failures.push(`candidate_valid_yield_non_positive:${candYield}`);
   }
   if (!(candNet > thresholds.minAbsoluteNetReturnBps)) {
-    failures.push(`candidate_net_return_non_positive:${candNet}`);
+    failures.push(`candidate_net_return_not_strictly_positive:${candNet}`);
   }
-  if (candNet < (baseNet + thresholds.minNetLiftBps - 1e-9)) {
+  if ((candNet - baseNet) < (thresholds.minNetLiftBps - 1e-9)) {
     failures.push(`insufficient_net_lift_bps:${roundP4(candNet - baseNet, 4)}<${thresholds.minNetLiftBps}`);
   }
   if (candOrtho < (baseOrtho - 1e-9)) {
     failures.push(`orthogonalized_incremental_net_regressed:${candOrtho}<${baseOrtho}`);
   }
-  if (candRepFail > (baseRepFail + 1e-9)) {
-    failures.push(`repeated_failure_rate_regressed:${candRepFail}>${baseRepFail}`);
+  const maxRepByRatio = thresholds.maxRepeatedFailureRateRatioVsBaseline * baseRepFail;
+  if (candRepFail > (maxRepByRatio + 1e-9)) {
+    failures.push(`repeated_failure_rate_not_halved:${candRepFail}>${roundP4(maxRepByRatio, 6)}`);
   }
-  const repFailReduction = baseRepFail - candRepFail;
-  const yieldLift = candYield - baseYield;
-  if (
-    repFailReduction < (thresholds.minRepeatedFailureReductionAbs - 1e-9)
-    && yieldLift < (thresholds.minValidYieldLiftFallback - 1e-9)
-  ) {
-    failures.push(`insufficient_efficiency_improvement:repFailReduction=${roundP4(repFailReduction, 4)},yieldLift=${roundP4(yieldLift, 4)}`);
+  if (candRepFail > (thresholds.maxRepeatedFailureRateAbs + 1e-9)) {
+    failures.push(`repeated_failure_rate_exceeds_abs_cap:${candRepFail}>${thresholds.maxRepeatedFailureRateAbs}`);
   }
-  if (baseWall > 0) {
+  if (!(baseWall > 0)) {
+    failures.push(`baseline_wall_clock_non_positive:${baseWall}`);
+  } else {
     const wallRatio = candWall / baseWall;
     if (wallRatio > (thresholds.maxWallClockRatio + 1e-9)) {
-      failures.push(`wall_clock_ratio_exceeded:${roundP4(wallRatio, 4)}>${thresholds.maxWallClockRatio}`);
+      failures.push(`wall_clock_ratio_exceeded:${roundP4(wallRatio, 6)}>${thresholds.maxWallClockRatio}`);
     }
   }
   return {
@@ -8318,9 +8595,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
   async CanRecordResearchTrajectory(
     {
       trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
-      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      datasetFamily, frozenProtocolDigest, datasetSourceDigest, datasetSourceUri, evalSplitRef,
       evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
-      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      seed, maxCandidates, candidatesEvaluated,
+      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
       preEvalEliminatedCount, repeatedFailureCount,
       cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
       stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
@@ -8343,6 +8621,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (typeof studyRef !== 'string' || !studyRef.trim() || QUARANTINED_STUDY_IDS_GUARD.has(studyRef.trim())) return false;
     if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
     if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
+    // Bind strictly to a pre-registered canonical frozen protocol spec (reject unknown/forged digests 409!)
+    const protocol = resolveRegisteredP4Protocol(frozenProtocolDigest);
+    if (!protocol) return false;
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
     if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
     const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
     if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normSourceDigest)) return false;
@@ -8363,25 +8645,30 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
-    // Hard budget caps & funnel conservation
-    const intCounts = [
-      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
-      preEvalEliminatedCount, repeatedFailureCount, cumulativeTrialsDenominator,
-    ];
-    if (!intCounts.every((n) => Number.isInteger(n) && n >= 0)) return false;
-    if (trialsPlanned < 1 || trialsExecuted > trialsPlanned) return false;
-    if (validCount + falsifiedCount !== trialsExecuted) return false;
-    if (repeatedFailureCount > (falsifiedCount + preEvalEliminatedCount)) return false;
-    if (cumulativeTrialsDenominator < trialsExecuted) return false;
+    // Bind seed, task datasetFamily/horizon/purge, exact budget caps (12/8/30/45), funnel, & strict stopReason completeness!
+    const cleanDatasetFamily = datasetFamily.trim();
+    const budgetAndStopVerdict = validateP4TrajectoryStopReasonAndBudget({
+      datasetFamily: cleanDatasetFamily,
+      evalLabelHorizonHours,
+      evalPurgeHours,
+      seed: seed.trim(),
+      maxCandidates,
+      candidatesEvaluated,
+      trialsPlanned,
+      trialsExecuted,
+      validCount,
+      falsifiedCount,
+      preEvalEliminatedCount,
+      repeatedFailureCount,
+      cpuSecondsUsed,
+      cpuSecondsCap,
+      wallClockSecondsUsed,
+      wallClockSecondsCap,
+      stopReason,
+    }, protocol);
+    if (!budgetAndStopVerdict.ok) return false;
 
-    if (typeof cpuSecondsCap !== 'number' || !Number.isFinite(cpuSecondsCap) || cpuSecondsCap <= 0) return false;
-    if (typeof cpuSecondsUsed !== 'number' || !Number.isFinite(cpuSecondsUsed) || cpuSecondsUsed < 0 || cpuSecondsUsed > cpuSecondsCap) {
-      return false;
-    }
-    if (typeof wallClockSecondsCap !== 'number' || !Number.isFinite(wallClockSecondsCap) || wallClockSecondsCap <= 0) return false;
-    if (typeof wallClockSecondsUsed !== 'number' || !Number.isFinite(wallClockSecondsUsed) || wallClockSecondsUsed < 0 || wallClockSecondsUsed > wallClockSecondsCap) {
-      return false;
-    }
+    if (!Number.isInteger(cumulativeTrialsDenominator) || cumulativeTrialsDenominator < trialsExecuted) return false;
     if (typeof netReturnBps !== 'number' || !Number.isFinite(netReturnBps)) return false;
     if (typeof orthogonalizedIncrementalNetBps !== 'number' || !Number.isFinite(orthogonalizedIncrementalNetBps)) return false;
 
@@ -8422,7 +8709,6 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const cleanStudy = studyRef.trim();
     const cleanVersion = researcherVersionRef.trim();
     const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
-    const cleanDatasetFamily = datasetFamily.trim();
 
     const expectedDigest = computeResearchTrajectoryDigest({
       trajectoryId: cleanId,
@@ -8430,6 +8716,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       researcherVersionRef: cleanVersion,
       factoryRunRef: cleanFactoryRun,
       datasetFamily: cleanDatasetFamily,
+      frozenProtocolDigest: normProtocolDigest,
       datasetSourceDigest: normSourceDigest,
       datasetSourceUri: datasetSourceUri.trim(),
       evalSplitRef: evalSplitRef.trim(),
@@ -8438,6 +8725,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       evalLabelHorizonHours,
       evalPurgeHours,
       seed: seed.trim(),
+      maxCandidates,
+      candidatesEvaluated,
       trialsPlanned,
       trialsExecuted,
       validCount,
@@ -8495,7 +8784,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
-    // P1-3: Resolve evalSplitRef against unmarked ValidationSplits and verify unmarked status, datasetFamily & exact window agreement!
+    // P1-3 + Task Binding: Resolve evalSplitRef against unmarked ValidationSplits and verify frozen, allowed role, datasetFamily & exact window agreement!
     const cleanEvalSplitRef = evalSplitRef.trim();
     if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(cleanEvalSplitRef)) return false;
     const evalSplitDoc = unmarkedSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === cleanEvalSplitRef);
@@ -8504,6 +8793,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (hasRestrictedMarkingGuard(esp)) return false;
     if (esp.frozen !== true) return false;
     if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(esp.role)) return false;
+    if (!protocol.taskBinding.allowedEvalSplitRoles.includes(esp.role)) return false;
     if (esp.datasetFamily && esp.datasetFamily !== cleanDatasetFamily) return false;
     if (!esp.datasetFamily) return false;
     const spFromMs = Date.parse(esp.rangeFrom ?? '');
@@ -8532,9 +8822,11 @@ function createGuards({ machineryTransitions = {} } = {}) {
   async CanRecordResearchEfficiency(
     {
       efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
-      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson, evalSplitRef,
       datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
       evalLabelHorizonHours, evalPurgeHours,
+      maxCandidatesPerSeed, trialsPlannedPerSeed, cpuSecondsCapPerSeed, wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount,
       seedCount, totalTrialsExecuted, validYieldPerTrial, validYieldPerCpuSec,
       repeatedFailureRate, preEvalWasteRate, meanNetReturnBps,
       meanOrthogonalizedIncrementalNetBps, totalCpuSeconds, totalWallClockSeconds,
@@ -8558,13 +8850,36 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
     if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
     if (typeof benchmarkId !== 'string' || !benchmarkId.trim()) return false;
-    if (typeof frozenProtocolDigest !== 'string' || !P4_SHA256_RE.test(frozenProtocolDigest.trim().toLowerCase())) return false;
+    if (typeof evalSplitRef !== 'string' || !evalSplitRef.trim()) return false;
+    // Bind strictly to a pre-registered canonical frozen protocol spec!
+    const protocol = resolveRegisteredP4Protocol(frozenProtocolDigest);
+    if (!protocol) return false;
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+    const cleanDatasetFamily = datasetFamily.trim();
+    if (!protocol.taskBinding.allowedDatasetFamilies.includes(cleanDatasetFamily)) return false;
+
     if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
     if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(datasetSourceDigest.trim().toLowerCase())) return false;
     if (!isValidStrictIsoUtcGuard(evalCoverageFrom) || !isValidStrictIsoUtcGuard(evalCoverageTo)) return false;
     if (!isValidStrictIsoUtcGuard(evaluatedAt) || !isValidStrictIsoUtcGuard(knownAt)) return false;
-    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours <= 0) return false;
-    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < P4_MIN_PURGE_HOURS) return false;
+    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours !== protocol.taskBinding.evalLabelHorizonHours) {
+      return false;
+    }
+    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < protocol.taskBinding.minEvalPurgeHours) {
+      return false;
+    }
+
+    const caps = protocol.equalBudgetCaps;
+    const requiredSeeds = caps.seeds;
+    if (maxCandidatesPerSeed !== caps.maxCandidatesPerSeed) return false;
+    if (trialsPlannedPerSeed !== caps.trialsPlannedPerSeed) return false;
+    if (typeof cpuSecondsCapPerSeed !== 'number' || !Number.isFinite(cpuSecondsCapPerSeed) || Math.abs(cpuSecondsCapPerSeed - caps.cpuSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (typeof wallClockSecondsCapPerSeed !== 'number' || !Number.isFinite(wallClockSecondsCapPerSeed) || Math.abs(wallClockSecondsCapPerSeed - caps.wallClockSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (!Number.isInteger(incompleteOrFailedSeedCount) || incompleteOrFailedSeedCount < 0) return false;
 
     let trajRefs;
     try {
@@ -8572,7 +8887,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     } catch {
       return false;
     }
-    if (!Array.isArray(trajRefs) || trajRefs.length < 1 || trajRefs.length > P4_MAX_TRAJECTORIES_PER_EFFICIENCY) {
+    if (!Array.isArray(trajRefs) || trajRefs.length !== requiredSeeds.length || trajRefs.length > P4_MAX_TRAJECTORIES_PER_EFFICIENCY) {
       return false;
     }
     const cleanTrajRefs = [];
@@ -8588,9 +8903,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const cleanStudy = studyRef.trim();
     const cleanVersion = researcherVersionRef.trim();
     const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
-    const cleanDatasetFamily = datasetFamily.trim();
+    const cleanEvalSplitRef = evalSplitRef.trim();
     const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
-    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
     const normEvalFrom = new Date(Date.parse(evalCoverageFrom.trim())).toISOString();
     const normEvalTo = new Date(Date.parse(evalCoverageTo.trim())).toISOString();
     const normEvaluatedAt = new Date(Date.parse(evaluatedAt.trim())).toISOString();
@@ -8620,23 +8934,40 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (trajDocs.some((d) => !d || hasRestrictedMarkingGuard(d.properties))) return false;
     for (const td of trajDocs) {
       const tp = td.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
       if (tp.studyRef !== cleanStudy) return false;
       if (tp.researcherVersionRef !== cleanVersion) return false;
       if (tp.datasetFamily !== cleanDatasetFamily) return false;
       if (tp.datasetSourceDigest !== normSourceDigest) return false;
+      if (tp.evalSplitRef !== cleanEvalSplitRef) return false;
       if (Number(tp.evalLabelHorizonHours) !== evalLabelHorizonHours) return false;
       if (Number(tp.evalPurgeHours) !== evalPurgeHours) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
+      if (tp.stopReason !== 'fail_closed_gate_error' && Number(tp.trialsExecuted ?? 0) < 1) return false;
     }
 
-    // Deterministically recompute EVERY aggregate metric from the referenced unmarked trajectories (reject drift 409!)
-    const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+    // Deterministically recompute EVERY aggregate metric from the complete 3-seed unmarked trajectories (reject drift 409!)
+    const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs, protocol);
     if (!recomp.ok) return false;
     const m = recomp.metrics;
-    // P0-4: Require at least 1 executed trial per seed (and every referenced trajectory has trialsExecuted >= 1)
-    if (m.totalTrialsExecuted < m.seedCount) return false;
-    if (trajDocs.some((d) => Number(d.properties?.trialsExecuted ?? 0) < 1)) return false;
-    const tol = P4_ADOPTION_THRESHOLDS.metricDriftTolerance;
-    if (seedCount !== m.seedCount) return false;
+    // Complete 3-seed enforcement: exact pre-registered 3-seed set (zero missing, zero duplicate, zero cherry-picking!)
+    if (m.seedCount !== requiredSeeds.length || seedCount !== requiredSeeds.length) return false;
+    const expectedSeedsSorted = [...requiredSeeds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (m.seedsSorted.length !== expectedSeedsSorted.length || !m.seedsSorted.every((s, idx) => s === expectedSeedsSorted[idx])) {
+      return false;
+    }
+    if (m.evalSplitRef !== cleanEvalSplitRef || m.frozenProtocolDigest !== normProtocolDigest) return false;
+    if (m.maxCandidatesPerSeed !== maxCandidatesPerSeed || m.trialsPlannedPerSeed !== trialsPlannedPerSeed) return false;
+    if (Math.abs(m.cpuSecondsCapPerSeed - cpuSecondsCapPerSeed) > 1e-9 || Math.abs(m.wallClockSecondsCapPerSeed - wallClockSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (m.incompleteOrFailedSeedCount !== incompleteOrFailedSeedCount) return false;
+    // When all seeds are healthy (incompleteOrFailedSeedCount === 0), enforce >= 1 executed trial per seed
+    if (m.incompleteOrFailedSeedCount === 0) {
+      if (m.totalTrialsExecuted < m.seedCount) return false;
+      if (trajDocs.some((d) => Number(d.properties?.trialsExecuted ?? 0) < 1)) return false;
+    }
+    const tol = protocol.independentEvaluatorThresholds.metricDriftTolerance;
     if (totalTrialsExecuted !== m.totalTrialsExecuted) return false;
     if (cumulativeTrialsDenominator !== m.cumulativeTrialsDenominator) return false;
     if (m.evalCoverageFrom !== normEvalFrom || m.evalCoverageTo !== normEvalTo) return false;
@@ -8666,11 +8997,17 @@ function createGuards({ machineryTransitions = {} } = {}) {
       benchmarkId: benchmarkId.trim(),
       frozenProtocolDigest: normProtocolDigest,
       trajectoryRefs: cleanTrajRefs,
+      evalSplitRef: cleanEvalSplitRef,
       datasetSourceDigest: normSourceDigest,
       evalCoverageFrom: normEvalFrom,
       evalCoverageTo: normEvalTo,
       evalLabelHorizonHours,
       evalPurgeHours,
+      maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+      trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+      cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+      wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
       seedCount: m.seedCount,
       totalTrialsExecuted: m.totalTrialsExecuted,
       validYieldPerTrial: m.validYieldPerTrial,
@@ -8930,14 +9267,33 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
 
-    // Equal-Budget Parity Verification (across baselineEff, candidateEff, and every referenced trajectory!)
+    // Pre-Registered Canonical Protocol, Complete 3-Seed & Equal-Budget Parity Verification!
+    const protocol = resolveRegisteredP4Protocol(normProtocolDigest);
+    if (!protocol) return false;
+    if (!protocol.taskBinding.allowedDatasetFamilies.includes(cleanDatasetFamily)) return false;
+    const caps = protocol.equalBudgetCaps;
+    const requiredSeeds = caps.seeds;
+
     if (baseEffP.benchmarkId !== cleanBenchmarkId || candEffP.benchmarkId !== cleanBenchmarkId) return false;
     if (baseEffP.frozenProtocolDigest !== normProtocolDigest || candEffP.frozenProtocolDigest !== normProtocolDigest) return false;
     if (baseEffP.datasetSourceDigest !== candEffP.datasetSourceDigest) return false;
+    if (!baseEffP.evalSplitRef || baseEffP.evalSplitRef !== candEffP.evalSplitRef) return false;
     if (baseEffP.evalCoverageFrom !== candEffP.evalCoverageFrom || baseEffP.evalCoverageTo !== candEffP.evalCoverageTo) return false;
-    if (Number(baseEffP.evalLabelHorizonHours) !== Number(candEffP.evalLabelHorizonHours)) return false;
-    if (Number(baseEffP.evalPurgeHours) !== Number(candEffP.evalPurgeHours)) return false;
-    if (Number(baseEffP.seedCount) !== Number(candEffP.seedCount)) return false;
+    if (Number(baseEffP.evalLabelHorizonHours) !== protocol.taskBinding.evalLabelHorizonHours || Number(candEffP.evalLabelHorizonHours) !== protocol.taskBinding.evalLabelHorizonHours) return false;
+    if (Number(baseEffP.evalPurgeHours) < protocol.taskBinding.minEvalPurgeHours || Number(baseEffP.evalPurgeHours) !== Number(candEffP.evalPurgeHours)) return false;
+    if (Number(baseEffP.seedCount) !== requiredSeeds.length || Number(candEffP.seedCount) !== requiredSeeds.length) return false;
+    if (
+      Number(baseEffP.maxCandidatesPerSeed) !== caps.maxCandidatesPerSeed
+      || Number(candEffP.maxCandidatesPerSeed) !== caps.maxCandidatesPerSeed
+      || Number(baseEffP.trialsPlannedPerSeed) !== caps.trialsPlannedPerSeed
+      || Number(candEffP.trialsPlannedPerSeed) !== caps.trialsPlannedPerSeed
+      || Math.abs(Number(baseEffP.cpuSecondsCapPerSeed) - caps.cpuSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(candEffP.cpuSecondsCapPerSeed) - caps.cpuSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(baseEffP.wallClockSecondsCapPerSeed) - caps.wallClockSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(candEffP.wallClockSecondsCapPerSeed) - caps.wallClockSecondsCapPerSeed) > 1e-9
+    ) {
+      return false;
+    }
 
     let baseTrajIds;
     let candTrajIds;
@@ -8947,7 +9303,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     } catch {
       return false;
     }
-    if (!Array.isArray(baseTrajIds) || !Array.isArray(candTrajIds) || baseTrajIds.length < 1 || baseTrajIds.length !== candTrajIds.length) {
+    if (!Array.isArray(baseTrajIds) || !Array.isArray(candTrajIds) || baseTrajIds.length !== requiredSeeds.length || candTrajIds.length !== requiredSeeds.length) {
       return false;
     }
     const [baseTrajDocs, candTrajDocs] = await Promise.all([
@@ -8959,26 +9315,33 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const baseBySeed = new Map();
     for (const d of baseTrajDocs) {
       const tp = d.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
+      if (tp.evalSplitRef !== baseEffP.evalSplitRef) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
       if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
-      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
       baseBySeed.set(tp.seed, tp);
     }
     const candBySeed = new Map();
     for (const d of candTrajDocs) {
       const tp = d.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
+      if (tp.evalSplitRef !== candEffP.evalSplitRef) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
       if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
-      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
       candBySeed.set(tp.seed, tp);
     }
-    if (baseBySeed.size !== candBySeed.size) return false;
-    for (const [seedKey, btp] of baseBySeed.entries()) {
-      const ctp = candBySeed.get(seedKey);
-      if (!ctp) return false;
+    if (baseBySeed.size !== requiredSeeds.length || candBySeed.size !== requiredSeeds.length) return false;
+    for (const reqSeed of requiredSeeds) {
+      const btp = baseBySeed.get(reqSeed);
+      const ctp = candBySeed.get(reqSeed);
+      if (!btp || !ctp) return false;
       if (
-        Number(btp.trialsPlanned) !== Number(ctp.trialsPlanned)
+        Number(btp.maxCandidates) !== Number(ctp.maxCandidates)
+        || Number(btp.trialsPlanned) !== Number(ctp.trialsPlanned)
         || Number(btp.cpuSecondsCap) !== Number(ctp.cpuSecondsCap)
         || Number(btp.wallClockSecondsCap) !== Number(ctp.wallClockSecondsCap)
         || btp.datasetSourceDigest !== ctp.datasetSourceDigest
+        || btp.evalSplitRef !== ctp.evalSplitRef
         || btp.evalLabelRangeFrom !== ctp.evalLabelRangeFrom
         || btp.evalLabelRangeTo !== ctp.evalLabelRangeTo
       ) {
@@ -8994,8 +9357,22 @@ function createGuards({ machineryTransitions = {} } = {}) {
     });
     if (!auditSchemaVerdict.ok) return false;
 
-    // For verdict === 'adopt', enforce ALL strict independence, anti-overlap, anti-future-knowledge & threshold gates!
+    // For verdict === 'adopt', enforce ALL strict independence, completeness, anti-overlap, anti-future-knowledge & restored threshold gates!
     if (verdict === 'adopt') {
+      // Reject incomplete or failed candidate/baseline samples on adopt!
+      const forbiddenAdoptStops = new Set(caps.stopReasonCompletenessContract.adoptForbidsStopReasons);
+      if (Number(baseEffP.incompleteOrFailedSeedCount ?? 0) !== 0 || Number(candEffP.incompleteOrFailedSeedCount ?? 0) !== 0) {
+        return false;
+      }
+      for (const td of [...baseTrajDocs, ...candTrajDocs]) {
+        const tp = td.properties ?? {};
+        if (forbiddenAdoptStops.has(tp.stopReason) || Number(tp.trialsExecuted ?? 0) < 1) {
+          return false;
+        }
+      }
+      const candTotalValid = candTrajDocs.reduce((acc, td) => acc + Number(td.properties?.validCount ?? 0), 0);
+      if (candTotalValid < 1) return false;
+
       // P0-3: Candidate MUST be created & known before the unseen evaluation window opened!
       const evalStartMs = Date.parse(candEffP.evalCoverageFrom ?? '');
       if (!Number.isFinite(evalStartMs) || candCreatedMs > evalStartMs || candKnownMs > evalStartMs) {
@@ -9042,7 +9419,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       });
       if (!overlapVerdict.ok) return false;
 
-      const thresholdVerdict = evaluateP4AdoptionThresholds(baseEffP, candEffP);
+      const thresholdVerdict = evaluateP4AdoptionThresholds(baseEffP, candEffP, P4_ADOPTION_THRESHOLDS, protocol);
       if (!thresholdVerdict.ok) return false;
     }
 
@@ -19135,6 +19512,7 @@ const queries = {
         researcherVersionRef: tp.researcherVersionRef,
         factoryRunRef: tp.factoryRunRef ?? null,
         datasetFamily: tp.datasetFamily,
+        frozenProtocolDigest: tp.frozenProtocolDigest,
         datasetSourceDigest: tp.datasetSourceDigest,
         datasetSourceUri: tp.datasetSourceUri,
         evalSplitRef: tp.evalSplitRef,
@@ -19143,6 +19521,8 @@ const queries = {
         evalLabelHorizonHours: tp.evalLabelHorizonHours,
         evalPurgeHours: tp.evalPurgeHours,
         seed: tp.seed,
+        maxCandidates: tp.maxCandidates,
+        candidatesEvaluated: tp.candidatesEvaluated,
         trialsPlanned: tp.trialsPlanned,
         trialsExecuted: tp.trialsExecuted,
         validCount: tp.validCount,
@@ -19186,11 +19566,17 @@ const queries = {
         benchmarkId: ep.benchmarkId,
         frozenProtocolDigest: ep.frozenProtocolDigest,
         trajectoryRefsJson: ep.trajectoryRefsJson,
+        evalSplitRef: ep.evalSplitRef,
         datasetSourceDigest: ep.datasetSourceDigest,
         evalCoverageFrom: ep.evalCoverageFrom,
         evalCoverageTo: ep.evalCoverageTo,
         evalLabelHorizonHours: ep.evalLabelHorizonHours,
         evalPurgeHours: ep.evalPurgeHours,
+        maxCandidatesPerSeed: ep.maxCandidatesPerSeed,
+        trialsPlannedPerSeed: ep.trialsPlannedPerSeed,
+        cpuSecondsCapPerSeed: ep.cpuSecondsCapPerSeed,
+        wallClockSecondsCapPerSeed: ep.wallClockSecondsCapPerSeed,
+        incompleteOrFailedSeedCount: ep.incompleteOrFailedSeedCount,
         seedCount: ep.seedCount,
         totalTrialsExecuted: ep.totalTrialsExecuted,
         validYieldPerTrial: ep.validYieldPerTrial,
@@ -21822,9 +22208,10 @@ function createEdits({ domainRelations }) {
 
     RecordResearchTrajectory({
       trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
-      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      datasetFamily, frozenProtocolDigest, datasetSourceDigest, datasetSourceUri, evalSplitRef,
       evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
-      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      seed, maxCandidates, candidatesEvaluated,
+      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
       preEvalEliminatedCount, repeatedFailureCount,
       cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
       stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
@@ -21836,6 +22223,7 @@ function createEdits({ domainRelations }) {
       const cleanVersion = researcherVersionRef.trim();
       const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
       const cleanDatasetFamily = datasetFamily.trim();
+      const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
       const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
       const normFrom = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeFrom', evalLabelRangeFrom);
       const normTo = assertOptionalStrictIsoUtcEdit('ResearchTrajectory.evalLabelRangeTo', evalLabelRangeTo);
@@ -21850,6 +22238,7 @@ function createEdits({ domainRelations }) {
         researcherVersionRef: cleanVersion,
         factoryRunRef: cleanFactoryRun,
         datasetFamily: cleanDatasetFamily,
+        frozenProtocolDigest: normProtocolDigest,
         datasetSourceDigest: normSourceDigest,
         datasetSourceUri: datasetSourceUri.trim(),
         evalSplitRef: evalSplitRef.trim(),
@@ -21858,6 +22247,8 @@ function createEdits({ domainRelations }) {
         evalLabelHorizonHours,
         evalPurgeHours,
         seed: seed.trim(),
+        maxCandidates,
+        candidatesEvaluated,
         trialsPlanned,
         trialsExecuted,
         validCount,
@@ -21889,6 +22280,7 @@ function createEdits({ domainRelations }) {
           researcherVersionRef: cleanVersion,
           ...(cleanFactoryRun ? { factoryRunRef: cleanFactoryRun } : {}),
           datasetFamily: cleanDatasetFamily,
+          frozenProtocolDigest: normProtocolDigest,
           datasetSourceDigest: normSourceDigest,
           datasetSourceUri: datasetSourceUri.trim(),
           evalSplitRef: evalSplitRef.trim(),
@@ -21897,6 +22289,8 @@ function createEdits({ domainRelations }) {
           evalLabelHorizonHours,
           evalPurgeHours,
           seed: seed.trim(),
+          maxCandidates,
+          candidatesEvaluated,
           trialsPlanned,
           trialsExecuted,
           validCount,
@@ -21923,7 +22317,7 @@ function createEdits({ domainRelations }) {
 
     RecordResearchEfficiency({
       efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
-      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson, evalSplitRef,
       datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
       evalLabelHorizonHours, evalPurgeHours,
       evaluatedAt, knownAt,
@@ -21934,8 +22328,10 @@ function createEdits({ domainRelations }) {
       const cleanVersion = researcherVersionRef.trim();
       const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
       const cleanDatasetFamily = datasetFamily.trim();
+      const cleanEvalSplitRef = evalSplitRef.trim();
       const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
       const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+      const protocol = resolveRegisteredP4Protocol(normProtocolDigest);
       const normEvalFrom = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageFrom', evalCoverageFrom);
       const normEvalTo = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evalCoverageTo', evalCoverageTo);
       const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('ResearchEfficiency.evaluatedAt', evaluatedAt);
@@ -21948,7 +22344,7 @@ function createEdits({ domainRelations }) {
         const existing = await tryReadEdit(graph, ref);
         if (existing) return;
         const trajDocs = await Promise.all(cleanTrajRefs.map((tid) => graph.read({ type: 'ResearchTrajectory', id: tid })));
-        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+        const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs, protocol);
         if (!recomp.ok) {
           throw new Error(`Fail-closed: ResearchEfficiency recomputation failed (${recomp.reason})`);
         }
@@ -21962,11 +22358,17 @@ function createEdits({ domainRelations }) {
           benchmarkId: benchmarkId.trim(),
           frozenProtocolDigest: normProtocolDigest,
           trajectoryRefs: cleanTrajRefs,
+          evalSplitRef: cleanEvalSplitRef,
           datasetSourceDigest: normSourceDigest,
           evalCoverageFrom: normEvalFrom,
           evalCoverageTo: normEvalTo,
           evalLabelHorizonHours,
           evalPurgeHours,
+          maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+          trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+          cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+          wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+          incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
           seedCount: m.seedCount,
           totalTrialsExecuted: m.totalTrialsExecuted,
           validYieldPerTrial: m.validYieldPerTrial,
@@ -21991,11 +22393,17 @@ function createEdits({ domainRelations }) {
           benchmarkId: benchmarkId.trim(),
           frozenProtocolDigest: normProtocolDigest,
           trajectoryRefsJson: JSON.stringify(cleanTrajRefs),
+          evalSplitRef: cleanEvalSplitRef,
           datasetSourceDigest: normSourceDigest,
           evalCoverageFrom: normEvalFrom,
           evalCoverageTo: normEvalTo,
           evalLabelHorizonHours,
           evalPurgeHours,
+          maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+          trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+          cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+          wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+          incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
           seedCount: m.seedCount,
           totalTrialsExecuted: m.totalTrialsExecuted,
           validYieldPerTrial: m.validYieldPerTrial,

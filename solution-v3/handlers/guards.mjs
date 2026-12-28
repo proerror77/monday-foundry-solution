@@ -61,9 +61,11 @@ import {
   evaluateP4AdoptionThresholds,
   evaluateP4OverlapAndCausality,
   recomputeResearchEfficiencyFromTrajectories,
+  resolveRegisteredP4Protocol,
   validateAddressedDirectiveRefsJson,
   validateFeedbackLineageJson,
   validateP4OverlapAuditJson,
+  validateP4TrajectoryStopReasonAndBudget,
   validateResearchTrajectoryCostAccountingJson,
   validateResearcherPolicySpecJson,
 } from './researcher-improvement-validator.mjs';
@@ -3780,9 +3782,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async CanRecordResearchTrajectory(
     {
       trajectoryId, title, studyRef, researcherVersionRef, factoryRunRef,
-      datasetFamily, datasetSourceDigest, datasetSourceUri, evalSplitRef,
+      datasetFamily, frozenProtocolDigest, datasetSourceDigest, datasetSourceUri, evalSplitRef,
       evalLabelRangeFrom, evalLabelRangeTo, evalLabelHorizonHours, evalPurgeHours,
-      seed, trialsPlanned, trialsExecuted, validCount, falsifiedCount,
+      seed, maxCandidates, candidatesEvaluated,
+      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
       preEvalEliminatedCount, repeatedFailureCount,
       cpuSecondsUsed, cpuSecondsCap, wallClockSecondsUsed, wallClockSecondsCap,
       stopReason, costAccountingJson, netReturnBps, orthogonalizedIncrementalNetBps,
@@ -3805,6 +3808,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (typeof studyRef !== 'string' || !studyRef.trim() || QUARANTINED_STUDY_IDS_GUARD.has(studyRef.trim())) return false;
     if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
     if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
+    // Bind strictly to a pre-registered canonical frozen protocol spec (reject unknown/forged digests 409!)
+    const protocol = resolveRegisteredP4Protocol(frozenProtocolDigest);
+    if (!protocol) return false;
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
     if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
     const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
     if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normSourceDigest)) return false;
@@ -3825,25 +3832,30 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
-    // Hard budget caps & funnel conservation
-    const intCounts = [
-      trialsPlanned, trialsExecuted, validCount, falsifiedCount,
-      preEvalEliminatedCount, repeatedFailureCount, cumulativeTrialsDenominator,
-    ];
-    if (!intCounts.every((n) => Number.isInteger(n) && n >= 0)) return false;
-    if (trialsPlanned < 1 || trialsExecuted > trialsPlanned) return false;
-    if (validCount + falsifiedCount !== trialsExecuted) return false;
-    if (repeatedFailureCount > (falsifiedCount + preEvalEliminatedCount)) return false;
-    if (cumulativeTrialsDenominator < trialsExecuted) return false;
+    // Bind seed, task datasetFamily/horizon/purge, exact budget caps (12/8/30/45), funnel, & strict stopReason completeness!
+    const cleanDatasetFamily = datasetFamily.trim();
+    const budgetAndStopVerdict = validateP4TrajectoryStopReasonAndBudget({
+      datasetFamily: cleanDatasetFamily,
+      evalLabelHorizonHours,
+      evalPurgeHours,
+      seed: seed.trim(),
+      maxCandidates,
+      candidatesEvaluated,
+      trialsPlanned,
+      trialsExecuted,
+      validCount,
+      falsifiedCount,
+      preEvalEliminatedCount,
+      repeatedFailureCount,
+      cpuSecondsUsed,
+      cpuSecondsCap,
+      wallClockSecondsUsed,
+      wallClockSecondsCap,
+      stopReason,
+    }, protocol);
+    if (!budgetAndStopVerdict.ok) return false;
 
-    if (typeof cpuSecondsCap !== 'number' || !Number.isFinite(cpuSecondsCap) || cpuSecondsCap <= 0) return false;
-    if (typeof cpuSecondsUsed !== 'number' || !Number.isFinite(cpuSecondsUsed) || cpuSecondsUsed < 0 || cpuSecondsUsed > cpuSecondsCap) {
-      return false;
-    }
-    if (typeof wallClockSecondsCap !== 'number' || !Number.isFinite(wallClockSecondsCap) || wallClockSecondsCap <= 0) return false;
-    if (typeof wallClockSecondsUsed !== 'number' || !Number.isFinite(wallClockSecondsUsed) || wallClockSecondsUsed < 0 || wallClockSecondsUsed > wallClockSecondsCap) {
-      return false;
-    }
+    if (!Number.isInteger(cumulativeTrialsDenominator) || cumulativeTrialsDenominator < trialsExecuted) return false;
     if (typeof netReturnBps !== 'number' || !Number.isFinite(netReturnBps)) return false;
     if (typeof orthogonalizedIncrementalNetBps !== 'number' || !Number.isFinite(orthogonalizedIncrementalNetBps)) return false;
 
@@ -3884,7 +3896,6 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const cleanStudy = studyRef.trim();
     const cleanVersion = researcherVersionRef.trim();
     const cleanFactoryRun = typeof factoryRunRef === 'string' && factoryRunRef.trim() ? factoryRunRef.trim() : null;
-    const cleanDatasetFamily = datasetFamily.trim();
 
     const expectedDigest = computeResearchTrajectoryDigest({
       trajectoryId: cleanId,
@@ -3892,6 +3903,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       researcherVersionRef: cleanVersion,
       factoryRunRef: cleanFactoryRun,
       datasetFamily: cleanDatasetFamily,
+      frozenProtocolDigest: normProtocolDigest,
       datasetSourceDigest: normSourceDigest,
       datasetSourceUri: datasetSourceUri.trim(),
       evalSplitRef: evalSplitRef.trim(),
@@ -3900,6 +3912,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       evalLabelHorizonHours,
       evalPurgeHours,
       seed: seed.trim(),
+      maxCandidates,
+      candidatesEvaluated,
       trialsPlanned,
       trialsExecuted,
       validCount,
@@ -3957,7 +3971,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
-    // P1-3: Resolve evalSplitRef against unmarked ValidationSplits and verify unmarked status, datasetFamily & exact window agreement!
+    // P1-3 + Task Binding: Resolve evalSplitRef against unmarked ValidationSplits and verify frozen, allowed role, datasetFamily & exact window agreement!
     const cleanEvalSplitRef = evalSplitRef.trim();
     if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(cleanEvalSplitRef)) return false;
     const evalSplitDoc = unmarkedSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === cleanEvalSplitRef);
@@ -3966,6 +3980,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (hasRestrictedMarkingGuard(esp)) return false;
     if (esp.frozen !== true) return false;
     if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(esp.role)) return false;
+    if (!protocol.taskBinding.allowedEvalSplitRoles.includes(esp.role)) return false;
     if (esp.datasetFamily && esp.datasetFamily !== cleanDatasetFamily) return false;
     if (!esp.datasetFamily) return false;
     const spFromMs = Date.parse(esp.rangeFrom ?? '');
@@ -3994,9 +4009,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async CanRecordResearchEfficiency(
     {
       efficiencyId, title, studyRef, researcherVersionRef, baselineVersionRef,
-      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson,
+      datasetFamily, benchmarkId, frozenProtocolDigest, trajectoryRefsJson, evalSplitRef,
       datasetSourceDigest, evalCoverageFrom, evalCoverageTo,
       evalLabelHorizonHours, evalPurgeHours,
+      maxCandidatesPerSeed, trialsPlannedPerSeed, cpuSecondsCapPerSeed, wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount,
       seedCount, totalTrialsExecuted, validYieldPerTrial, validYieldPerCpuSec,
       repeatedFailureRate, preEvalWasteRate, meanNetReturnBps,
       meanOrthogonalizedIncrementalNetBps, totalCpuSeconds, totalWallClockSeconds,
@@ -4020,13 +4037,36 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (typeof researcherVersionRef !== 'string' || !researcherVersionRef.trim()) return false;
     if (typeof datasetFamily !== 'string' || !datasetFamily.trim()) return false;
     if (typeof benchmarkId !== 'string' || !benchmarkId.trim()) return false;
-    if (typeof frozenProtocolDigest !== 'string' || !P4_SHA256_RE.test(frozenProtocolDigest.trim().toLowerCase())) return false;
+    if (typeof evalSplitRef !== 'string' || !evalSplitRef.trim()) return false;
+    // Bind strictly to a pre-registered canonical frozen protocol spec!
+    const protocol = resolveRegisteredP4Protocol(frozenProtocolDigest);
+    if (!protocol) return false;
+    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
+    const cleanDatasetFamily = datasetFamily.trim();
+    if (!protocol.taskBinding.allowedDatasetFamilies.includes(cleanDatasetFamily)) return false;
+
     if (typeof datasetSourceDigest !== 'string' || !P4_SHA256_RE.test(datasetSourceDigest.trim().toLowerCase())) return false;
     if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(datasetSourceDigest.trim().toLowerCase())) return false;
     if (!isValidStrictIsoUtcGuard(evalCoverageFrom) || !isValidStrictIsoUtcGuard(evalCoverageTo)) return false;
     if (!isValidStrictIsoUtcGuard(evaluatedAt) || !isValidStrictIsoUtcGuard(knownAt)) return false;
-    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours <= 0) return false;
-    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < P4_MIN_PURGE_HOURS) return false;
+    if (typeof evalLabelHorizonHours !== 'number' || !Number.isFinite(evalLabelHorizonHours) || evalLabelHorizonHours !== protocol.taskBinding.evalLabelHorizonHours) {
+      return false;
+    }
+    if (typeof evalPurgeHours !== 'number' || !Number.isFinite(evalPurgeHours) || evalPurgeHours < protocol.taskBinding.minEvalPurgeHours) {
+      return false;
+    }
+
+    const caps = protocol.equalBudgetCaps;
+    const requiredSeeds = caps.seeds;
+    if (maxCandidatesPerSeed !== caps.maxCandidatesPerSeed) return false;
+    if (trialsPlannedPerSeed !== caps.trialsPlannedPerSeed) return false;
+    if (typeof cpuSecondsCapPerSeed !== 'number' || !Number.isFinite(cpuSecondsCapPerSeed) || Math.abs(cpuSecondsCapPerSeed - caps.cpuSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (typeof wallClockSecondsCapPerSeed !== 'number' || !Number.isFinite(wallClockSecondsCapPerSeed) || Math.abs(wallClockSecondsCapPerSeed - caps.wallClockSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (!Number.isInteger(incompleteOrFailedSeedCount) || incompleteOrFailedSeedCount < 0) return false;
 
     let trajRefs;
     try {
@@ -4034,7 +4074,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     } catch {
       return false;
     }
-    if (!Array.isArray(trajRefs) || trajRefs.length < 1 || trajRefs.length > P4_MAX_TRAJECTORIES_PER_EFFICIENCY) {
+    if (!Array.isArray(trajRefs) || trajRefs.length !== requiredSeeds.length || trajRefs.length > P4_MAX_TRAJECTORIES_PER_EFFICIENCY) {
       return false;
     }
     const cleanTrajRefs = [];
@@ -4050,9 +4090,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const cleanStudy = studyRef.trim();
     const cleanVersion = researcherVersionRef.trim();
     const cleanBaseVersion = typeof baselineVersionRef === 'string' && baselineVersionRef.trim() ? baselineVersionRef.trim() : null;
-    const cleanDatasetFamily = datasetFamily.trim();
+    const cleanEvalSplitRef = evalSplitRef.trim();
     const normSourceDigest = datasetSourceDigest.trim().toLowerCase();
-    const normProtocolDigest = frozenProtocolDigest.trim().toLowerCase();
     const normEvalFrom = new Date(Date.parse(evalCoverageFrom.trim())).toISOString();
     const normEvalTo = new Date(Date.parse(evalCoverageTo.trim())).toISOString();
     const normEvaluatedAt = new Date(Date.parse(evaluatedAt.trim())).toISOString();
@@ -4082,23 +4121,40 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (trajDocs.some((d) => !d || hasRestrictedMarkingGuard(d.properties))) return false;
     for (const td of trajDocs) {
       const tp = td.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
       if (tp.studyRef !== cleanStudy) return false;
       if (tp.researcherVersionRef !== cleanVersion) return false;
       if (tp.datasetFamily !== cleanDatasetFamily) return false;
       if (tp.datasetSourceDigest !== normSourceDigest) return false;
+      if (tp.evalSplitRef !== cleanEvalSplitRef) return false;
       if (Number(tp.evalLabelHorizonHours) !== evalLabelHorizonHours) return false;
       if (Number(tp.evalPurgeHours) !== evalPurgeHours) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
+      if (tp.stopReason !== 'fail_closed_gate_error' && Number(tp.trialsExecuted ?? 0) < 1) return false;
     }
 
-    // Deterministically recompute EVERY aggregate metric from the referenced unmarked trajectories (reject drift 409!)
-    const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs);
+    // Deterministically recompute EVERY aggregate metric from the complete 3-seed unmarked trajectories (reject drift 409!)
+    const recomp = recomputeResearchEfficiencyFromTrajectories(trajDocs, protocol);
     if (!recomp.ok) return false;
     const m = recomp.metrics;
-    // P0-4: Require at least 1 executed trial per seed (and every referenced trajectory has trialsExecuted >= 1)
-    if (m.totalTrialsExecuted < m.seedCount) return false;
-    if (trajDocs.some((d) => Number(d.properties?.trialsExecuted ?? 0) < 1)) return false;
-    const tol = P4_ADOPTION_THRESHOLDS.metricDriftTolerance;
-    if (seedCount !== m.seedCount) return false;
+    // Complete 3-seed enforcement: exact pre-registered 3-seed set (zero missing, zero duplicate, zero cherry-picking!)
+    if (m.seedCount !== requiredSeeds.length || seedCount !== requiredSeeds.length) return false;
+    const expectedSeedsSorted = [...requiredSeeds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (m.seedsSorted.length !== expectedSeedsSorted.length || !m.seedsSorted.every((s, idx) => s === expectedSeedsSorted[idx])) {
+      return false;
+    }
+    if (m.evalSplitRef !== cleanEvalSplitRef || m.frozenProtocolDigest !== normProtocolDigest) return false;
+    if (m.maxCandidatesPerSeed !== maxCandidatesPerSeed || m.trialsPlannedPerSeed !== trialsPlannedPerSeed) return false;
+    if (Math.abs(m.cpuSecondsCapPerSeed - cpuSecondsCapPerSeed) > 1e-9 || Math.abs(m.wallClockSecondsCapPerSeed - wallClockSecondsCapPerSeed) > 1e-9) {
+      return false;
+    }
+    if (m.incompleteOrFailedSeedCount !== incompleteOrFailedSeedCount) return false;
+    // When all seeds are healthy (incompleteOrFailedSeedCount === 0), enforce >= 1 executed trial per seed
+    if (m.incompleteOrFailedSeedCount === 0) {
+      if (m.totalTrialsExecuted < m.seedCount) return false;
+      if (trajDocs.some((d) => Number(d.properties?.trialsExecuted ?? 0) < 1)) return false;
+    }
+    const tol = protocol.independentEvaluatorThresholds.metricDriftTolerance;
     if (totalTrialsExecuted !== m.totalTrialsExecuted) return false;
     if (cumulativeTrialsDenominator !== m.cumulativeTrialsDenominator) return false;
     if (m.evalCoverageFrom !== normEvalFrom || m.evalCoverageTo !== normEvalTo) return false;
@@ -4128,11 +4184,17 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       benchmarkId: benchmarkId.trim(),
       frozenProtocolDigest: normProtocolDigest,
       trajectoryRefs: cleanTrajRefs,
+      evalSplitRef: cleanEvalSplitRef,
       datasetSourceDigest: normSourceDigest,
       evalCoverageFrom: normEvalFrom,
       evalCoverageTo: normEvalTo,
       evalLabelHorizonHours,
       evalPurgeHours,
+      maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+      trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+      cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+      wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
       seedCount: m.seedCount,
       totalTrialsExecuted: m.totalTrialsExecuted,
       validYieldPerTrial: m.validYieldPerTrial,
@@ -4392,14 +4454,33 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
 
-    // Equal-Budget Parity Verification (across baselineEff, candidateEff, and every referenced trajectory!)
+    // Pre-Registered Canonical Protocol, Complete 3-Seed & Equal-Budget Parity Verification!
+    const protocol = resolveRegisteredP4Protocol(normProtocolDigest);
+    if (!protocol) return false;
+    if (!protocol.taskBinding.allowedDatasetFamilies.includes(cleanDatasetFamily)) return false;
+    const caps = protocol.equalBudgetCaps;
+    const requiredSeeds = caps.seeds;
+
     if (baseEffP.benchmarkId !== cleanBenchmarkId || candEffP.benchmarkId !== cleanBenchmarkId) return false;
     if (baseEffP.frozenProtocolDigest !== normProtocolDigest || candEffP.frozenProtocolDigest !== normProtocolDigest) return false;
     if (baseEffP.datasetSourceDigest !== candEffP.datasetSourceDigest) return false;
+    if (!baseEffP.evalSplitRef || baseEffP.evalSplitRef !== candEffP.evalSplitRef) return false;
     if (baseEffP.evalCoverageFrom !== candEffP.evalCoverageFrom || baseEffP.evalCoverageTo !== candEffP.evalCoverageTo) return false;
-    if (Number(baseEffP.evalLabelHorizonHours) !== Number(candEffP.evalLabelHorizonHours)) return false;
-    if (Number(baseEffP.evalPurgeHours) !== Number(candEffP.evalPurgeHours)) return false;
-    if (Number(baseEffP.seedCount) !== Number(candEffP.seedCount)) return false;
+    if (Number(baseEffP.evalLabelHorizonHours) !== protocol.taskBinding.evalLabelHorizonHours || Number(candEffP.evalLabelHorizonHours) !== protocol.taskBinding.evalLabelHorizonHours) return false;
+    if (Number(baseEffP.evalPurgeHours) < protocol.taskBinding.minEvalPurgeHours || Number(baseEffP.evalPurgeHours) !== Number(candEffP.evalPurgeHours)) return false;
+    if (Number(baseEffP.seedCount) !== requiredSeeds.length || Number(candEffP.seedCount) !== requiredSeeds.length) return false;
+    if (
+      Number(baseEffP.maxCandidatesPerSeed) !== caps.maxCandidatesPerSeed
+      || Number(candEffP.maxCandidatesPerSeed) !== caps.maxCandidatesPerSeed
+      || Number(baseEffP.trialsPlannedPerSeed) !== caps.trialsPlannedPerSeed
+      || Number(candEffP.trialsPlannedPerSeed) !== caps.trialsPlannedPerSeed
+      || Math.abs(Number(baseEffP.cpuSecondsCapPerSeed) - caps.cpuSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(candEffP.cpuSecondsCapPerSeed) - caps.cpuSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(baseEffP.wallClockSecondsCapPerSeed) - caps.wallClockSecondsCapPerSeed) > 1e-9
+      || Math.abs(Number(candEffP.wallClockSecondsCapPerSeed) - caps.wallClockSecondsCapPerSeed) > 1e-9
+    ) {
+      return false;
+    }
 
     let baseTrajIds;
     let candTrajIds;
@@ -4409,7 +4490,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     } catch {
       return false;
     }
-    if (!Array.isArray(baseTrajIds) || !Array.isArray(candTrajIds) || baseTrajIds.length < 1 || baseTrajIds.length !== candTrajIds.length) {
+    if (!Array.isArray(baseTrajIds) || !Array.isArray(candTrajIds) || baseTrajIds.length !== requiredSeeds.length || candTrajIds.length !== requiredSeeds.length) {
       return false;
     }
     const [baseTrajDocs, candTrajDocs] = await Promise.all([
@@ -4421,26 +4502,33 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const baseBySeed = new Map();
     for (const d of baseTrajDocs) {
       const tp = d.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
+      if (tp.evalSplitRef !== baseEffP.evalSplitRef) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
       if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
-      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
       baseBySeed.set(tp.seed, tp);
     }
     const candBySeed = new Map();
     for (const d of candTrajDocs) {
       const tp = d.properties ?? {};
+      if (tp.frozenProtocolDigest !== normProtocolDigest) return false;
+      if (tp.evalSplitRef !== candEffP.evalSplitRef) return false;
+      if (!validateP4TrajectoryStopReasonAndBudget(tp, protocol).ok) return false;
       if (!validateResearchTrajectoryCostAccountingJson(tp.costAccountingJson, tp.netReturnBps).ok) return false;
-      if (tp.trialsExecuted > tp.trialsPlanned || tp.cpuSecondsUsed > tp.cpuSecondsCap || tp.wallClockSecondsUsed > tp.wallClockSecondsCap) return false;
       candBySeed.set(tp.seed, tp);
     }
-    if (baseBySeed.size !== candBySeed.size) return false;
-    for (const [seedKey, btp] of baseBySeed.entries()) {
-      const ctp = candBySeed.get(seedKey);
-      if (!ctp) return false;
+    if (baseBySeed.size !== requiredSeeds.length || candBySeed.size !== requiredSeeds.length) return false;
+    for (const reqSeed of requiredSeeds) {
+      const btp = baseBySeed.get(reqSeed);
+      const ctp = candBySeed.get(reqSeed);
+      if (!btp || !ctp) return false;
       if (
-        Number(btp.trialsPlanned) !== Number(ctp.trialsPlanned)
+        Number(btp.maxCandidates) !== Number(ctp.maxCandidates)
+        || Number(btp.trialsPlanned) !== Number(ctp.trialsPlanned)
         || Number(btp.cpuSecondsCap) !== Number(ctp.cpuSecondsCap)
         || Number(btp.wallClockSecondsCap) !== Number(ctp.wallClockSecondsCap)
         || btp.datasetSourceDigest !== ctp.datasetSourceDigest
+        || btp.evalSplitRef !== ctp.evalSplitRef
         || btp.evalLabelRangeFrom !== ctp.evalLabelRangeFrom
         || btp.evalLabelRangeTo !== ctp.evalLabelRangeTo
       ) {
@@ -4456,8 +4544,22 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     });
     if (!auditSchemaVerdict.ok) return false;
 
-    // For verdict === 'adopt', enforce ALL strict independence, anti-overlap, anti-future-knowledge & threshold gates!
+    // For verdict === 'adopt', enforce ALL strict independence, completeness, anti-overlap, anti-future-knowledge & restored threshold gates!
     if (verdict === 'adopt') {
+      // Reject incomplete or failed candidate/baseline samples on adopt!
+      const forbiddenAdoptStops = new Set(caps.stopReasonCompletenessContract.adoptForbidsStopReasons);
+      if (Number(baseEffP.incompleteOrFailedSeedCount ?? 0) !== 0 || Number(candEffP.incompleteOrFailedSeedCount ?? 0) !== 0) {
+        return false;
+      }
+      for (const td of [...baseTrajDocs, ...candTrajDocs]) {
+        const tp = td.properties ?? {};
+        if (forbiddenAdoptStops.has(tp.stopReason) || Number(tp.trialsExecuted ?? 0) < 1) {
+          return false;
+        }
+      }
+      const candTotalValid = candTrajDocs.reduce((acc, td) => acc + Number(td.properties?.validCount ?? 0), 0);
+      if (candTotalValid < 1) return false;
+
       // P0-3: Candidate MUST be created & known before the unseen evaluation window opened!
       const evalStartMs = Date.parse(candEffP.evalCoverageFrom ?? '');
       if (!Number.isFinite(evalStartMs) || candCreatedMs > evalStartMs || candKnownMs > evalStartMs) {
@@ -4504,7 +4606,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       });
       if (!overlapVerdict.ok) return false;
 
-      const thresholdVerdict = evaluateP4AdoptionThresholds(baseEffP, candEffP);
+      const thresholdVerdict = evaluateP4AdoptionThresholds(baseEffP, candEffP, P4_ADOPTION_THRESHOLDS, protocol);
       if (!thresholdVerdict.ok) return false;
     }
 

@@ -3,6 +3,23 @@
   "version": "1.0.0",
   "gateMode": "gate1_pure_code_and_synthetic_contract_only",
   "realDataExecutionAuthorized": false,
+  "taskBinding": {
+    "taskId": "p4-gate1-synthetic-unseen-task-v1",
+    "allowedDatasetFamilies": [
+      "p4-synth-gate1-dataset",
+      "p4-unit-synth-family",
+      "p4-unit-overlap-family",
+      "synth-p4-family"
+    ],
+    "allowedEvalSplitRoles": [
+      "train",
+      "inner_dev"
+    ],
+    "evalLabelHorizonHours": 24,
+    "minEvalPurgeHours": 24,
+    "requireFrozenEvalSplit": true,
+    "requireUnmarkedEvalSplit": true
+  },
   "unseenTaskAndSourceIndependence": {
     "minPurgeHours": 24,
     "requireStrictPreWindowFeedbackCausality": true,
@@ -27,33 +44,44 @@
       "p4-synth-seed-202",
       "p4-synth-seed-303"
     ],
+    "requireCompleteSeedSet": true,
     "maxCandidatesPerSeed": 12,
     "trialsPlannedPerSeed": 8,
-    "cpuSecondsCapPerSeed": 30.0,
-    "wallClockSecondsCapPerSeed": 45.0,
+    "cpuSecondsCapPerSeed": 30,
+    "wallClockSecondsCapPerSeed": 45,
     "allowedStopReasons": [
       "completed_queue",
       "budget_exhausted",
       "wall_timeout",
       "fail_closed_gate_error"
-    ]
+    ],
+    "stopReasonCompletenessContract": {
+      "completedQueueRule": "trialsExecuted >= 1 AND (trialsExecuted == trialsPlanned OR candidatesEvaluated == maxCandidates)",
+      "budgetExhaustedRule": "trialsExecuted == trialsPlanned OR cpuSecondsUsed >= cpuSecondsCap - 0.25",
+      "wallTimeoutRule": "wallClockSecondsUsed >= wallClockSecondsCap - 0.25",
+      "capToleranceSeconds": 0.25,
+      "adoptForbidsStopReasons": [
+        "fail_closed_gate_error"
+      ],
+      "adoptRequiresAllSeedsValidAndExecuted": true
+    }
   },
   "costAccountingContract": {
     "grossAccountingBasis": "pre_all_costs",
     "identityFormula": "grossReturnBps - feeBps - slippageBps == netReturnBps",
-    "maxResidualAbs": 1e-6,
+    "maxResidualAbs": 0.000001,
     "requireZeroResidual": true,
     "requireMonotonicCumulativeTrialsDenominator": true
   },
   "independentEvaluatorThresholds": {
     "zeroForcedPromotion": true,
-    "minAbsoluteNetReturnBps": 0.0,
-    "minNetLiftBps": 2.0,
+    "minAbsoluteNetReturnBps": 0,
+    "minAbsoluteNetReturnBpsStrictPositive": true,
+    "minNetLiftBps": 5,
     "requireNonRegressingOrthogonalizedIncrementalNetBps": true,
-    "requireNonRegressingRepeatedFailureRate": true,
-    "minRepeatedFailureReductionAbs": 0.05,
-    "minValidYieldLiftFallback": 0.05,
-    "maxWallClockRatio": 1.25,
-    "metricDriftTolerance": 1e-5
+    "maxRepeatedFailureRateAbs": 0.1,
+    "maxRepeatedFailureRateRatioVsBaseline": 0.5,
+    "maxWallClockRatio": 1.1,
+    "metricDriftTolerance": 0.00001
   }
 }

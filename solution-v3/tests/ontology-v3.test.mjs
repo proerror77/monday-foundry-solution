@@ -1635,3 +1635,43 @@ test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs 
   assert.equal(onlyActionable.opportunities.length, 1);
   assert.equal(onlyActionable.opportunities[0].opportunityId, 'src:opp:nba-shock:act');
 });
+
+test('MondayV3 P4 Canonical Frozen Protocol Spec & Digest: 100% verbatim parity with p4-equal-budget-protocol.v1.json and restored unrelaxed thresholds', async () => {
+  const {
+    CANONICAL_P4_PROTOCOL_DIGEST,
+    CANONICAL_P4_PROTOCOL_SPEC,
+    P4_ADOPTION_THRESHOLDS,
+    canonicalJsonBoundary,
+    resolveRegisteredP4Protocol,
+    sha256HexBoundary,
+  } = await import('../handlers/index.mjs');
+
+  const protoPath = new URL('../../research-pipeline/v3-rsi/p4-equal-budget-protocol.v1.json', import.meta.url);
+  const fileSpec = JSON.parse(readFileSync(protoPath, 'utf8'));
+  const fileCanon = canonicalJsonBoundary(fileSpec);
+  const validatorCanon = canonicalJsonBoundary(CANONICAL_P4_PROTOCOL_SPEC);
+  const fileDigest = sha256HexBoundary(fileCanon);
+
+  assert.equal(fileCanon, validatorCanon, 'Compiled Ontology canonical P4 protocol spec must match p4-equal-budget-protocol.v1.json 100% verbatim');
+  assert.equal(fileDigest, CANONICAL_P4_PROTOCOL_DIGEST, 'Compiled Ontology CANONICAL_P4_PROTOCOL_DIGEST must match p4-equal-budget-protocol.v1.json SHA-256');
+  assert.ok(resolveRegisteredP4Protocol(CANONICAL_P4_PROTOCOL_DIGEST), 'Canonical protocol digest must resolve in registry');
+  assert.equal(resolveRegisteredP4Protocol('e'.repeat(64)), null, 'Unregistered/forged 64-hex digest must fail closed');
+
+  // Verify exact restored unrelaxed thresholds (zero unapproved relaxation!)
+  assert.deepEqual(fileSpec.equalBudgetCaps.seeds, [
+    'p4-synth-seed-101',
+    'p4-synth-seed-202',
+    'p4-synth-seed-303',
+  ]);
+  assert.equal(fileSpec.equalBudgetCaps.maxCandidatesPerSeed, 12);
+  assert.equal(fileSpec.equalBudgetCaps.trialsPlannedPerSeed, 8);
+  assert.equal(fileSpec.equalBudgetCaps.cpuSecondsCapPerSeed, 30);
+  assert.equal(fileSpec.equalBudgetCaps.wallClockSecondsCapPerSeed, 45);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minAbsoluteNetReturnBps, 0);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minAbsoluteNetReturnBpsStrictPositive, true);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minNetLiftBps, 5);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxRepeatedFailureRateAbs, 0.1);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxRepeatedFailureRateRatioVsBaseline, 0.5);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxWallClockRatio, 1.1);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minValidYieldLiftFallback, undefined, 'Fallback bypass must remain removed');
+});

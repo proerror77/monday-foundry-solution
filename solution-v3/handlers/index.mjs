@@ -61,9 +61,12 @@ import {
 } from './protected-window-boundary.mjs';
 import { createGuards } from './guards.mjs';
 import {
+  CANONICAL_P4_PROTOCOL_DIGEST,
+  CANONICAL_P4_PROTOCOL_SPEC,
   IMPROVEMENT_DECISION_VERDICTS,
   P4_ADOPTION_THRESHOLDS,
   P4_MIN_PURGE_HOURS,
+  P4_REGISTERED_PROTOCOLS,
   RESEARCHER_VERSION_STATUSES,
   RESEARCH_TRAJECTORY_STOP_REASONS,
   canonicalizeJsonStringP4,
@@ -74,9 +77,11 @@ import {
   evaluateP4AdoptionThresholds,
   evaluateP4OverlapAndCausality,
   recomputeResearchEfficiencyFromTrajectories,
+  resolveRegisteredP4Protocol,
   validateAddressedDirectiveRefsJson,
   validateFeedbackLineageJson,
   validateP4OverlapAuditJson,
+  validateP4TrajectoryStopReasonAndBudget,
   validateResearchTrajectoryCostAccountingJson,
   validateResearcherPolicySpecJson,
 } from './researcher-improvement-validator.mjs';
@@ -87,6 +92,8 @@ export const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });
 export {
   AUTHORITATIVE_BOUNDARY_PRODUCERS,
   BOUNDARY_PROJECTION_VERSION,
+  CANONICAL_P4_PROTOCOL_DIGEST,
+  CANONICAL_P4_PROTOCOL_SPEC,
   DEFAULT_BOUNDARY_PURGE_GAP_SECONDS,
   FACTORY_ADMISSION_OUTCOMES,
   FACTORY_ELIMINATION_STAGES,
@@ -105,6 +112,7 @@ export {
   LIVE_STATELESS_OPERATORS,
   P4_ADOPTION_THRESHOLDS,
   P4_MIN_PURGE_HOURS,
+  P4_REGISTERED_PROTOCOLS,
   RESEARCHER_VERSION_STATUSES,
   RESEARCH_TRAJECTORY_STOP_REASONS,
   RUST_FACTOR_AST_CONTRACT,
@@ -132,6 +140,7 @@ export {
   queries,
   recomputeResearchEfficiencyFromTrajectories,
   resolveDatasetBoundaryProjection,
+  resolveRegisteredP4Protocol,
   sha256HexBoundary,
   textReferencesRestrictedDigest,
   validateAddressedDirectiveRefsJson,
@@ -145,6 +154,7 @@ export {
   validateFactorTransformConfigJson,
   validateFeedbackLineageJson,
   validateP4OverlapAuditJson,
+  validateP4TrajectoryStopReasonAndBudget,
   validateProtectedWindowBoundaryRecord,
   validateReferenceUriOnly,
   validateResearchTrajectoryCostAccountingJson,

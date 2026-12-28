@@ -28,9 +28,57 @@ SHA256_HEX_CHARS = frozenset("0123456789abcdef")
 MIN_PURGE_HOURS = 24.0
 
 
+def _normalize_canonical_value(obj: Any) -> Any:
+    """Normalize JSON numbers to match ECMA-262 / JS canonicalJsonBoundary exactly."""
+    if isinstance(obj, bool) or obj is None:
+        return obj
+    if isinstance(obj, float):
+        if obj.is_integer():
+            return int(obj)
+        return obj
+    if isinstance(obj, list):
+        return [_normalize_canonical_value(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _normalize_canonical_value(obj[k]) for k in sorted(obj.keys())}
+    return obj
+
+
+def _format_canonical_float(val: float) -> str:
+    """Format finite non-integer float matching JS JSON.stringify (decimal in [1e-6, 1e21))."""
+    abs_v = abs(val)
+    if 1e-6 <= abs_v < 1e21:
+        # Use repr() precision without scientific notation when JS uses fixed decimal
+        s = repr(val)
+        if "e" not in s and "E" not in s:
+            return s
+        from decimal import Decimal
+        d = Decimal(str(val)).normalize()
+        fixed = format(d, "f")
+        if "." in fixed:
+            fixed = fixed.rstrip("0").rstrip(".")
+        return fixed
+    return json.dumps(val)
+
+
 def canonical_json(obj: Any) -> str:
-    """RFC-style deterministic canonical JSON matching MondayV3 canonicalJsonBoundary."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """RFC-style deterministic canonical JSON matching MondayV3 canonicalJsonBoundary bit-for-bit."""
+    norm = _normalize_canonical_value(obj)
+
+    def _encode(v: Any) -> str:
+        if v is None or isinstance(v, (bool, int, str)):
+            return json.dumps(v, ensure_ascii=False)
+        if isinstance(v, float):
+            return _format_canonical_float(v)
+        if isinstance(v, list):
+            return "[" + ",".join(_encode(item) for item in v) + "]"
+        if isinstance(v, dict):
+            return "{" + ",".join(
+                json.dumps(k, ensure_ascii=False) + ":" + _encode(v[k])
+                for k in sorted(v.keys())
+            ) + "}"
+        return json.dumps(v, ensure_ascii=False)
+
+    return _encode(norm)
 
 
 def sha256_hex(text: str) -> str:
@@ -313,6 +361,9 @@ def execute_synthetic_seed_round(
     if not ok_cost:
         raise ValueError(f"internal_cost_identity_error:{cost_err}")
 
+    protocol_digest = sha256_hex(canonical_json(protocol))
+    candidates_evaluated = trials_executed + pre_eval_eliminated
+
     return {
         "trajectoryId": trajectory_id,
         "title": f"P4 Synthetic Trajectory {researcher_version_ref} ({seed})",
@@ -320,6 +371,7 @@ def execute_synthetic_seed_round(
         "researcherVersionRef": researcher_version_ref,
         **({"factoryRunRef": factory_run_ref} if factory_run_ref else {}),
         "datasetFamily": dataset_family,
+        "frozenProtocolDigest": protocol_digest,
         "datasetSourceDigest": dataset_source_digest,
         "datasetSourceUri": dataset_source_uri,
         "evalSplitRef": eval_split_ref,
@@ -328,6 +380,8 @@ def execute_synthetic_seed_round(
         "evalLabelHorizonHours": float(eval_label_horizon_hours),
         "evalPurgeHours": float(eval_purge_hours),
         "seed": seed,
+        "maxCandidates": max_candidates,
+        "candidatesEvaluated": candidates_evaluated,
         "trialsPlanned": trials_planned,
         "trialsExecuted": trials_executed,
         "validCount": valid_count,
@@ -349,7 +403,80 @@ def execute_synthetic_seed_round(
     }
 
 
-def recompute_efficiency_metrics(trajectories: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def validate_trajectory_stop_reason_and_budget(
+    traj: Dict[str, Any],
+    protocol: Dict[str, Any],
+) -> Tuple[bool, Optional[str]]:
+    caps = protocol["equalBudgetCaps"]
+    task = protocol["taskBinding"]
+    stop_contract = caps["stopReasonCompletenessContract"]
+    cap_tol = float(stop_contract.get("capToleranceSeconds", 0.25))
+
+    expected_digest = sha256_hex(canonical_json(protocol))
+    if str(traj.get("frozenProtocolDigest", "")).strip().lower() != expected_digest:
+        return False, "unregistered_or_mismatched_protocol_digest"
+    if traj.get("seed") not in caps["seeds"]:
+        return False, f"unregistered_seed:{traj.get('seed')}"
+    if traj.get("datasetFamily") not in task["allowedDatasetFamilies"]:
+        return False, f"unregistered_dataset_family:{traj.get('datasetFamily')}"
+    if float(traj.get("evalLabelHorizonHours", -1)) != float(task["evalLabelHorizonHours"]):
+        return False, "eval_label_horizon_mismatch_protocol"
+    if float(traj.get("evalPurgeHours", -1)) < float(task["minEvalPurgeHours"]):
+        return False, "eval_purge_hours_below_protocol_floor"
+
+    max_cand = int(traj.get("maxCandidates", -1))
+    cand_eval = int(traj.get("candidatesEvaluated", -1))
+    trials_plan = int(traj.get("trialsPlanned", -1))
+    trials_exec = int(traj.get("trialsExecuted", -1))
+    valid_cnt = int(traj.get("validCount", -1))
+    fals_cnt = int(traj.get("falsifiedCount", -1))
+    pre_eval = int(traj.get("preEvalEliminatedCount", -1))
+    rep_fail = int(traj.get("repeatedFailureCount", -1))
+    cpu_used = float(traj.get("cpuSecondsUsed", -1.0))
+    cpu_cap = float(traj.get("cpuSecondsCap", -1.0))
+    wall_used = float(traj.get("wallClockSecondsUsed", -1.0))
+    wall_cap = float(traj.get("wallClockSecondsCap", -1.0))
+    stop_reason = str(traj.get("stopReason", ""))
+
+    if max_cand != int(caps["maxCandidatesPerSeed"]):
+        return False, "max_candidates_mismatch_protocol"
+    if trials_plan != int(caps["trialsPlannedPerSeed"]):
+        return False, "trials_planned_mismatch_protocol"
+    if abs(cpu_cap - float(caps["cpuSecondsCapPerSeed"])) > 1e-9:
+        return False, "cpu_cap_mismatch_protocol"
+    if abs(wall_cap - float(caps["wallClockSecondsCapPerSeed"])) > 1e-9:
+        return False, "wall_cap_mismatch_protocol"
+    if cpu_used < 0 or cpu_used > cpu_cap + 1e-9:
+        return False, "cpu_used_exceeds_cap"
+    if wall_used < 0 or wall_used > wall_cap + 1e-9:
+        return False, "wall_used_exceeds_cap"
+    if valid_cnt + fals_cnt != trials_exec:
+        return False, "funnel_conservation_violation"
+    if trials_exec > trials_plan:
+        return False, "trials_executed_exceeds_planned"
+    if cand_eval != trials_exec + pre_eval or cand_eval < trials_exec or cand_eval > max_cand:
+        return False, "candidates_evaluated_out_of_bounds"
+    if rep_fail > (fals_cnt + pre_eval):
+        return False, "repeated_failure_exceeds_eliminations"
+    if stop_reason not in caps["allowedStopReasons"]:
+        return False, f"invalid_stop_reason:{stop_reason}"
+
+    if stop_reason == "completed_queue":
+        if trials_exec < 1 or (trials_exec != trials_plan and cand_eval != max_cand):
+            return False, "partial_completion_forged_completed_queue"
+    elif stop_reason == "budget_exhausted":
+        if trials_exec < 1 or (trials_exec != trials_plan and cpu_used < (cpu_cap - cap_tol - 1e-9)):
+            return False, "unsubstantiated_budget_exhausted"
+    elif stop_reason == "wall_timeout":
+        if trials_exec < 1 or wall_used < (wall_cap - cap_tol - 1e-9):
+            return False, "unsubstantiated_wall_timeout"
+    return True, None
+
+
+def recompute_efficiency_metrics(
+    trajectories: Sequence[Dict[str, Any]],
+    protocol: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     if not trajectories:
         raise ValueError("empty_trajectories")
     seen_seeds = set()
@@ -363,8 +490,15 @@ def recompute_efficiency_metrics(trajectories: Sequence[Dict[str, Any]]) -> Dict
     sum_net = 0.0
     sum_ortho = 0.0
     max_cum = 0
+    incomplete_or_failed = 0
     min_from: Optional[datetime] = None
     max_to: Optional[datetime] = None
+    common_split: Optional[str] = None
+    common_proto: Optional[str] = None
+    common_max_cand: Optional[int] = None
+    common_trials_plan: Optional[int] = None
+    common_cpu_cap: Optional[float] = None
+    common_wall_cap: Optional[float] = None
 
     for t in trajectories:
         seed = str(t["seed"]).strip()
@@ -377,6 +511,36 @@ def recompute_efficiency_metrics(trajectories: Sequence[Dict[str, Any]]) -> Dict
         ok_cost, cost_err = verify_cost_accounting_identity(cost, t["netReturnBps"])
         if not ok_cost:
             raise ValueError(f"cost_identity_violation:{cost_err}")
+        split_ref = str(t.get("evalSplitRef", "")).strip()
+        proto_dig = str(t.get("frozenProtocolDigest", "")).strip().lower()
+        max_c = int(t.get("maxCandidates", 0))
+        tp = int(t.get("trialsPlanned", 0))
+        cc = float(t.get("cpuSecondsCap", 0.0))
+        wc = float(t.get("wallClockSecondsCap", 0.0))
+        if common_split is None:
+            common_split = split_ref
+            common_proto = proto_dig
+            common_max_cand = max_c
+            common_trials_plan = tp
+            common_cpu_cap = cc
+            common_wall_cap = wc
+        else:
+            if common_split != split_ref:
+                raise ValueError("mismatched_eval_split_ref")
+            if common_proto != proto_dig:
+                raise ValueError("mismatched_protocol_digest")
+            if (common_max_cand != max_c or common_trials_plan != tp
+                    or abs(common_cpu_cap - cc) > 1e-9 or abs(common_wall_cap - wc) > 1e-9):
+                raise ValueError("mismatched_budget_caps")
+
+        is_failed = t.get("stopReason") == "fail_closed_gate_error" or int(t["trialsExecuted"]) < 1
+        if protocol is not None:
+            ok_bs, _ = validate_trajectory_stop_reason_and_budget(t, protocol)
+            if not ok_bs:
+                is_failed = True
+        if is_failed:
+            incomplete_or_failed += 1
+
         total_trials += int(t["trialsExecuted"])
         total_valid += int(t["validCount"])
         total_falsified += int(t["falsifiedCount"])
@@ -399,6 +563,13 @@ def recompute_efficiency_metrics(trajectories: Sequence[Dict[str, Any]]) -> Dict
     total_seen = total_trials + total_pre_eval
     return {
         "seedCount": n_seeds,
+        "evalSplitRef": common_split,
+        "frozenProtocolDigest": common_proto,
+        "maxCandidatesPerSeed": common_max_cand,
+        "trialsPlannedPerSeed": common_trials_plan,
+        "cpuSecondsCapPerSeed": common_cpu_cap,
+        "wallClockSecondsCapPerSeed": common_wall_cap,
+        "incompleteOrFailedSeedCount": incomplete_or_failed,
         "totalTrialsExecuted": total_trials,
         "validYieldPerTrial": round6(total_valid / total_trials) if total_trials > 0 else 0.0,
         "validYieldPerCpuSec": round6(total_valid / total_cpu) if total_cpu > 0 else 0.0,
@@ -417,20 +588,34 @@ def recompute_efficiency_metrics(trajectories: Sequence[Dict[str, Any]]) -> Dict
 def verify_equal_budget_parity(
     baseline_trajectories: Sequence[Dict[str, Any]],
     candidate_trajectories: Sequence[Dict[str, Any]],
+    protocol: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, Optional[str]]:
     if not baseline_trajectories or len(baseline_trajectories) != len(candidate_trajectories):
         return False, "trajectory_count_mismatch"
     base_by_seed = {t["seed"]: t for t in baseline_trajectories}
     cand_by_seed = {t["seed"]: t for t in candidate_trajectories}
+    if len(base_by_seed) != len(baseline_trajectories) or len(cand_by_seed) != len(candidate_trajectories):
+        return False, "duplicate_seed_detected"
     if set(base_by_seed.keys()) != set(cand_by_seed.keys()):
         return False, "seed_set_mismatch"
+    if protocol is not None:
+        required_seeds = set(protocol["equalBudgetCaps"]["seeds"])
+        if set(base_by_seed.keys()) != required_seeds:
+            return False, "incomplete_or_unregistered_seed_set"
+        for t in (*baseline_trajectories, *candidate_trajectories):
+            ok_bs, err_bs = validate_trajectory_stop_reason_and_budget(t, protocol)
+            if not ok_bs:
+                return False, f"protocol_binding_violation:{t.get('seed')}:{err_bs}"
     for seed, b in base_by_seed.items():
         c = cand_by_seed[seed]
         for k in (
+            "frozenProtocolDigest",
+            "maxCandidates",
             "trialsPlanned",
             "cpuSecondsCap",
             "wallClockSecondsCap",
             "datasetSourceDigest",
+            "evalSplitRef",
             "evalLabelRangeFrom",
             "evalLabelRangeTo",
             "evalLabelHorizonHours",
@@ -555,32 +740,47 @@ def evaluate_adoption_thresholds(
     protocol: Dict[str, Any],
 ) -> Tuple[bool, List[str]]:
     th = protocol["independentEvaluatorThresholds"]
+    required_seeds = len(protocol["equalBudgetCaps"]["seeds"])
     failures: List[str] = []
+    base_seeds = int(baseline_eff.get("seedCount", 0))
+    cand_seeds = int(candidate_eff.get("seedCount", 0))
+    base_trials = int(baseline_eff.get("totalTrialsExecuted", 0))
+    cand_trials = int(candidate_eff.get("totalTrialsExecuted", 0))
+    base_inc = int(baseline_eff.get("incompleteOrFailedSeedCount", 0))
+    cand_inc = int(candidate_eff.get("incompleteOrFailedSeedCount", 0))
     base_net = float(baseline_eff["meanNetReturnBps"])
     cand_net = float(candidate_eff["meanNetReturnBps"])
     base_ortho = float(baseline_eff["meanOrthogonalizedIncrementalNetBps"])
     cand_ortho = float(candidate_eff["meanOrthogonalizedIncrementalNetBps"])
     base_rep = float(baseline_eff["repeatedFailureRate"])
     cand_rep = float(candidate_eff["repeatedFailureRate"])
-    base_yield = float(baseline_eff["validYieldPerTrial"])
     cand_yield = float(candidate_eff["validYieldPerTrial"])
     base_wall = float(baseline_eff["totalWallClockSeconds"])
     cand_wall = float(candidate_eff["totalWallClockSeconds"])
 
+    if base_seeds != required_seeds or cand_seeds != required_seeds:
+        failures.append(f"incomplete_seed_count:base={base_seeds},cand={cand_seeds},required={required_seeds}")
+    if base_inc > 0 or cand_inc > 0:
+        failures.append(f"incomplete_or_failed_seeds_forbidden_on_adopt:base={base_inc},cand={cand_inc}")
+    if base_trials < base_seeds or cand_trials < cand_seeds:
+        failures.append(f"insufficient_executed_trials:base={base_trials}/{base_seeds},cand={cand_trials}/{cand_seeds}")
+    if not (cand_yield > 0.0):
+        failures.append(f"candidate_valid_yield_non_positive:{cand_yield}")
     if not (cand_net > float(th["minAbsoluteNetReturnBps"])):
-        failures.append(f"candidate_net_return_non_positive:{cand_net}")
-    if cand_net < (base_net + float(th["minNetLiftBps"]) - 1e-9):
-        failures.append(f"insufficient_net_lift_bps:{round6(cand_net - base_net)}")
+        failures.append(f"candidate_net_return_not_strictly_positive:{cand_net}")
+    if (cand_net - base_net) < (float(th["minNetLiftBps"]) - 1e-9):
+        failures.append(f"insufficient_net_lift_bps:{round6(cand_net - base_net)}<{th['minNetLiftBps']}")
     if cand_ortho < (base_ortho - 1e-9):
         failures.append(f"orthogonalized_incremental_net_regressed:{cand_ortho}<{base_ortho}")
-    if cand_rep > (base_rep + 1e-9):
-        failures.append(f"repeated_failure_rate_regressed:{cand_rep}>{base_rep}")
-    if (base_rep - cand_rep) < (float(th["minRepeatedFailureReductionAbs"]) - 1e-9) and (
-        cand_yield - base_yield
-    ) < (float(th["minValidYieldLiftFallback"]) - 1e-9):
-        failures.append("insufficient_efficiency_improvement")
-    if base_wall > 0 and (cand_wall / base_wall) > (float(th["maxWallClockRatio"]) + 1e-9):
-        failures.append(f"wall_clock_ratio_exceeded:{round6(cand_wall / base_wall)}")
+    max_rep_by_ratio = float(th["maxRepeatedFailureRateRatioVsBaseline"]) * base_rep
+    if cand_rep > (max_rep_by_ratio + 1e-9):
+        failures.append(f"repeated_failure_rate_not_halved:{cand_rep}>{round6(max_rep_by_ratio)}")
+    if cand_rep > (float(th["maxRepeatedFailureRateAbs"]) + 1e-9):
+        failures.append(f"repeated_failure_rate_exceeds_abs_cap:{cand_rep}>{th['maxRepeatedFailureRateAbs']}")
+    if not (base_wall > 0.0):
+        failures.append(f"baseline_wall_clock_non_positive:{base_wall}")
+    elif (cand_wall / base_wall) > (float(th["maxWallClockRatio"]) + 1e-9):
+        failures.append(f"wall_clock_ratio_exceeded:{round6(cand_wall / base_wall)}>{th['maxWallClockRatio']}")
     return (len(failures) == 0), failures
 
 

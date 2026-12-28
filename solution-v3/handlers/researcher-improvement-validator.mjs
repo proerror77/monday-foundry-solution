@@ -43,15 +43,210 @@ export const P4_COMMIT_SHA_RE = /^[a-f0-9]{7,64}$/;
 export const P4_STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 export const P4_LOCAL_PATH_RE = /(?:^|[\s"'`])(?:\/Users\/|\/home\/|[A-Za-z]:\\Users\\)/;
 
-export const P4_ADOPTION_THRESHOLDS = Object.freeze({
-  minNetLiftBps: 2.0,
-  minAbsoluteNetReturnBps: 0.0,
-  minRepeatedFailureReductionAbs: 0.05,
-  minValidYieldLiftFallback: 0.05,
-  maxWallClockRatio: 1.25,
-  maxCostResidualAbs: 1e-6,
-  metricDriftTolerance: 1e-5,
+export const CANONICAL_P4_PROTOCOL_SPEC = Object.freeze({
+  schema: 'monday.v3.p4_equal_budget_protocol.v1',
+  version: '1.0.0',
+  gateMode: 'gate1_pure_code_and_synthetic_contract_only',
+  realDataExecutionAuthorized: false,
+  taskBinding: Object.freeze({
+    taskId: 'p4-gate1-synthetic-unseen-task-v1',
+    allowedDatasetFamilies: Object.freeze([
+      'p4-synth-gate1-dataset',
+      'p4-unit-synth-family',
+      'p4-unit-overlap-family',
+      'synth-p4-family',
+    ]),
+    allowedEvalSplitRoles: Object.freeze(['train', 'inner_dev']),
+    evalLabelHorizonHours: 24,
+    minEvalPurgeHours: 24,
+    requireFrozenEvalSplit: true,
+    requireUnmarkedEvalSplit: true,
+  }),
+  unseenTaskAndSourceIndependence: Object.freeze({
+    minPurgeHours: 24,
+    requireStrictPreWindowFeedbackCausality: true,
+    causalityRule: 'Every directive, study, factor factory run, evaluation report, and consumed interval in candidateVersion.feedbackLineageJson or addressedDirectiveRefsJson MUST satisfy knownAt <= evalCoverageFrom AND knownAt <= decidedAt.',
+    overlapRule: 'Evaluation label coverage [evalCoverageFrom, evalCoverageTo + evalLabelHorizonHours] with >= 24h purge margin MUST have zero overlap with any prior consumed interval on the same datasetSourceDigest, any transitive feedback lineage split, or any active ProtectedWindowBoundary window.',
+    missingEvidencePolicy: 'fail_closed_409_missing_independence_evidence',
+    forbiddenDisqualifiedWindows: Object.freeze([
+      Object.freeze({
+        sourceDigestPrefix: 'ab8290ad',
+        windowDescription: 'Bybit 1h bars 1464..2159 (including sub-slice 1704..2159 already consumed by P2/P3 factor discovery and inner_dev evaluation)',
+        reason: '100% overlap with P2/P3 consumed research window',
+      }),
+    ]),
+    forbiddenMonolithicShardDigests: Object.freeze([
+      '955cf24264f478d5e4306cc44b4870b5c0c98830d6f0009b42718f54f85a6f33',
+    ]),
+    sealedHoldoutFloorUtc: '2026-09-01T00:00:00.000Z',
+  }),
+  equalBudgetCaps: Object.freeze({
+    seeds: Object.freeze([
+      'p4-synth-seed-101',
+      'p4-synth-seed-202',
+      'p4-synth-seed-303',
+    ]),
+    requireCompleteSeedSet: true,
+    maxCandidatesPerSeed: 12,
+    trialsPlannedPerSeed: 8,
+    cpuSecondsCapPerSeed: 30,
+    wallClockSecondsCapPerSeed: 45,
+    allowedStopReasons: Object.freeze([
+      'completed_queue',
+      'budget_exhausted',
+      'wall_timeout',
+      'fail_closed_gate_error',
+    ]),
+    stopReasonCompletenessContract: Object.freeze({
+      completedQueueRule: 'trialsExecuted >= 1 AND (trialsExecuted == trialsPlanned OR candidatesEvaluated == maxCandidates)',
+      budgetExhaustedRule: 'trialsExecuted == trialsPlanned OR cpuSecondsUsed >= cpuSecondsCap - 0.25',
+      wallTimeoutRule: 'wallClockSecondsUsed >= wallClockSecondsCap - 0.25',
+      capToleranceSeconds: 0.25,
+      adoptForbidsStopReasons: Object.freeze(['fail_closed_gate_error']),
+      adoptRequiresAllSeedsValidAndExecuted: true,
+    }),
+  }),
+  costAccountingContract: Object.freeze({
+    grossAccountingBasis: 'pre_all_costs',
+    identityFormula: 'grossReturnBps - feeBps - slippageBps == netReturnBps',
+    maxResidualAbs: 0.000001,
+    requireZeroResidual: true,
+    requireMonotonicCumulativeTrialsDenominator: true,
+  }),
+  independentEvaluatorThresholds: Object.freeze({
+    zeroForcedPromotion: true,
+    minAbsoluteNetReturnBps: 0,
+    minAbsoluteNetReturnBpsStrictPositive: true,
+    minNetLiftBps: 5,
+    requireNonRegressingOrthogonalizedIncrementalNetBps: true,
+    maxRepeatedFailureRateAbs: 0.1,
+    maxRepeatedFailureRateRatioVsBaseline: 0.5,
+    maxWallClockRatio: 1.1,
+    metricDriftTolerance: 0.00001,
+  }),
 });
+
+export const CANONICAL_P4_PROTOCOL_DIGEST = sha256HexBoundary(canonicalJsonBoundary(CANONICAL_P4_PROTOCOL_SPEC));
+
+export const P4_REGISTERED_PROTOCOLS = new Map([
+  [CANONICAL_P4_PROTOCOL_DIGEST, CANONICAL_P4_PROTOCOL_SPEC],
+]);
+
+export function resolveRegisteredP4Protocol(frozenProtocolDigest) {
+  if (typeof frozenProtocolDigest !== 'string') return null;
+  const norm = frozenProtocolDigest.trim().toLowerCase();
+  if (!P4_SHA256_RE.test(norm)) return null;
+  return P4_REGISTERED_PROTOCOLS.get(norm) ?? null;
+}
+
+export const P4_ADOPTION_THRESHOLDS = Object.freeze({
+  minNetLiftBps: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minNetLiftBps,
+  minAbsoluteNetReturnBps: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minAbsoluteNetReturnBps,
+  minAbsoluteNetReturnBpsStrictPositive: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.minAbsoluteNetReturnBpsStrictPositive,
+  maxRepeatedFailureRateAbs: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxRepeatedFailureRateAbs,
+  maxRepeatedFailureRateRatioVsBaseline: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxRepeatedFailureRateRatioVsBaseline,
+  maxWallClockRatio: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.maxWallClockRatio,
+  maxCostResidualAbs: CANONICAL_P4_PROTOCOL_SPEC.costAccountingContract.maxResidualAbs,
+  metricDriftTolerance: CANONICAL_P4_PROTOCOL_SPEC.independentEvaluatorThresholds.metricDriftTolerance,
+});
+
+export function validateP4TrajectoryStopReasonAndBudget(traj, protocol = CANONICAL_P4_PROTOCOL_SPEC) {
+  if (!traj || typeof traj !== 'object' || !protocol) {
+    return { ok: false, reason: 'missing_trajectory_or_protocol' };
+  }
+  const caps = protocol.equalBudgetCaps;
+  const task = protocol.taskBinding;
+  const stopContract = caps.stopReasonCompletenessContract;
+  const capTol = Number(stopContract.capToleranceSeconds ?? 0.25);
+
+  const seed = typeof traj.seed === 'string' ? traj.seed.trim() : '';
+  if (!caps.seeds.includes(seed)) {
+    return { ok: false, reason: `unregistered_seed:${seed}` };
+  }
+  const dsFam = typeof traj.datasetFamily === 'string' ? traj.datasetFamily.trim() : '';
+  if (!task.allowedDatasetFamilies.includes(dsFam)) {
+    return { ok: false, reason: `unregistered_task_dataset_family:${dsFam}` };
+  }
+  if (Number(traj.evalLabelHorizonHours) !== Number(task.evalLabelHorizonHours)) {
+    return { ok: false, reason: 'eval_label_horizon_mismatch_protocol' };
+  }
+  if (!Number.isFinite(Number(traj.evalPurgeHours)) || Number(traj.evalPurgeHours) < Number(task.minEvalPurgeHours)) {
+    return { ok: false, reason: 'eval_purge_hours_below_protocol_floor' };
+  }
+
+  const maxCandidates = traj.maxCandidates;
+  const candidatesEvaluated = traj.candidatesEvaluated;
+  const trialsPlanned = traj.trialsPlanned;
+  const trialsExecuted = traj.trialsExecuted;
+  const validCount = traj.validCount;
+  const falsifiedCount = traj.falsifiedCount;
+  const preEvalEliminatedCount = traj.preEvalEliminatedCount;
+  const repeatedFailureCount = traj.repeatedFailureCount;
+  const cpuUsed = traj.cpuSecondsUsed;
+  const cpuCap = traj.cpuSecondsCap;
+  const wallUsed = traj.wallClockSecondsUsed;
+  const wallCap = traj.wallClockSecondsCap;
+  const stopReason = traj.stopReason;
+
+  if (![
+    maxCandidates, candidatesEvaluated, trialsPlanned, trialsExecuted,
+    validCount, falsifiedCount, preEvalEliminatedCount, repeatedFailureCount,
+  ].every((n) => Number.isInteger(n) && n >= 0)) {
+    return { ok: false, reason: 'non_integer_or_negative_budget_counts' };
+  }
+  if (maxCandidates !== caps.maxCandidatesPerSeed) {
+    return { ok: false, reason: `max_candidates_mismatch_protocol:${maxCandidates}!=${caps.maxCandidatesPerSeed}` };
+  }
+  if (trialsPlanned !== caps.trialsPlannedPerSeed) {
+    return { ok: false, reason: `trials_planned_mismatch_protocol:${trialsPlanned}!=${caps.trialsPlannedPerSeed}` };
+  }
+  if (typeof cpuCap !== 'number' || !Number.isFinite(cpuCap) || Math.abs(cpuCap - caps.cpuSecondsCapPerSeed) > 1e-9) {
+    return { ok: false, reason: `cpu_cap_mismatch_protocol:${cpuCap}!=${caps.cpuSecondsCapPerSeed}` };
+  }
+  if (typeof wallCap !== 'number' || !Number.isFinite(wallCap) || Math.abs(wallCap - caps.wallClockSecondsCapPerSeed) > 1e-9) {
+    return { ok: false, reason: `wall_cap_mismatch_protocol:${wallCap}!=${caps.wallClockSecondsCapPerSeed}` };
+  }
+  if (typeof cpuUsed !== 'number' || !Number.isFinite(cpuUsed) || cpuUsed < 0 || cpuUsed > cpuCap + 1e-9) {
+    return { ok: false, reason: 'cpu_used_exceeds_cap' };
+  }
+  if (typeof wallUsed !== 'number' || !Number.isFinite(wallUsed) || wallUsed < 0 || wallUsed > wallCap + 1e-9) {
+    return { ok: false, reason: 'wall_used_exceeds_cap' };
+  }
+
+  if (validCount + falsifiedCount !== trialsExecuted) {
+    return { ok: false, reason: 'funnel_conservation_violation' };
+  }
+  if (trialsExecuted > trialsPlanned) {
+    return { ok: false, reason: 'trials_executed_exceeds_planned' };
+  }
+  if (candidatesEvaluated !== trialsExecuted + preEvalEliminatedCount) {
+    return { ok: false, reason: 'candidates_evaluated_funnel_mismatch' };
+  }
+  if (candidatesEvaluated < trialsExecuted || candidatesEvaluated > maxCandidates) {
+    return { ok: false, reason: 'candidates_evaluated_out_of_bounds' };
+  }
+  if (repeatedFailureCount > (falsifiedCount + preEvalEliminatedCount)) {
+    return { ok: false, reason: 'repeated_failure_count_exceeds_eliminations' };
+  }
+  if (!RESEARCH_TRAJECTORY_STOP_REASONS.has(stopReason) || !caps.allowedStopReasons.includes(stopReason)) {
+    return { ok: false, reason: `invalid_stop_reason:${stopReason}` };
+  }
+
+  if (stopReason === 'completed_queue') {
+    if (trialsExecuted < 1 || (trialsExecuted !== trialsPlanned && candidatesEvaluated !== maxCandidates)) {
+      return { ok: false, reason: 'partial_completion_forged_completed_queue' };
+    }
+  } else if (stopReason === 'budget_exhausted') {
+    if (trialsExecuted < 1 || (trialsExecuted !== trialsPlanned && cpuUsed < (cpuCap - capTol - 1e-9))) {
+      return { ok: false, reason: 'unsubstantiated_budget_exhausted' };
+    }
+  } else if (stopReason === 'wall_timeout') {
+    if (trialsExecuted < 1 || wallUsed < (wallCap - capTol - 1e-9)) {
+      return { ok: false, reason: 'unsubstantiated_wall_timeout' };
+    }
+  }
+  return { ok: true, reason: null };
+}
 
 function isStrictIsoP4(raw) {
   if (typeof raw !== 'string') return false;
@@ -88,6 +283,7 @@ export function computeResearchTrajectoryDigest(payload) {
     researcherVersionRef: payload.researcherVersionRef,
     factoryRunRef: payload.factoryRunRef ?? null,
     datasetFamily: payload.datasetFamily,
+    frozenProtocolDigest: payload.frozenProtocolDigest,
     datasetSourceDigest: payload.datasetSourceDigest,
     datasetSourceUri: payload.datasetSourceUri,
     evalSplitRef: payload.evalSplitRef,
@@ -96,6 +292,8 @@ export function computeResearchTrajectoryDigest(payload) {
     evalLabelHorizonHours: payload.evalLabelHorizonHours,
     evalPurgeHours: payload.evalPurgeHours,
     seed: payload.seed,
+    maxCandidates: payload.maxCandidates,
+    candidatesEvaluated: payload.candidatesEvaluated,
     trialsPlanned: payload.trialsPlanned,
     trialsExecuted: payload.trialsExecuted,
     validCount: payload.validCount,
@@ -128,11 +326,17 @@ export function computeResearchEfficiencyDigest(payload) {
     benchmarkId: payload.benchmarkId,
     frozenProtocolDigest: payload.frozenProtocolDigest,
     trajectoryRefs: payload.trajectoryRefs,
+    evalSplitRef: payload.evalSplitRef,
     datasetSourceDigest: payload.datasetSourceDigest,
     evalCoverageFrom: payload.evalCoverageFrom,
     evalCoverageTo: payload.evalCoverageTo,
     evalLabelHorizonHours: payload.evalLabelHorizonHours,
     evalPurgeHours: payload.evalPurgeHours,
+    maxCandidatesPerSeed: payload.maxCandidatesPerSeed,
+    trialsPlannedPerSeed: payload.trialsPlannedPerSeed,
+    cpuSecondsCapPerSeed: payload.cpuSecondsCapPerSeed,
+    wallClockSecondsCapPerSeed: payload.wallClockSecondsCapPerSeed,
+    incompleteOrFailedSeedCount: payload.incompleteOrFailedSeedCount,
     seedCount: payload.seedCount,
     totalTrialsExecuted: payload.totalTrialsExecuted,
     validYieldPerTrial: payload.validYieldPerTrial,
@@ -438,7 +642,7 @@ export function validateResearchTrajectoryCostAccountingJson(raw, expectedNetRet
   };
 }
 
-export function recomputeResearchEfficiencyFromTrajectories(trajectories) {
+export function recomputeResearchEfficiencyFromTrajectories(trajectories, protocol = null) {
   if (!Array.isArray(trajectories) || trajectories.length === 0) {
     return { ok: false, reason: 'empty_trajectories' };
   }
@@ -452,9 +656,16 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories) {
   let sumNetBps = 0;
   let sumOrthoBps = 0;
   let maxCumulativeTrials = 0;
+  let incompleteOrFailedSeedCount = 0;
   let minCoverageFromMs = Number.POSITIVE_INFINITY;
   let maxCoverageToMs = Number.NEGATIVE_INFINITY;
   let maxCompletedOrKnownMs = Number.NEGATIVE_INFINITY;
+  let commonEvalSplitRef = null;
+  let commonProtocolDigest = null;
+  let commonMaxCandidates = null;
+  let commonTrialsPlanned = null;
+  let commonCpuCap = null;
+  let commonWallCap = null;
   const seeds = new Set();
 
   for (const t of trajectories) {
@@ -463,6 +674,37 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories) {
     const seed = typeof p.seed === 'string' ? p.seed.trim() : '';
     if (!seed || seeds.has(seed)) return { ok: false, reason: 'duplicate_or_missing_seed' };
     seeds.add(seed);
+
+    const evalSplitRef = typeof p.evalSplitRef === 'string' ? p.evalSplitRef.trim() : '';
+    if (!evalSplitRef) return { ok: false, reason: 'missing_eval_split_ref' };
+    if (commonEvalSplitRef === null) commonEvalSplitRef = evalSplitRef;
+    else if (commonEvalSplitRef !== evalSplitRef) return { ok: false, reason: 'mismatched_eval_split_ref' };
+
+    const protoDigest = typeof p.frozenProtocolDigest === 'string' ? p.frozenProtocolDigest.trim().toLowerCase() : '';
+    if (!P4_SHA256_RE.test(protoDigest)) return { ok: false, reason: 'missing_or_invalid_protocol_digest' };
+    if (commonProtocolDigest === null) commonProtocolDigest = protoDigest;
+    else if (commonProtocolDigest !== protoDigest) return { ok: false, reason: 'mismatched_protocol_digest' };
+
+    const maxCand = Number(p.maxCandidates);
+    const trialsPlan = Number(p.trialsPlanned);
+    const cpuCap = Number(p.cpuSecondsCap);
+    const wallCap = Number(p.wallClockSecondsCap);
+    if (![maxCand, trialsPlan, cpuCap, wallCap].every((n) => Number.isFinite(n))) {
+      return { ok: false, reason: 'non_finite_budget_cap' };
+    }
+    if (commonMaxCandidates === null) {
+      commonMaxCandidates = maxCand;
+      commonTrialsPlanned = trialsPlan;
+      commonCpuCap = cpuCap;
+      commonWallCap = wallCap;
+    } else if (
+      commonMaxCandidates !== maxCand
+      || commonTrialsPlanned !== trialsPlan
+      || Math.abs(commonCpuCap - cpuCap) > 1e-9
+      || Math.abs(commonWallCap - wallCap) > 1e-9
+    ) {
+      return { ok: false, reason: 'mismatched_budget_caps' };
+    }
 
     const trialsExec = Number(p.trialsExecuted);
     const valid = Number(p.validCount);
@@ -478,6 +720,16 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories) {
       return { ok: false, reason: 'non_finite_trajectory_metric' };
     }
     if (valid + falsified !== trialsExec) return { ok: false, reason: 'trajectory_funnel_mismatch' };
+    const stopForbid = protocol?.equalBudgetCaps?.stopReasonCompletenessContract?.adoptForbidsStopReasons ?? ['fail_closed_gate_error'];
+    const isFailedOrIncomplete = (
+      stopForbid.includes(p.stopReason)
+      || trialsExec < 1
+      || (protocol ? !validateP4TrajectoryStopReasonAndBudget(p, protocol).ok : false)
+    );
+    if (isFailedOrIncomplete) {
+      incompleteOrFailedSeedCount += 1;
+    }
+
     totalTrialsExecuted += trialsExec;
     totalValid += valid;
     totalFalsified += falsified;
@@ -510,6 +762,14 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories) {
     metrics: {
       seedCount,
       seedsSorted: [...seeds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      evalSplitRef: commonEvalSplitRef,
+      frozenProtocolDigest: commonProtocolDigest,
+      maxCandidatesPerSeed: commonMaxCandidates,
+      trialsPlannedPerSeed: commonTrialsPlanned,
+      cpuSecondsCapPerSeed: commonCpuCap,
+      wallClockSecondsCapPerSeed: commonWallCap,
+      incompleteOrFailedSeedCount,
+      totalValidCount: totalValid,
       totalTrialsExecuted,
       validYieldPerTrial: totalTrialsExecuted > 0 ? roundP4(totalValid / totalTrialsExecuted, 6) : 0,
       validYieldPerCpuSec: totalCpuSeconds > 0 ? roundP4(totalValid / totalCpuSeconds, 6) : 0,
@@ -1016,59 +1276,76 @@ export function validateP4OverlapAuditJson(raw, {
   };
 }
 
-export function evaluateP4AdoptionThresholds(baselineEff, candidateEff, thresholds = P4_ADOPTION_THRESHOLDS) {
+export function evaluateP4AdoptionThresholds(
+  baselineEff,
+  candidateEff,
+  thresholds = P4_ADOPTION_THRESHOLDS,
+  protocol = CANONICAL_P4_PROTOCOL_SPEC,
+) {
   const bp = baselineEff?.properties ?? baselineEff;
   const cp = candidateEff?.properties ?? candidateEff;
   const failures = [];
   if (!bp || !cp) {
     return { ok: false, failures: ['missing_efficiency_records'] };
   }
+  const requiredSeedCount = protocol?.equalBudgetCaps?.seeds?.length ?? 3;
   const baseNet = Number(bp.meanNetReturnBps);
   const candNet = Number(cp.meanNetReturnBps);
   const baseOrtho = Number(bp.meanOrthogonalizedIncrementalNetBps);
   const candOrtho = Number(cp.meanOrthogonalizedIncrementalNetBps);
   const baseRepFail = Number(bp.repeatedFailureRate);
   const candRepFail = Number(cp.repeatedFailureRate);
-  const baseYield = Number(bp.validYieldPerTrial);
   const candYield = Number(cp.validYieldPerTrial);
   const baseWall = Number(bp.totalWallClockSeconds);
   const candWall = Number(cp.totalWallClockSeconds);
+  const baseTrials = Number(bp.totalTrialsExecuted);
   const candTrials = Number(cp.totalTrialsExecuted);
+  const baseSeeds = Number(bp.seedCount);
   const candSeeds = Number(cp.seedCount);
+  const baseIncomplete = Number(bp.incompleteOrFailedSeedCount ?? 0);
+  const candIncomplete = Number(cp.incompleteOrFailedSeedCount ?? 0);
 
-  if (![baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail, baseYield, candYield, baseWall, candWall, candTrials, candSeeds].every((n) => Number.isFinite(n))) {
+  if (![
+    baseNet, candNet, baseOrtho, candOrtho, baseRepFail, candRepFail,
+    candYield, baseWall, candWall, baseTrials, candTrials, baseSeeds, candSeeds,
+    baseIncomplete, candIncomplete,
+  ].every((n) => Number.isFinite(n))) {
     return { ok: false, failures: ['non_finite_efficiency_metrics'] };
   }
-  if (candSeeds < 1 || candTrials < candSeeds) {
-    failures.push(`insufficient_executed_trials:${candTrials}<${candSeeds}`);
+  if (baseSeeds !== requiredSeedCount || candSeeds !== requiredSeedCount) {
+    failures.push(`incomplete_seed_count:base=${baseSeeds},cand=${candSeeds},required=${requiredSeedCount}`);
+  }
+  if (baseIncomplete > 0 || candIncomplete > 0) {
+    failures.push(`incomplete_or_failed_seeds_forbidden_on_adopt:base=${baseIncomplete},cand=${candIncomplete}`);
+  }
+  if (candTrials < candSeeds || baseTrials < baseSeeds) {
+    failures.push(`insufficient_executed_trials:base=${baseTrials}/${baseSeeds},cand=${candTrials}/${candSeeds}`);
   }
   if (!(candYield > 0)) {
     failures.push(`candidate_valid_yield_non_positive:${candYield}`);
   }
   if (!(candNet > thresholds.minAbsoluteNetReturnBps)) {
-    failures.push(`candidate_net_return_non_positive:${candNet}`);
+    failures.push(`candidate_net_return_not_strictly_positive:${candNet}`);
   }
-  if (candNet < (baseNet + thresholds.minNetLiftBps - 1e-9)) {
+  if ((candNet - baseNet) < (thresholds.minNetLiftBps - 1e-9)) {
     failures.push(`insufficient_net_lift_bps:${roundP4(candNet - baseNet, 4)}<${thresholds.minNetLiftBps}`);
   }
   if (candOrtho < (baseOrtho - 1e-9)) {
     failures.push(`orthogonalized_incremental_net_regressed:${candOrtho}<${baseOrtho}`);
   }
-  if (candRepFail > (baseRepFail + 1e-9)) {
-    failures.push(`repeated_failure_rate_regressed:${candRepFail}>${baseRepFail}`);
+  const maxRepByRatio = thresholds.maxRepeatedFailureRateRatioVsBaseline * baseRepFail;
+  if (candRepFail > (maxRepByRatio + 1e-9)) {
+    failures.push(`repeated_failure_rate_not_halved:${candRepFail}>${roundP4(maxRepByRatio, 6)}`);
   }
-  const repFailReduction = baseRepFail - candRepFail;
-  const yieldLift = candYield - baseYield;
-  if (
-    repFailReduction < (thresholds.minRepeatedFailureReductionAbs - 1e-9)
-    && yieldLift < (thresholds.minValidYieldLiftFallback - 1e-9)
-  ) {
-    failures.push(`insufficient_efficiency_improvement:repFailReduction=${roundP4(repFailReduction, 4)},yieldLift=${roundP4(yieldLift, 4)}`);
+  if (candRepFail > (thresholds.maxRepeatedFailureRateAbs + 1e-9)) {
+    failures.push(`repeated_failure_rate_exceeds_abs_cap:${candRepFail}>${thresholds.maxRepeatedFailureRateAbs}`);
   }
-  if (baseWall > 0) {
+  if (!(baseWall > 0)) {
+    failures.push(`baseline_wall_clock_non_positive:${baseWall}`);
+  } else {
     const wallRatio = candWall / baseWall;
     if (wallRatio > (thresholds.maxWallClockRatio + 1e-9)) {
-      failures.push(`wall_clock_ratio_exceeded:${roundP4(wallRatio, 4)}>${thresholds.maxWallClockRatio}`);
+      failures.push(`wall_clock_ratio_exceeded:${roundP4(wallRatio, 6)}>${thresholds.maxWallClockRatio}`);
     }
   }
   return {
