@@ -550,18 +550,29 @@ def evaluate_maker_adverse_selection_gate(
     by_h = markouts.get("by_horizon", {})
     settlement = markouts.get("settlement")
 
-    # Select primary post-fill markout reference (prefer +60s, fallback to +15s/+5s/+300s/settlement)
-    primary_stat = by_h.get(primary_horizon)
+    # Select primary post-fill markout reference (prefer +60s, fallback to +300s/+15s/+5s/+16s/settlement).
+    # When multiple horizons exist, prefer one meeting min_filled_samples; otherwise report the highest-priority
+    # available horizon and fail closed on insufficient markout sample count.
+    candidate_order: List[Tuple[str, Dict[str, Any]]] = []
+    seen_horizons = set()
+    for hk in (primary_horizon, "60s", "300s", "15s", "5s", "16s"):
+        if hk not in seen_horizons and hk in by_h and by_h[hk] is not None:
+            candidate_order.append((hk, by_h[hk]))
+            seen_horizons.add(hk)
+    if settlement is not None:
+        candidate_order.append(("settlement", settlement))
+
+    primary_stat = None
     used_horizon = primary_horizon
-    if primary_stat is None:
-        for fallback in ("60s", "300s", "15s", "5s", "16s"):
-            if fallback in by_h:
-                primary_stat = by_h[fallback]
-                used_horizon = fallback
-                break
-    if primary_stat is None and settlement is not None:
-        primary_stat = settlement
-        used_horizon = "settlement"
+    for hk, stat in candidate_order:
+        if int(stat.get("sample_count", 0)) >= min_filled_samples:
+            primary_stat = stat
+            used_horizon = hk
+            break
+    if primary_stat is None and candidate_order:
+        used_horizon, primary_stat = candidate_order[0]
+
+    primary_sample_count = int(primary_stat.get("sample_count", 0)) if primary_stat is not None else 0
 
     if primary_stat is None:
         failed_checks.append("missing_post_fill_markout_evidence")
@@ -569,6 +580,10 @@ def evaluate_maker_adverse_selection_gate(
         adverse_cost_bps = 0.0
         toxic_rate = 1.0
     else:
+        if primary_sample_count < min_filled_samples:
+            failed_checks.append(
+                f"insufficient_markout_samples_{used_horizon}:{primary_sample_count}<{min_filled_samples}"
+            )
         primary_markout_bps = float(primary_stat["volume_weighted_markout_bps"])
         toxic_rate = float(primary_stat["toxic_fill_rate"])
         # Note: markout_bps already measures post-fill drift from fill price;
@@ -586,7 +601,11 @@ def evaluate_maker_adverse_selection_gate(
             failed_checks.append(
                 f"high_toxic_fill_rate_{used_horizon}:{toxic_rate:.4f}>{max_toxic_fill_rate:.4f}"
             )
-        if settlement is not None and float(settlement["volume_weighted_markout_bps"]) < min_net_maker_edge_bps:
+        if (
+            settlement is not None
+            and int(settlement.get("sample_count", 0)) >= min_filled_samples
+            and float(settlement["volume_weighted_markout_bps"]) < min_net_maker_edge_bps
+        ):
             failed_checks.append(
                 f"negative_settlement_markout:{float(settlement['volume_weighted_markout_bps']):.2f}bps"
             )
@@ -609,6 +628,7 @@ def evaluate_maker_adverse_selection_gate(
         "passed": passed,
         "verdict": verdict,
         "primary_horizon": used_horizon,
+        "primary_markout_sample_count": primary_sample_count,
         "net_expected_maker_edge_bps": net_expected_edge_bps,
         "adverse_selection_cost_bps": adverse_cost_bps,
         "primary_toxic_fill_rate": toxic_rate,

@@ -714,11 +714,48 @@ def _read_table_rows(path: Path, table_hint: str) -> tuple[list[dict[str, Any]],
     raise CalibrationInputError("unsupported_input_format", f"Unsupported file format '{suffix}' for {path}")
 
 
+def _assert_timestamp_outside_protected_windows(
+    ts_s: float,
+    protected_windows: Sequence[dict[str, Any]],
+) -> None:
+    """Fail-closed check that a single UTC timestamp neither overlaps nor breaches purge gap of any protected window."""
+    for w in protected_windows:
+        w_from_s = w["from_s"]
+        w_to_s = w["to_s"]
+        purge_s = w["purge_s"]
+        if w_from_s <= ts_s <= w_to_s:
+            raise BoundaryViolationError(
+                "protected_window_temporal_overlap",
+                f"Input slice contains timestamp overlapping protected window '{w.get('windowId')}' [{w['rangeFrom']} .. {w['rangeTo']}]",
+            )
+        gap_s = (ts_s - w_to_s) if ts_s > w_to_s else (w_from_s - ts_s)
+        if gap_s < purge_s:
+            raise BoundaryViolationError(
+                "protected_window_purge_gap_violation",
+                f"Input slice violates {purge_s}s purge gap around protected window '{w.get('windowId')}' (actual gap {int(gap_s)}s)",
+            )
+
+
+def _preflight_quant_timestamps_against_windows(
+    raw_timestamps: Sequence[Any],
+    protected_windows: Sequence[dict[str, Any]],
+) -> None:
+    """Rejects un-prefiltered input slices containing protected-window or purge-gap timestamps before joining."""
+    if not protected_windows:
+        return
+    for raw_ts in raw_timestamps:
+        if raw_ts is None:
+            continue
+        ts_s, _ = parse_utc_timestamp(raw_ts)
+        _assert_timestamp_outside_protected_windows(ts_s, protected_windows)
+
+
 def _load_via_duckdb_join(
     markets_path: Path | None,
     quant_path: Path | None,
     duckdb_path: Path | None,
     as_of_s: float | None,
+    protected_windows: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[list[TradeObservation], dict[str, Any]]:
     """Executes streaming DuckDB SQL join when duckdb is installed."""
     if _duckdb is None:
@@ -786,6 +823,24 @@ def _load_via_duckdb_join(
                 "missing_required_columns",
                 f"Fail-closed: quant table missing required columns (found: {sorted(q_cols.keys())})",
             )
+
+        # Pre-materialization boundary enforcement: verify quant input slice is strictly prefiltered
+        # outside all Monday-authorized protected windows + purge margins BEFORE joining markets.
+        if protected_windows:
+            bounds_row = con.sql(
+                f'SELECT MIN(q."{q_ts_col}"), MAX(q."{q_ts_col}") FROM {quant_expr} AS q'
+            ).fetchone()
+            if bounds_row and bounds_row[0] is not None and bounds_row[1] is not None:
+                min_s, _ = parse_utc_timestamp(bounds_row[0])
+                max_s, _ = parse_utc_timestamp(bounds_row[1])
+                needs_row_scan = False
+                for w in protected_windows:
+                    if min_s <= (w["to_s"] + w["purge_s"]) and max_s >= (w["from_s"] - w["purge_s"]):
+                        needs_row_scan = True
+                        break
+                if needs_row_scan:
+                    ts_rows = con.sql(f'SELECT DISTINCT q."{q_ts_col}" FROM {quant_expr} AS q').fetchall()
+                    _preflight_quant_timestamps_against_windows([r[0] for r in ts_rows], protected_windows)
 
         m_event_sel = f'm."{m_cols["event_id"]}"' if "event_id" in m_cols else "''"
         m_cat_sel = f'm."{m_cols["category"]}"' if "category" in m_cols else "'uncategorized'"
@@ -864,6 +919,7 @@ def load_joined_observations(
     quant_path: Path | None = None,
     duckdb_path: Path | None = None,
     as_of_utc: str | None = None,
+    protected_windows: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[list[TradeObservation], dict[str, Any]]:
     """Loads & joins markets + quant strictly from real files on disk (never synthetic fallback)."""
     as_of_s: float | None = None
@@ -871,7 +927,7 @@ def load_joined_observations(
         as_of_s, _ = parse_utc_timestamp(as_of_utc)
 
     if duckdb_path is not None:
-        return _load_via_duckdb_join(None, None, duckdb_path, as_of_s)
+        return _load_via_duckdb_join(None, None, duckdb_path, as_of_s, protected_windows=protected_windows)
 
     if markets_path is None or quant_path is None:
         raise CalibrationInputError(
@@ -887,14 +943,25 @@ def load_joined_observations(
             )
 
     if _duckdb is not None and markets_path.suffix.lower() == ".parquet" and quant_path.suffix.lower() == ".parquet":
-        return _load_via_duckdb_join(markets_path, quant_path, None, as_of_s)
+        return _load_via_duckdb_join(markets_path, quant_path, None, as_of_s, protected_windows=protected_windows)
 
-    markets_rows, m_engine = _read_table_rows(markets_path, "markets")
     quant_rows, q_engine = _read_table_rows(quant_path, "quant")
-    if not markets_rows:
-        raise CalibrationInputError("empty_markets_table", f"Fail-closed: markets table is empty: {markets_path}")
     if not quant_rows:
         raise CalibrationInputError("empty_quant_table", f"Fail-closed: quant table is empty: {quant_path}")
+
+    # Pre-materialization boundary check: verify quant slice timestamps BEFORE reading or joining markets.
+    if protected_windows:
+        raw_ts_values: list[Any] = []
+        for row in quant_rows:
+            lower = {k.lower(): v for k, v in row.items()}
+            ts_raw = lower.get("timestamp") if lower.get("timestamp") is not None else (lower.get("timestamp_utc") or lower.get("ts"))
+            if ts_raw is not None:
+                raw_ts_values.append(ts_raw)
+        _preflight_quant_timestamps_against_windows(raw_ts_values, protected_windows)
+
+    markets_rows, m_engine = _read_table_rows(markets_path, "markets")
+    if not markets_rows:
+        raise CalibrationInputError("empty_markets_table", f"Fail-closed: markets table is empty: {markets_path}")
 
     markets_by_id: dict[str, dict[str, Any]] = {}
     for row in markets_rows:
@@ -1000,14 +1067,13 @@ def load_joined_observations(
     return observations, provenance
 
 
-def verify_protected_window_boundary(
+def verify_protected_window_boundary_metadata(
     boundary_path: Path,
-    observations: Sequence[TradeObservation],
     *,
     dataset_family: str = SII_DATASET_FAMILY,
     now_s: float | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed verifier matching MondayV3 `monday.protected_window_boundary.v1` contract."""
+    """Fail-closed metadata & integrity verifier for MondayV3 `monday.protected_window_boundary.v1` BEFORE reading data."""
     if not boundary_path.exists() or not boundary_path.is_file():
         raise BoundaryViolationError("missing_boundary_file", f"Boundary JSON file not found: {boundary_path}")
     try:
@@ -1062,31 +1128,56 @@ def verify_protected_window_boundary(
     if props.get("boundaryIntegrityDigest") != expected_digest:
         raise BoundaryViolationError("boundary_integrity_digest_mismatch", "Boundary SHA-256 digest mismatch")
 
-    if not observations:
-        return {"verified": True, "checkedWindowCount": len(windows), "boundaryIntegrityDigest": expected_digest}
-
-    obs_min_s = min(o.timestamp_s for o in observations)
-    obs_max_s = max(o.timestamp_s for o in observations)
+    parsed_windows: list[dict[str, Any]] = []
     for w in windows:
         w_from_s, _ = parse_utc_timestamp(w["rangeFrom"])
         w_to_s, _ = parse_utc_timestamp(w["rangeTo"])
         purge_s = max(int(w.get("purgeGapSeconds", MIN_PURGE_GAP_SECONDS)), MIN_PURGE_GAP_SECONDS)
-        if obs_min_s <= w_to_s and obs_max_s >= w_from_s:
-            raise BoundaryViolationError(
-                "protected_window_temporal_overlap",
-                f"Observations overlap protected window '{w.get('windowId')}' [{w['rangeFrom']} .. {w['rangeTo']}]",
-            )
-        gap_s = (obs_min_s - w_to_s) if obs_min_s > w_to_s else (w_from_s - obs_max_s)
-        if gap_s < purge_s:
-            raise BoundaryViolationError(
-                "protected_window_purge_gap_violation",
-                f"Observations violate {purge_s}s purge gap around protected window '{w.get('windowId')}' (actual gap {int(gap_s)}s)",
-            )
+        parsed_windows.append({
+            "windowId": w.get("windowId"),
+            "rangeFrom": w["rangeFrom"],
+            "rangeTo": w["rangeTo"],
+            "from_s": w_from_s,
+            "to_s": w_to_s,
+            "purge_s": purge_s,
+        })
 
     return {
         "verified": True,
-        "checkedWindowCount": len(windows),
+        "checkedWindowCount": len(parsed_windows),
         "boundaryIntegrityDigest": expected_digest,
+        "parsedWindows": parsed_windows,
+    }
+
+
+def verify_protected_window_boundary(
+    boundary_path: Path,
+    observations: Sequence[TradeObservation],
+    *,
+    dataset_family: str = SII_DATASET_FAMILY,
+    now_s: float | None = None,
+) -> dict[str, Any]:
+    """Fail-closed verifier matching MondayV3 `monday.protected_window_boundary.v1` contract."""
+    meta = verify_protected_window_boundary_metadata(
+        boundary_path,
+        dataset_family=dataset_family,
+        now_s=now_s,
+    )
+    parsed_windows = meta["parsedWindows"]
+    if not observations:
+        return {
+            "verified": True,
+            "checkedWindowCount": meta["checkedWindowCount"],
+            "boundaryIntegrityDigest": meta["boundaryIntegrityDigest"],
+        }
+
+    for obs in observations:
+        _assert_timestamp_outside_protected_windows(obs.timestamp_s, parsed_windows)
+
+    return {
+        "verified": True,
+        "checkedWindowCount": meta["checkedWindowCount"],
+        "boundaryIntegrityDigest": meta["boundaryIntegrityDigest"],
     }
 
 
@@ -1110,11 +1201,21 @@ def run_calibration_study(
     min_trades_for_conclusion: int = DEFAULT_MIN_TRADES_FOR_CONCLUSION,
 ) -> dict[str, Any]:
     """Runs the complete offline Polymarket FLB calibration study and returns a MondayV3 JSON artifact."""
+    # Mandatory Monday-authorized boundary verification BEFORE loading or joining any data files.
+    if boundary_path is None:
+        raise BoundaryViolationError(
+            "missing_boundary_projection",
+            "Fail-closed: Monday-authorized ProtectedWindowBoundary JSON (--boundary-json) is required before loading study rows",
+        )
+    boundary_meta = verify_protected_window_boundary_metadata(boundary_path)
+    protected_windows = boundary_meta["parsedWindows"]
+
     observations, provenance = load_joined_observations(
         markets_path=markets_path,
         quant_path=quant_path,
         duckdb_path=duckdb_path,
         as_of_utc=as_of_utc,
+        protected_windows=protected_windows,
     )
     if not observations:
         raise CalibrationInputError(
@@ -1122,9 +1223,14 @@ def run_calibration_study(
             "Fail-closed: zero eligible resolved trades found after joining markets and quant",
         )
 
-    boundary_status: dict[str, Any] = {"verified": False, "mode": "unprovided"}
-    if boundary_path is not None:
-        boundary_status = verify_protected_window_boundary(boundary_path, observations)
+    # Defense-in-depth post-join verification against the same verified boundary.
+    for obs in observations:
+        _assert_timestamp_outside_protected_windows(obs.timestamp_s, protected_windows)
+    boundary_status: dict[str, Any] = {
+        "verified": True,
+        "checkedWindowCount": boundary_meta["checkedWindowCount"],
+        "boundaryIntegrityDigest": boundary_meta["boundaryIntegrityDigest"],
+    }
 
     # Sort deterministically for canonical reproducibility
     observations = sorted(observations, key=lambda o: (o.timestamp_s, o.market_id, o.price))
@@ -1205,9 +1311,14 @@ def run_calibration_study(
         coherence_tol=coherence_tol,
     )
 
+    negrisk_coherent = not bool(negrisk_coherence.get("requiresSimplexRenormalization", False))
     if overall["tradeCount"] < min_trades_for_conclusion:
         conclusion = "inconclusive"
-    elif overall["brierAdvantagePageClemen"] > 0.0 and overall["annualizedExcessReturnBps"] > 0.0:
+    elif (
+        overall["brierAdvantagePageClemen"] > 0.0
+        and overall["annualizedExcessReturnBps"] > 0.0
+        and negrisk_coherent
+    ):
         conclusion = "meets_objectives"
     else:
         conclusion = "does_not_meet"
@@ -1328,12 +1439,13 @@ def run_calibration_study(
             "venueFeeBps": round(overall["meanV2FeeBps"], 6),
             "networkFeeBps": 0.0,
             "slippageBps": 0.0,
-            "financingBps": round(risk_free_rate * 10_000.0, 6),
+            "financingBps": 0.0,
             "totalCostBps": round(overall["meanV2FeeBps"], 6),
             "coverage": "partial",
             "unverifiedNotes": (
-                "SII on-chain fills include Polymarket V2 fee f*p*(1-p) and risk-free capital hurdle r_f, "
-                "but exclude CLOB L2 spread/queue slippage (SII-NO-L2-QUOTES)."
+                "SII on-chain fills include Polymarket V2 fee f*p*(1-p) in costBreakdown "
+                "(annualized risk-free hurdle r_f is tracked in predictionMetrics), "
+                "and exclude CLOB L2 spread/queue slippage (SII-NO-L2-QUOTES)."
             ),
         },
         "predictionMetrics": prediction_metrics_spec,
@@ -1379,7 +1491,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--markets", type=Path, default=None, help="Path to SII markets.parquet (or CSV/JSONL sample)")
     p.add_argument("--quant", type=Path, default=None, help="Path to SII quant.parquet (or CSV/JSONL sample)")
     p.add_argument("--duckdb", type=Path, default=None, help="Optional DuckDB file containing markets and quant tables")
-    p.add_argument("--boundary-json", type=Path, default=None, help="Optional MondayV3 ProtectedWindowBoundary JSON file")
+    p.add_argument("--boundary-json", type=Path, default=None, help="Required Monday-authorized ProtectedWindowBoundary JSON file (fail-closed if omitted)")
     p.add_argument("--as-of", type=str, default=None, help="Optional strict ISO-8601 UTC PIT cutoff")
     p.add_argument("--delta", type=float, default=DEFAULT_DELTA, help="Page & Clemen delta parameter (default: 0.94)")
     p.add_argument("--gamma", type=float, default=DEFAULT_GAMMA, help="Page & Clemen gamma parameter (default: 0.80)")

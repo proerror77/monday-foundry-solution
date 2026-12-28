@@ -155,10 +155,10 @@ def _normalize_outcome_leg(
         if t2 is not None and str(token_id) == str(t2):
             return "DN_NO"
 
-    label = str(raw_outcome or "").strip().lower()
-    if label in ("yes", "up", "token1", "1", "true", "outcome1", "long", "over"):
+    label = "" if raw_outcome is None else str(raw_outcome).strip().lower()
+    if label in ("yes", "up", "token1", "1", "1.0", "true", "outcome1", "long", "over"):
         return "UP_YES"
-    if label in ("no", "down", "dn", "token2", "0", "false", "outcome2", "short", "under"):
+    if label in ("no", "down", "dn", "token2", "0", "0.0", "false", "outcome2", "short", "under"):
         return "DN_NO"
     return "UNKNOWN"
 

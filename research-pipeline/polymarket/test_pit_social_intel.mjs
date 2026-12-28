@@ -96,11 +96,28 @@ function makeAttributedEvidence() {
 }
 
 test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and historical backfill attempts fail-closed', () => {
+  // 0. Default wall-clock check when nowUtc is omitted: historical captureUtc MUST be rejected fail-closed!
+  assert.throws(
+    () => assertPitForwardOnlyGuard({
+      market: makeActiveMarket(),
+      captureUtc: '2025-01-01T00:00:00.000Z',
+    }),
+    (err) => err instanceof PitAntiLookaheadError && err.code === 'HISTORICAL_BACKFILL_FORBIDDEN',
+  );
+  assert.throws(
+    () => assertPitForwardOnlyGuard({
+      market: makeActiveMarket({ endDateUtc: '2100-01-01T00:00:00.000Z' }),
+      captureUtc: '2099-01-01T00:00:00.000Z',
+    }),
+    (err) => err instanceof PitAntiLookaheadError && err.code === 'CLOCK_SKEW_VIOLATION',
+  );
+
   // 1. Resolved market with resolvedAtUtc
   assert.throws(
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ resolvedAtUtc: '2026-12-20T00:00:00.000Z' }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'MARKET_ALREADY_RESOLVED',
   );
@@ -111,6 +128,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
       () => assertPitForwardOnlyGuard({
         market: makeActiveMarket({ status: badStatus }),
         captureUtc: CAPTURE_UTC,
+        nowUtc: CAPTURE_UTC,
       }),
       (err) => err instanceof PitAntiLookaheadError && err.code === 'MARKET_NOT_ACTIVE',
       `expected status=${badStatus} to be rejected`,
@@ -122,6 +140,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ closed: true }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'MARKET_ALREADY_RESOLVED',
   );
@@ -131,6 +150,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ endDateUtc: CAPTURE_UTC }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'MARKET_END_DATE_PASSED',
   );
@@ -138,6 +158,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ endDateUtc: '2026-12-27T23:59:59.000Z' }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'MARKET_END_DATE_PASSED',
   );
@@ -148,6 +169,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
       () => assertPitForwardOnlyGuard({
         market: makeActiveMarket(),
         captureUtc: CAPTURE_UTC,
+        nowUtc: CAPTURE_UTC,
         mode: badMode,
       }),
       (err) => err instanceof PitAntiLookaheadError && err.code === 'HISTORICAL_BACKFILL_FORBIDDEN',
@@ -159,6 +181,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       asOfUtc: '2026-12-28T11:50:00.000Z', // 600s behind > 300s skew
       maxSkewSeconds: 300,
     }),
@@ -181,6 +204,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       maxSkewSeconds: 86_400 * 30,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'INVALID_SKEW_BOUND',
@@ -191,6 +215,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ endDateUtc: '2027-02-30T00:00:00Z' }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'INVALID_TIMESTAMP',
   );
@@ -198,6 +223,7 @@ test('PIT anti-lookahead guard rejects resolved, closed, past-endDate, and histo
     () => assertPitForwardOnlyGuard({
       market: makeActiveMarket({ endDateUtc: '2027-03-19 18:00:00' }),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof PitAntiLookaheadError && err.code === 'INVALID_TIMESTAMP',
   );
@@ -210,6 +236,7 @@ test('executable: false is strictly enforced and cannot be bypassed via options 
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       executable: true,
     }),
     (err) => err instanceof ExecutionAirgapViolationError && err.code === 'EXECUTABLE_TRUE_FORBIDDEN',
@@ -221,6 +248,7 @@ test('executable: false is strictly enforced and cannot be bypassed via options 
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       opportunityOptions: { executable: true },
     }),
     (err) => err instanceof ExecutionAirgapViolationError && err.code === 'EXECUTABLE_TRUE_FORBIDDEN',
@@ -232,6 +260,7 @@ test('executable: false is strictly enforced and cannot be bypassed via options 
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       opportunityOptions: { opportunityOverrides: { executable: true } },
     }),
     (err) => err instanceof ExecutionAirgapViolationError && err.code === 'EXECUTABLE_TRUE_FORBIDDEN',
@@ -242,6 +271,7 @@ test('executable: false is strictly enforced and cannot be bypassed via options 
     market: makeActiveMarket(),
     rawEvidence: makeAttributedEvidence(),
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 80, depthUsd: 2500 },
   });
   assert.equal(bundle.executable, false);
@@ -274,12 +304,14 @@ test('deterministic canonical SHA-256 evidenceDigest and immutable knownAt = cap
     market: makeActiveMarket(),
     rawEvidence: evidence,
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 70, depthUsd: 3000 },
   });
   const bundleB = buildPitSocialIntelBundle({
     market: makeActiveMarket({ endDateUtc: '2027-03-19T18:00:00+00:00' }),
     rawEvidence: reorderedEvidence,
     captureUtc: '2026-12-28T12:00:00+00:00',
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 70, depthUsd: 3000 },
   });
 
@@ -316,6 +348,7 @@ test('deterministic canonical SHA-256 evidenceDigest and immutable knownAt = cap
       market: makeActiveMarket(),
       rawEvidence: evidence,
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       opportunityOptions: { horizonKind: 'sub_second' },
     }),
     /horizonKind must be one of multi_day, until_resolution/,
@@ -403,6 +436,7 @@ test('inline source attribution validation rejects missing fields, future timest
       rawEvidence: makeAttributedEvidence(),
       quantitativeClaims: [{ claimId: 'c1', metric: 'ois_cut_prob', value: 0.48, sourceId: 'unknown:999' }],
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof SourceAttributionError && err.code === 'UNATTRIBUTED_CLAIM',
   );
@@ -421,6 +455,7 @@ test('inline source attribution validation rejects missing fields, future timest
       },
     ],
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 75, depthUsd: 4000 },
   });
   assert.equal(withClaim.quantitativeClaims.length, 1);
@@ -434,6 +469,7 @@ test('inline source attribution validation rejects missing fields, future timest
       market: makeActiveMarket(),
       rawEvidence: [{ ...validItem, x_bearer_token: 'Bearer super-secret-token-value' }],
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
     }),
     (err) => err instanceof SourceAttributionError && err.code === 'SECRET_LEAK_DETECTED',
   );
@@ -503,6 +539,7 @@ test('last30days JSON output normalization works cleanly across Reddit, X, YouTu
     market: makeActiveMarket(),
     rawEvidence: last30daysRaw,
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 60, depthUsd: 5000 },
   });
   assert.deepEqual(bundle.signalSummary.distinctPlatforms, ['hackernews', 'polymarket', 'reddit', 'x', 'youtube']);
@@ -541,6 +578,7 @@ test('Red-Team riskCritique veto and sharp social-vs-odds conflict emit valid Mo
       },
     ],
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 420, depthUsd: 80 },
     redTeamInput: {
       counterThesis: 'Informed insiders are selling YES into retail X hype.',
@@ -604,6 +642,7 @@ test('Red-Team riskCritique veto and sharp social-vs-odds conflict emit valid Mo
       },
     ],
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 70, depthUsd: 5000 },
   });
 
@@ -638,6 +677,7 @@ test('snapshot persistence rejects git repository paths and persists idempotentl
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       outputDir: join(THIS_DIR, 'forbidden-snapshot-dir'),
     }),
     (err) => err instanceof PersistenceBoundaryError && err.code === 'GIT_REPO_PERSISTENCE_FORBIDDEN',
@@ -650,6 +690,7 @@ test('snapshot persistence rejects git repository paths and persists idempotentl
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       marketMicrostructure: { spreadBps: 80, depthUsd: 3000 },
       outputDir: extDir,
     });
@@ -667,6 +708,7 @@ test('snapshot persistence rejects git repository paths and persists idempotentl
       market: makeActiveMarket(),
       rawEvidence: makeAttributedEvidence(),
       captureUtc: CAPTURE_UTC,
+      nowUtc: CAPTURE_UTC,
       marketMicrostructure: { spreadBps: 80, depthUsd: 3000 },
       outputDir: extDir,
     });
@@ -726,6 +768,7 @@ test('emitted Opportunity, ForecastAssessmentSpec, and OpenOperationalReview pay
     market: makeActiveMarket(),
     rawEvidence: makeAttributedEvidence(),
     captureUtc: CAPTURE_UTC,
+    nowUtc: CAPTURE_UTC,
     marketMicrostructure: { spreadBps: 400, depthUsd: 50 },
   });
 

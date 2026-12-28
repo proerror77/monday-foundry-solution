@@ -409,14 +409,41 @@ class TestSiiCalibrationStudy(unittest.TestCase):
 
     def test_fail_closed_on_missing_files_and_cli_exit_code(self) -> None:
         with tempfile.TemporaryDirectory(prefix="monday-pm-missing-") as tmp:
-            missing_m = Path(tmp) / "does_not_exist_markets.parquet"
-            missing_q = Path(tmp) / "does_not_exist_quant.parquet"
+            tmp_dir = Path(tmp)
+            missing_m = tmp_dir / "does_not_exist_markets.parquet"
+            missing_q = tmp_dir / "does_not_exist_quant.parquet"
+            b_valid = _build_test_boundary_json(tmp_dir / "b_valid.json")
 
-            with self.assertRaises(study.CalibrationInputError) as ctx:
+            # Omitting boundary_path fails closed BEFORE touching any data files
+            with self.assertRaises(study.BoundaryViolationError) as ctx_no_b:
                 study.run_calibration_study(markets_path=missing_m, quant_path=missing_q)
+            self.assertEqual(ctx_no_b.exception.error_code, "missing_boundary_projection")
+
+            # With valid boundary_path, missing input files fail closed
+            with self.assertRaises(study.CalibrationInputError) as ctx:
+                study.run_calibration_study(markets_path=missing_m, quant_path=missing_q, boundary_path=b_valid)
             self.assertEqual(ctx.exception.error_code, "missing_input_file")
 
-            # Verify CLI fails closed with non-zero exit code 2 and machine-readable error JSON
+            # Verify CLI fails closed on missing --boundary-json (exit code 2)
+            proc_no_b = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve().parent / "sii_calibration_study.py"),
+                    "--markets",
+                    str(missing_m),
+                    "--quant",
+                    str(missing_q),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_no_b.returncode, 2)
+            err_no_b = json.loads(proc_no_b.stderr.strip())
+            self.assertEqual(err_no_b["ok"], False)
+            self.assertEqual(err_no_b["errorCode"], "missing_boundary_projection")
+
+            # Verify CLI fails closed on missing input files with valid --boundary-json
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -425,6 +452,8 @@ class TestSiiCalibrationStudy(unittest.TestCase):
                     str(missing_m),
                     "--quant",
                     str(missing_q),
+                    "--boundary-json",
+                    str(b_valid),
                 ],
                 capture_output=True,
                 text=True,
@@ -439,9 +468,9 @@ class TestSiiCalibrationStudy(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="monday-pm-boundary-") as tmp:
             tmp_dir = Path(tmp)
             # Write CSV fixture with a trade inside Sep 2026 protected window
-            m_path = tmp_dir / "markets.csv"
-            q_path = tmp_dir / "quant.csv"
-            with m_path.open("w", encoding="utf-8", newline="") as fh:
+            m_sep_path = tmp_dir / "markets_sep.csv"
+            q_sep_path = tmp_dir / "quant_sep.csv"
+            with m_sep_path.open("w", encoding="utf-8", newline="") as fh:
                 w = csv.DictWriter(fh, fieldnames=["id", "event_id", "category", "neg_risk", "end_date", "winning_outcome"])
                 w.writeheader()
                 w.writerow({
@@ -452,7 +481,7 @@ class TestSiiCalibrationStudy(unittest.TestCase):
                     "end_date": "2026-09-20T00:00:00Z",
                     "winning_outcome": "YES",
                 })
-            with q_path.open("w", encoding="utf-8", newline="") as fh:
+            with q_sep_path.open("w", encoding="utf-8", newline="") as fh:
                 w = csv.DictWriter(fh, fieldnames=["market_id", "timestamp", "price_token1", "usd_amount"])
                 w.writeheader()
                 w.writerow({
@@ -464,15 +493,33 @@ class TestSiiCalibrationStudy(unittest.TestCase):
 
             b_valid = _build_test_boundary_json(tmp_dir / "b_valid.json")
             with self.assertRaises(study.BoundaryViolationError) as ctx_ov:
-                study.run_calibration_study(markets_path=m_path, quant_path=q_path, boundary_path=b_valid)
+                study.run_calibration_study(markets_path=m_sep_path, quant_path=q_sep_path, boundary_path=b_valid)
             self.assertEqual(ctx_ov.exception.error_code, "protected_window_temporal_overlap")
 
-            # Tampered boundary digest fails closed even on safe July trades
+            # Tampered boundary digest fails closed BEFORE touching input data files
             m_safe, q_safe = _write_fixture_tables(tmp_dir, use_parquet=False)
             b_tampered = _build_test_boundary_json(tmp_dir / "b_tampered.json", tamper_digest=True)
             with self.assertRaises(study.BoundaryViolationError) as ctx_tamp:
-                study.run_calibration_study(markets_path=m_safe, quant_path=q_safe, boundary_path=b_tampered)
+                study.run_calibration_study(
+                    markets_path=tmp_dir / "nonexistent_markets.csv",
+                    quant_path=tmp_dir / "nonexistent_quant.csv",
+                    boundary_path=b_tampered,
+                )
             self.assertEqual(ctx_tamp.exception.error_code, "boundary_integrity_digest_mismatch")
+            with self.assertRaises(study.BoundaryViolationError) as ctx_tamp2:
+                study.run_calibration_study(markets_path=m_safe, quant_path=q_safe, boundary_path=b_tampered)
+            self.assertEqual(ctx_tamp2.exception.error_code, "boundary_integrity_digest_mismatch")
+
+            # Protected-window quant slice fails BEFORE joining corrupt/unreadable markets table
+            bad_markets_never_joined = tmp_dir / "corrupt_markets.csv"
+            bad_markets_never_joined.write_text("unrelated_col\nnot_a_market\n", encoding="utf-8")
+            with self.assertRaises(study.BoundaryViolationError) as ctx_premat:
+                study.run_calibration_study(
+                    markets_path=bad_markets_never_joined,
+                    quant_path=q_sep_path,
+                    boundary_path=b_valid,
+                )
+            self.assertEqual(ctx_premat.exception.error_code, "protected_window_temporal_overlap")
 
             # Expired boundary fails closed
             b_expired = _build_test_boundary_json(tmp_dir / "b_expired.json", expires_at="2026-12-27T01:00:00.000Z")
@@ -546,12 +593,13 @@ class TestSiiCalibrationStudy(unittest.TestCase):
     def test_fail_closed_on_missing_columns_and_no_eligible_trades(self) -> None:
         with tempfile.TemporaryDirectory(prefix="monday-pm-badcols-") as tmp:
             tmp_dir = Path(tmp)
+            b_valid = _build_test_boundary_json(tmp_dir / "b_valid.json")
             bad_m = tmp_dir / "bad_markets.csv"
             bad_q = tmp_dir / "bad_quant.csv"
             bad_m.write_text("foo,bar\n1,2\n", encoding="utf-8")
             bad_q.write_text("market_id,timestamp,price_token1\n1,2026-07-01T00:00:00Z,0.5\n", encoding="utf-8")
             with self.assertRaises(study.CalibrationInputError) as ctx_cols:
-                study.run_calibration_study(markets_path=bad_m, quant_path=bad_q)
+                study.run_calibration_study(markets_path=bad_m, quant_path=bad_q, boundary_path=b_valid)
             self.assertEqual(ctx_cols.exception.error_code, "missing_required_columns")
 
             # All markets unresolved -> fail closed with no_eligible_resolved_trades
@@ -561,12 +609,12 @@ class TestSiiCalibrationStudy(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(study.CalibrationInputError) as ctx_empty:
-                study.run_calibration_study(markets_path=unres_m, quant_path=bad_q)
+                study.run_calibration_study(markets_path=unres_m, quant_path=bad_q, boundary_path=b_valid)
             self.assertEqual(ctx_empty.exception.error_code, "no_eligible_resolved_trades")
 
-            # Missing both --duckdb and --markets/--quant -> missing_input_arguments
+            # Missing both --duckdb and --markets/--quant (with valid boundary) -> missing_input_arguments
             with self.assertRaises(study.CalibrationInputError) as ctx_args:
-                study.run_calibration_study()
+                study.run_calibration_study(boundary_path=b_valid)
             self.assertEqual(ctx_args.exception.error_code, "missing_input_arguments")
 
     def test_mean_net_bps_has_no_double_division_and_prediction_metrics_matches_spec(self) -> None:
@@ -603,9 +651,11 @@ class TestSiiCalibrationStudy(unittest.TestCase):
                         "usd_amount": "100.0",
                     })
 
+            b_valid = _build_test_boundary_json(tmp_dir / "b_valid.json")
             art = study.run_calibration_study(
                 markets_path=m_path,
                 quant_path=q_path,
+                boundary_path=b_valid,
                 fee_rate=0.02,
                 risk_free_rate=0.045,
                 known_at_utc="2026-12-28T00:00:00.000Z",
@@ -617,7 +667,60 @@ class TestSiiCalibrationStudy(unittest.TestCase):
             self.assertAlmostEqual(ev["metrics"]["meanNetBps"], expected_bps, places=4)
             self.assertEqual(ev["predictionMetrics"]["sampleCount"], 10)
             self.assertAlmostEqual(ev["predictionMetrics"]["riskFreeRatePct"], 4.5, places=6)
+            self.assertEqual(ev["costBreakdown"]["financingBps"], 0.0)
+            self.assertAlmostEqual(ev["costBreakdown"]["totalCostBps"], ev["costBreakdown"]["venueFeeBps"], places=6)
             self.assertLessEqual(len(ev["predictionMetricsJson"]), 32768)
+
+    def test_incoherent_negrisk_blocks_meets_objectives_conclusion(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="monday-pm-negrisk-gate-") as tmp:
+            tmp_dir = Path(tmp)
+            b_valid = _build_test_boundary_json(tmp_dir / "b_valid.json")
+            m_path = tmp_dir / "markets.csv"
+            q_path = tmp_dir / "quant.csv"
+            base_ts = dt.datetime(2026, 7, 10, 0, 0, 0, tzinfo=dt.timezone.utc)
+            end_ts = (base_ts + dt.timedelta(days=5)).isoformat().replace("+00:00", "Z")
+            ts_str = base_ts.isoformat().replace("+00:00", "Z")
+
+            # 4-outcome NegRisk events repeated 5x (20 trades): market probs [0.80, 0.10, 0.05, 0.05] (sum=1.0),
+            # outcome 0 wins -> positive Brier advantage and positive annualized excess return,
+            # YET univariate Page-Clemen breaks simplex coherence (requiresSimplexRenormalization=True) -> MUST be does_not_meet!
+            probs = [0.80, 0.10, 0.05, 0.05]
+            with m_path.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=["id", "event_id", "category", "neg_risk", "end_date", "winning_outcome"])
+                w.writeheader()
+                for ev_i in range(5):
+                    for leg_i in range(4):
+                        w.writerow({
+                            "id": f"m_{ev_i}_{leg_i}",
+                            "event_id": f"ev_nr_{ev_i}",
+                            "category": "politics",
+                            "neg_risk": "true",
+                            "end_date": end_ts,
+                            "winning_outcome": "YES" if leg_i == 0 else "NO",
+                        })
+            with q_path.open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=["market_id", "timestamp", "price_token1", "usd_amount"])
+                w.writeheader()
+                for ev_i in range(5):
+                    for leg_i, px in enumerate(probs):
+                        w.writerow({
+                            "market_id": f"m_{ev_i}_{leg_i}",
+                            "timestamp": ts_str,
+                            "price_token1": str(px),
+                            "usd_amount": "100.0",
+                        })
+
+            art = study.run_calibration_study(
+                markets_path=m_path,
+                quant_path=q_path,
+                boundary_path=b_valid,
+                min_trades_for_conclusion=10,
+                known_at_utc="2026-12-28T00:00:00.000Z",
+            )
+            self.assertGreater(art["overall"]["brierAdvantagePageClemen"], 0.0)
+            self.assertGreater(art["overall"]["annualizedExcessReturnBps"], 0.0)
+            self.assertTrue(art["negRiskSimplexCoherence"]["requiresSimplexRenormalization"])
+            self.assertEqual(art["evaluationReport"]["conclusion"], "does_not_meet")
 
     def test_cli_end_to_end_csv_output_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="monday-pm-cli-") as tmp:

@@ -236,6 +236,25 @@ class TestPredictionEvalMetrics(unittest.TestCase):
         self.assertRegex(report["evidenceDigest"], SHA256_RE)
         self.assertRegex(report["knownAt"], UTC_TS_RE)
         self.assertRegex(report["metrics"]["netPnl"], SIGNED_DECIMAL_RE)
+        # MondayV3 verifyEvaluationCostIdentityGuard / Query parity:
+        # gross - totalCost == net AND sum(costBreakdown components) == totalCost (nonzero r_f stays in predictionMetrics!)
+        cb = report["costBreakdown"]
+        self.assertEqual(cb["coverage"], "complete")
+        self.assertEqual(cb["financingBps"], 0.0)
+        comp_sum = (
+            cb["venueFeeBps"]
+            + cb["networkFeeBps"]
+            + cb["slippageBps"]
+            + cb["financingBps"]
+            + cb["rebalanceAmortizedBps"]
+        )
+        self.assertAlmostEqual(comp_sum, cb["totalCostBps"], places=8)
+        self.assertAlmostEqual(
+            report["metrics"]["grossReturnBps"] - cb["totalCostBps"],
+            report["metrics"]["netReturnBps"],
+            places=8,
+        )
+        self.assertAlmostEqual(report["metrics"]["realizedSlippageBps"], cb["slippageBps"], places=8)
         # Verify predictionMetrics strictly matches MondayV3 v3.12.0 PredictionMetricsSpec scalar schema
         expected_spec_keys = {
             "brierScore",
@@ -393,6 +412,31 @@ class TestMakerFillCalibrator(unittest.TestCase):
         with self.assertRaises(ValueError):
             mfc.build_cold_backflow_artifact(cal, mandate_id="gov:mandate:pm-1", executable=True)
 
+    def test_sparse_markout_samples_rejected_even_when_filled_count_exceeds_minimum(self) -> None:
+        # SYNTHETIC TEST FIXTURE — FOR UNIT TESTING ONLY
+        # 100 filled quotes where only 1 has a favorable 60s post-fill reference -> MUST fail closed!
+        sparse = [
+            {
+                "price": 0.50,
+                "side": "BUY",
+                "queue_depth_usd": 200.0,
+                "time_to_expiry_sec": 300.0,
+                "filled": True,
+                "fill_latency_ms": 1000.0,
+                "half_spread_bps": 40.0,
+                "size_usd": 100.0,
+                **({"mid_60s": 0.52} if i == 0 else {}),
+                "timestamp": f"2026-12-20T01:{i % 60:02d}:{i // 60:02d}Z",
+            }
+            for i in range(100)
+        ]
+        cal = mfc.calibrate_maker_fill_model(sparse, min_filled_samples=20, calibrated_at="2026-12-28T02:00:00Z")
+        gate = cal["adverseSelectionGate"]
+        self.assertFalse(gate["passed"])
+        self.assertEqual(gate["verdict"], "reject_insufficient_samples")
+        self.assertEqual(gate["primary_markout_sample_count"], 1)
+        self.assertTrue(any(c.startswith("insufficient_markout_samples_60s:1<20") for c in gate["failed_checks"]))
+
     def test_maker_calibrator_fails_closed_on_missing_file(self) -> None:
         with self.assertRaises(FileNotFoundError):
             mfc.load_quotes_fail_closed("/nonexistent/maker_quotes.parquet")
@@ -532,6 +576,36 @@ class TestWalletReverseEngineer(unittest.TestCase):
         self.assertAlmostEqual(perf["max_drawdown_usd"], 21.5, places=8)
         self.assertAlmostEqual(perf["top1_pnl_share"], 0.60, places=8)
         self.assertIsNotNone(prof["holding_time_distribution"]["median_sec"])
+
+    def test_numeric_zero_and_false_winning_outcomes_reconcile_as_dn_no(self) -> None:
+        # SYNTHETIC TEST FIXTURE — FOR UNIT TESTING ONLY
+        wallet = "0xab12cd34ef567890ab12cd34ef567890ab12cd34"
+        fills = [
+            {"user": wallet, "market_id": "m_zero", "outcome": 1, "side": "BUY", "role": "taker", "price": 0.60, "shares": 100.0, "timestamp": 1766000010},
+        ]
+        for raw_no in (0, False, "0", "No"):
+            markets = [
+                {
+                    "id": "m_zero",
+                    "question": "Numeric zero / boolean false resolution test",
+                    "category": "politics",
+                    "end_date": 1766000500,
+                    "resolved_at": 1766000505,
+                    "winning_outcome": raw_no,
+                }
+            ]
+            prof = wre.profile_trader_behavior(fills, markets, wallet_address=wallet)
+            perf = prof["performance_and_tail_risk"]
+            self.assertEqual(perf["resolved_market_count"], 1, f"raw_no={raw_no!r}")
+            self.assertAlmostEqual(perf["total_realized_pnl_usd"], -60.0, places=8, msg=f"raw_no={raw_no!r}")
+
+        # Also verify raw_outcome=0 / False directly on fill leg normalization -> DN_NO
+        self.assertEqual(wre._normalize_outcome_leg(0, None, None), "DN_NO")
+        self.assertEqual(wre._normalize_outcome_leg(False, None, None), "DN_NO")
+        self.assertEqual(wre._normalize_outcome_leg(0.0, None, None), "DN_NO")
+        self.assertEqual(wre._normalize_outcome_leg(1, None, None), "UP_YES")
+        self.assertEqual(wre._normalize_outcome_leg(True, None, None), "UP_YES")
+        self.assertEqual(wre._normalize_outcome_leg(None, None, None), "UNKNOWN")
 
     def test_replication_similarity_identity_vs_divergence(self) -> None:
         fills, markets = self._build_synthetic_sii_fixtures()

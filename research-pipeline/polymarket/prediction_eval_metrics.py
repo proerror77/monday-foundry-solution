@@ -1040,7 +1040,7 @@ def build_evaluation_report_prediction_metrics(
             "venueFeeBps": float(ret["total_fee_bps"]),
             "networkFeeBps": 0.0,
             "slippageBps": float(ret["total_slippage_bps"]),
-            "financingBps": float(ret["effective_rf_hurdle_bps"]),
+            "financingBps": 0.0,
             "rebalanceAmortizedBps": 0.0,
             "totalCostBps": float(ret["total_fee_bps"] + ret["total_slippage_bps"]),
             "coverage": "complete",

@@ -499,26 +499,25 @@ export function assertPitForwardOnlyGuard({
     );
   }
 
-  const effectiveCaptureRaw = captureUtc ?? nowUtc ?? new Date().toISOString();
+  const effectiveNowRaw = (nowUtc !== undefined && nowUtc !== null) ? nowUtc : new Date().toISOString();
+  const now = parseStrictUtcTimestamp('nowUtc', effectiveNowRaw);
+  const effectiveCaptureRaw = captureUtc ?? now.iso;
   const capture = parseStrictUtcTimestamp('captureUtc', effectiveCaptureRaw);
 
-  if (nowUtc !== undefined && nowUtc !== null) {
-    const now = parseStrictUtcTimestamp('nowUtc', nowUtc);
-    const skewMs = maxSkewSeconds * 1000;
-    if (capture.ms < now.ms - skewMs) {
-      throw new PitAntiLookaheadError(
-        'HISTORICAL_BACKFILL_FORBIDDEN',
-        `captureUtc (${capture.iso}) trails nowUtc (${now.iso}) by more than maxSkewSeconds (${maxSkewSeconds}s); historical backfill is forbidden`,
-        { captureUtc: capture.iso, nowUtc: now.iso, maxSkewSeconds },
-      );
-    }
-    if (capture.ms > now.ms + skewMs) {
-      throw new PitAntiLookaheadError(
-        'CLOCK_SKEW_VIOLATION',
-        `captureUtc (${capture.iso}) exceeds nowUtc (${now.iso}) by more than maxSkewSeconds (${maxSkewSeconds}s)`,
-        { captureUtc: capture.iso, nowUtc: now.iso, maxSkewSeconds },
-      );
-    }
+  const skewMs = maxSkewSeconds * 1000;
+  if (capture.ms < now.ms - skewMs) {
+    throw new PitAntiLookaheadError(
+      'HISTORICAL_BACKFILL_FORBIDDEN',
+      `captureUtc (${capture.iso}) trails nowUtc (${now.iso}) by more than maxSkewSeconds (${maxSkewSeconds}s); historical backfill is forbidden`,
+      { captureUtc: capture.iso, nowUtc: now.iso, maxSkewSeconds },
+    );
+  }
+  if (capture.ms > now.ms + skewMs) {
+    throw new PitAntiLookaheadError(
+      'CLOCK_SKEW_VIOLATION',
+      `captureUtc (${capture.iso}) exceeds nowUtc (${now.iso}) by more than maxSkewSeconds (${maxSkewSeconds}s)`,
+      { captureUtc: capture.iso, nowUtc: now.iso, maxSkewSeconds },
+    );
   }
 
   let asOf = capture;
