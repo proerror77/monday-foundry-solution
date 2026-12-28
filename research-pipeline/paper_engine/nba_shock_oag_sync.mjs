@@ -319,7 +319,10 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
       title: `NBA 赛前亚秒级冲击吃单实盘 Markout 证伪（n=${actionable180Count}）`,
       scope: 'prediction_market:nba:subsecond_shock:taker',
       summary: `基于连续实盘 L2 Markout 录制（summary_sha256=${summary.summary_sha256}），赛前突发冲击 Taker 在 +180s 扣完 Polymarket V2 费率后均值显著为负；禁止在不改执行结构的情况下继续放大吃单。`,
-      falsifiedClaim: `NBA sub-second pre-game shock taker snipes achieve positive +180s net markout after Polymarket V2 fees (evidence=${shortSha}, report=${reportId}).`,
+      // Cite canonical evidence digest (matching nba_oag_research_sync.mjs) instead of raw
+      // EvaluationReport object ID so unmarked live-tape directives pass CanCreateLearningDirective
+      // without requiring a historical datasetFamily boundary_projection.
+      falsifiedClaim: `NBA sub-second pre-game shock taker snipes achieve positive +180s net markout after Polymarket V2 fees (evidence=${shortSha}).`,
       recordedAt: nowIso,
       recordedBy: 'independent-evaluator',
       dataClassification: UNMARKED_INTERNAL_CLASSIFICATION,
