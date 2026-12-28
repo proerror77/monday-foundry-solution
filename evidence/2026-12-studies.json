@@ -92,7 +92,7 @@
       ],
       "evidence": [
         { "id": "7ed69c4f0b4cb13035aec217c1d490a7bffd869849d08e1c26a273f0876bfcbe", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-27-r28-item212-nonsealed-factor-factory-study.md@06098ff278c4d496724ad9b92deb0df85ae315d0", "committed": true },
-        { "id": "e4cdc32243733f35988cd4f5fc6d503b53a49333cc8c157e17350dc212d05abe", "title": "export_manifest.json", "kind": "manifest", "location": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260830t23-avail20260831t00-item212-20261226T034746Z/export_manifest.json", "committed": false },
+        { "id": "e4cdc32243733f35988cd4f5fc6d503b53a49333cc8c157e17350dc212d05abe", "title": "export_manifest.json", "kind": "manifest", "location": "archive:r28-item212/export_manifest.json", "committed": false },
         { "id": "e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892", "title": "p3-r28-factory-rules.v1.json (canonical frozenRulesDigest, MondayV3 4f1df458 mainline equivalence)", "kind": "manifest", "location": "proerror77/monday-foundry-solution:research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json@4f1df45823298b75307778c7c8a40d5fb95a190a", "committed": false },
         { "id": "eefd64807f77a255fcd719ef06c263c0e2e8b5e94da0501704971a3d07a1bc94", "title": "p3-r28-factor-factory-proof.json", "kind": "verification", "location": "archive:r28-item212/p3-r28-factor-factory-proof.json", "committed": false },
         { "id": "93807f9ec07a4b920d23df3db90d15b3b24de3190a0d67357f3f966d5602ecc5", "title": "arm0_zerofit_xs_ridge model bundle", "kind": "model_bundle", "location": "archive:r28-item212/arm0_zerofit_xs_ridge", "committed": false },

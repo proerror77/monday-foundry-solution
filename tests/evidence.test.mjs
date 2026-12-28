@@ -64,6 +64,29 @@ test('only studies whose reports are merged are committed to this public reposit
   assert.match(readFileSync(new URL('../.gitignore', import.meta.url), 'utf8'), /^evidence\/local\/$/m);
 });
 
+test('r28-item212-nonsealed-factor-factory contains no private cloud URIs, buckets, or host paths', () => {
+  const r28Study = evidence.studies.find(s => s.id === 'r28-item212-nonsealed-factor-factory');
+  assert.ok(r28Study, 'r28-item212-nonsealed-factor-factory must be registered');
+  const serialized = JSON.stringify(r28Study);
+  for (const forbidden of [
+    /\b(?:gs|s3|r2|az|abfs):\/\//i,
+    /storage\.googleapis\.com/i,
+    /monday-oi-research-2026/i,
+    /non-sealed-exports\//i,
+    /r28-bybit-1h-20260601-/i,
+    /(?:\/Users\/|\/home\/|\/opt\/monday-|\/var\/lib\/monday-)/i,
+  ]) assert.doesNotMatch(serialized, forbidden);
+  const uncommitted = r28Study.evidence.filter(item => !item.committed);
+  assert.ok(uncommitted.length > 0);
+  for (const item of uncommitted) {
+    assert.match(item.location, /^(?:archive:r28-item212\/|proerror77\/monday-foundry-solution:)/, item.title);
+  }
+  const manifest = r28Study.evidence.find(item => item.title === 'export_manifest.json');
+  assert.ok(manifest);
+  assert.equal(manifest.id, 'e4cdc32243733f35988cd4f5fc6d503b53a49333cc8c157e17350dc212d05abe');
+  assert.equal(manifest.location, 'archive:r28-item212/export_manifest.json');
+});
+
 test('the committed installation matches its sources', () => {
   for (const [name, bytes] of Object.entries(artifacts()))
     assert.ok(readFileSync(new URL(`../solution/${name}`, import.meta.url)).equals(bytes), `solution/${name} is stale; run npm run build`);
