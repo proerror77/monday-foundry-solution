@@ -3434,21 +3434,25 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
   const p4Env = environment('monday-foundry-v3-p4-e2e', 3494, { backups: p4Backups });
   try {
     p4Env.reset({ quiet: true });
-    await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Official in-place upgrade from actual mainline c0fc9db5 (3.19.0 + #191) -> P4 HEAD (42/42 restrictedFunctions 403 probes + pre/post parity across #180/#182/#185/#187/#188/#191 + P4 independent bitemporal asOf)
+    // 1. Genuine unmodified 6-file c0fc9db5 (3.19.0) runtime -> same-Postgres in-place switch to P4 HEAD (zero hybrid package!)
     const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
       env: p4Env,
-      project: p4Env.project,
-      port: p4Env.port,
       unifiedClient,
     });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v1');
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v2');
     assert.equal(upgradeProof.baselineCommit, 'c0fc9db536f20935457c889d46a9d0da6fc794ee');
     assert.equal(upgradeProof.baselineVersion, '3.19.0');
     assert.equal(upgradeProof.baselineDefinitionDigest, 'be088f6855b368f76abf9c5a0d4ee7b1e17ebb938d6becd610cedd42324c3180');
+    assert.equal(upgradeProof.baselineImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
+    assert.equal(upgradeProof.baselinePackageUnmodifiedVerified, true);
+    assert.equal(upgradeProof.preUpgradeLiveImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
+    assert.notEqual(upgradeProof.postUpgradeLiveImplSha256, upgradeProof.preUpgradeLiveImplSha256);
+    assert.notEqual(upgradeProof.postUpgradeRuntimeId, upgradeProof.preUpgradeRuntimeId);
+    assert.equal(upgradeProof.samePostgresContainerVerified, true);
+    assert.ok(upgradeProof.immutableReleaseLedgerCount >= 2);
     assert.equal(upgradeProof.upgradedVersion, '3.19.0');
-    assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
+    assert.equal(upgradeProof.upgradeAction, 'in-place-runtime-switch-same-postgres');
     assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
     assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
     assert.equal(upgradeProof.prePostParityVerified.inspectCexReplayPositiveAndNegative, true);

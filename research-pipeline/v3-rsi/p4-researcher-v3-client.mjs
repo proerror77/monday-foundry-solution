@@ -1,9 +1,9 @@
 // MondayV3 P4 Gate-1 Live-Query Consumer & Synthetic Contract E2E Driver.
 // Strictly synthetic/in-memory Gate-1 only: ZERO real market data reads, ZERO external network I/O.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2468,95 +2468,231 @@ export async function runIsolatedP4Gate1ContractProof({
   };
 }
 
+export const P4_UPGRADE_BASELINE_COMMIT = 'c0fc9db536f20935457c889d46a9d0da6fc794ee';
+export const P4_UPGRADE_BASELINE_VERSION = '3.19.0';
+export const P4_UPGRADE_BASELINE_DEFINITION_DIGEST = 'be088f6855b368f76abf9c5a0d4ee7b1e17ebb938d6becd610cedd42324c3180';
+export const P4_UPGRADE_BASELINE_IMPL_SHA256 = '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18';
+export const EXPECTED_V3_PACKAGE_FILES = Object.freeze([
+  'automate.json',
+  'implementation.mjs',
+  'manifest.json',
+  'mondayv3.package.json',
+  'operations.json',
+  'roles.json',
+]);
+
 /**
- * Official in-place upgrade proof from actual current origin/main (c0fc9db5, MondayV3 3.19.0 + #191)
- * -> P4 HEAD (3.19.0 + P4) on @mdn-foundry/engine 0.20.2 @ 759bfc8, proving 42/42 restrictedFunctions
- * RBAC enforcement (403 unauthorized / 200 authorized) and explicit PRE-UPGRADE vs POST-UPGRADE parity
- * across Research Lab (#180), CEX Replay & ResearchRun (#182/#187), Research Replication (#188),
- * Forward Replication Precommit/Verify (#191), Research Evidence & Decision reassessment (#185),
- * R28 study evidence (#178), Polymarket (3.12.0), AlphaPilot, NBA Shock, P0-P3, and P4's independent bitemporal asOf history.
+ * Extracts ALL 6 unmodified files of a pinned baseline commit's `solution-v3/package/`
+ * directly from git (auto-fetching exact pinned SHA when running inside a `depth=1` shallow
+ * clone, and failing closed loudly if unreachable). NEVER rewrites `manifest.json` and NEVER
+ * copies HEAD's `implementation.mjs` into the baseline package.
+ */
+export function extractUnmodifiedBaselinePackage({
+  repoRoot = resolve(HERE, '../..'),
+  baselineCommit = P4_UPGRADE_BASELINE_COMMIT,
+  destDir,
+  remote = 'origin',
+  fetchIfMissing = true,
+  expectedVersion = baselineCommit === P4_UPGRADE_BASELINE_COMMIT ? P4_UPGRADE_BASELINE_VERSION : null,
+  expectedDefinitionDigest = baselineCommit === P4_UPGRADE_BASELINE_COMMIT ? P4_UPGRADE_BASELINE_DEFINITION_DIGEST : null,
+  expectedImplSha256 = baselineCommit === P4_UPGRADE_BASELINE_COMMIT ? P4_UPGRADE_BASELINE_IMPL_SHA256 : null,
+}) {
+  if (!destDir || typeof destDir !== 'string') {
+    throw new Error('extractUnmodifiedBaselinePackage requires destDir');
+  }
+  if (!/^[a-f0-9]{40}$/.test(baselineCommit)) {
+    throw new Error(`extractUnmodifiedBaselinePackage requires a full 40-hex commit SHA, got: ${baselineCommit}`);
+  }
+  const hasCommit = () => spawnSync(
+    'git',
+    ['-C', repoRoot, 'cat-file', '-e', `${baselineCommit}^{commit}`],
+    { stdio: 'ignore' },
+  ).status === 0;
+
+  let fetchedFromShallowClone = false;
+  if (!hasCommit()) {
+    if (!fetchIfMissing) {
+      throw new Error(`Fail-closed: pinned baseline commit ${baselineCommit} is absent from ${repoRoot} and fetchIfMissing=false`);
+    }
+    const fetchRes = spawnSync(
+      'git',
+      ['-C', repoRoot, 'fetch', '--no-tags', '--depth=1', remote, baselineCommit],
+      { encoding: 'utf8' },
+    );
+    if (fetchRes.status !== 0 || !hasCommit()) {
+      throw new Error(
+        `Fail-closed: unable to fetch pinned baseline commit ${baselineCommit} from ${remote} in ${repoRoot}: ${(fetchRes.stderr || fetchRes.stdout || '').trim()}`,
+      );
+    }
+    fetchedFromShallowClone = true;
+  }
+
+  const treeRes = spawnSync(
+    'git',
+    ['-C', repoRoot, 'ls-tree', '-r', '--name-only', baselineCommit, '--', 'solution-v3/package'],
+    { encoding: 'utf8' },
+  );
+  if (treeRes.status !== 0) {
+    throw new Error(`Fail-closed: git ls-tree failed for ${baselineCommit}: ${(treeRes.stderr || '').trim()}`);
+  }
+  const treeFiles = treeRes.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((p) => p.replace(/^solution-v3\/package\//, ''))
+    .sort();
+  assert.deepEqual(
+    treeFiles,
+    [...EXPECTED_V3_PACKAGE_FILES],
+    `Baseline ${baselineCommit} must contain the exact 6 solution-v3/package files`,
+  );
+
+  mkdirSync(destDir, { recursive: true });
+  const fileDigests = {};
+  for (const fname of treeFiles) {
+    const rawBytes = execFileSync('git', ['-C', repoRoot, 'show', `${baselineCommit}:solution-v3/package/${fname}`], {
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    writeFileSync(join(destDir, fname), rawBytes);
+    fileDigests[fname] = createHash('sha256').update(rawBytes).digest('hex');
+  }
+
+  const manifest = JSON.parse(readFileSync(join(destDir, 'manifest.json'), 'utf8'));
+  const pkg = JSON.parse(readFileSync(join(destDir, 'mondayv3.package.json'), 'utf8'));
+  assert.equal(
+    manifest.definitionDigest,
+    pkg.digest,
+    `Unmodified ${baselineCommit} manifest.definitionDigest must match mondayv3.package.json digest`,
+  );
+  assert.equal(
+    manifest.implementation?.sha256,
+    fileDigests['implementation.mjs'],
+    `Unmodified ${baselineCommit} manifest.implementation.sha256 must match exact extracted implementation.mjs bytes`,
+  );
+  if (expectedVersion) {
+    assert.equal(pkg.version, expectedVersion, `Baseline ${baselineCommit} must be MondayV3 ${expectedVersion}`);
+  }
+  if (expectedDefinitionDigest) {
+    assert.equal(
+      manifest.definitionDigest,
+      expectedDefinitionDigest,
+      `Baseline ${baselineCommit} definitionDigest mismatch`,
+    );
+  }
+  if (expectedImplSha256) {
+    assert.equal(
+      fileDigests['implementation.mjs'],
+      expectedImplSha256,
+      `Baseline ${baselineCommit} unmodified implementation.mjs SHA-256 mismatch`,
+    );
+  }
+
+  return {
+    destDir,
+    baselineCommit,
+    version: pkg.version,
+    definitionDigest: manifest.definitionDigest,
+    implementationSha256: fileDigests['implementation.mjs'],
+    fileDigests,
+    fetchedFromShallowClone,
+  };
+}
+
+/**
+ * Genuine same-Postgres in-place runtime upgrade proof from UNMODIFIED 6-file `c0fc9db5`
+ * (`MondayV3 3.19.0`, `implementation.sha256 = 201c18e9...`) -> UNMODIFIED 6-file P4 HEAD
+ * (`MondayV3 3.19.0 + P4`, `implementation.sha256 != 201c18e9...`) on `@mdn-foundry/engine 0.20.2 @ 759bfc8`.
+ *
+ * ZERO hybrid packages, ZERO manifest rewrites:
+ * 1. Boots the isolated Docker Compose stack (`postgres` + `bootstrap` + `gateway`/`worker`/`indexer`/`edge`)
+ *    baked strictly with all 6 unmodified files extracted from `c0fc9db5`.
+ * 2. Verifies live PRE-UPGRADE container `/app/solution/implementation.mjs` SHA-256 (`201c18e9...`),
+ *    Postgres active release (`definitionDigest = be088f68...`, `preRuntimeId`), `14/14` RBAC,
+ *    seeds synthetic `Study`/`ResearchRun`, and executes all PRE-UPGRADE probes (including genuine
+ *    unmodified `c0fc9db5` `QueryResearchLabIndex({ asOf })`).
+ * 3. Preserves the EXACT SAME isolated Postgres container & volume (`0` DB wipe), rebuilds/replaces
+ *    ONLY the runtime containers with P4 HEAD's unmodified 6-file `solution-v3/package`, verifies live
+ *    POST-UPGRADE container `/app/solution/implementation.mjs` SHA-256 (`!== 201c18e9...`), Postgres
+ *    active release (`postRuntimeId !== preRuntimeId`, release count >= 2, identical Postgres container ID),
+ *    `42/42` RBAC, exact PRE vs POST parity on preserved rows, and independent P4 bitemporal `asOf` HTTP 200.
  */
 export async function runOfficialMainlineToP4UpgradeProof({
   env,
-  project,
-  port,
   unifiedClient,
-  baselineCommit = 'c0fc9db536f20935457c889d46a9d0da6fc794ee',
+  baselineCommit = P4_UPGRADE_BASELINE_COMMIT,
 }) {
   const {
     DEFAULT_V3_PACKAGE_DIR,
-    packApolloV3Release,
-    parseV3InstallArgs,
-    runApolloAdapter,
+    loadBuiltMondayV3Package,
+    verifyRestrictedFunctionsRbac,
   } = await import('../../scripts/install-monday-v3.mjs');
   const { syntheticReplay } = await import('../../solution-v3/tests/cex-replay-fixture.mjs');
 
-  const workDir = mkdtempSync(join(tmpdir(), 'monday-v3-p4-upgrade-'));
-  const baselinePkgDir = join(workDir, 'baseline-319-pkg');
-  const baselinePackDir = join(workDir, 'baseline-319-pack');
-  const p4PackDir = join(workDir, 'p4-head-pack');
-  const targetOrg = 'monday-v3-p4-upgrade';
-  const targetOntology = 'MondayV3P4Upgrade';
-  const targetCustomer = 'monday-p4-upgrade-site';
-  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
+  const repoRoot = resolve(HERE, '../..');
+  const solutionNextRoot = resolve(repoRoot, 'solution-next');
+  const baselineRelPath = `solution-next/p4-baseline-${baselineCommit.slice(0, 8)}-${randomUUID().slice(0, 8)}`;
+  const baselineHostDir = resolve(repoRoot, baselineRelPath);
+  const targetOrg = 'monday';
+  const targetOntology = 'MondayV3';
+
   const psqlSuper = (sql) => execFileSync(
     'docker',
     ['exec', env.inspect('postgres').Id, 'psql', '-U', 'postgres', '-d', 'monday', '-v', 'ON_ERROR_STOP=1', '-qAtX', '-c', sql],
     { encoding: 'utf8' },
   ).trim();
+  const readLiveGatewayImplSha = () => {
+    const res = env.exec(
+      'gateway',
+      'node',
+      '-e',
+      "const c=require('node:crypto'),fs=require('node:fs');console.log(c.createHash('sha256').update(fs.readFileSync('/app/solution/implementation.mjs')).digest('hex'))",
+    );
+    assert.equal(res.status, 0, `gateway impl digest probe failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const readActiveDbRelease = () => {
+    const row = psqlSuper(
+      `SELECT r.definition_digest || '|' || r.runtime_id || '|' || (SELECT count(*) FROM eigos_monday.releases WHERE ontology='${targetOntology}') FROM eigos_monday.ontology o JOIN eigos_monday.releases r ON r.digest=o.release WHERE o.id='${targetOntology}'`,
+    );
+    const [definitionDigest, runtimeId, releaseCountStr] = row.split('|');
+    return { definitionDigest, runtimeId, releaseCount: Number(releaseCountStr) };
+  };
 
   try {
-    execFileSync('mkdir', ['-p', baselinePkgDir, baselinePackDir, p4PackDir]);
-    for (const fname of [
-      'manifest.json',
-      'mondayv3.package.json',
-      'roles.json',
-      'automate.json',
-      'operations.json',
-    ]) {
-      const content = execFileSync('git', ['show', `${baselineCommit}:solution-v3/package/${fname}`], {
-        encoding: 'utf8',
-        maxBuffer: 50 * 1024 * 1024,
-      });
-      writeFileSync(join(baselinePkgDir, fname), content, 'utf8');
-    }
-    const basePkgParsed = JSON.parse(readFileSync(join(baselinePkgDir, 'mondayv3.package.json'), 'utf8'));
-    const rawBaseManifest = JSON.parse(readFileSync(join(baselinePkgDir, 'manifest.json'), 'utf8'));
-    assert.equal(basePkgParsed.version, '3.19.0', `Baseline ${baselineCommit} must be MondayV3 3.19.0`);
-    assert.equal(
-      rawBaseManifest.definitionDigest,
-      basePkgParsed.digest,
-      `Baseline ${baselineCommit} manifest definitionDigest must match mondayv3.package.json digest`,
+    // 0. Extract ALL 6 unmodified files from baselineCommit (depth=1 shallow-clone safe, zero manifest rewrite)
+    const extracted = extractUnmodifiedBaselinePackage({
+      repoRoot,
+      baselineCommit,
+      destDir: baselineHostDir,
+    });
+    const p4Manifest = JSON.parse(readFileSync(resolve(DEFAULT_V3_PACKAGE_DIR, 'manifest.json'), 'utf8'));
+    const p4ImplSha256 = createHash('sha256')
+      .update(readFileSync(resolve(DEFAULT_V3_PACKAGE_DIR, 'implementation.mjs')))
+      .digest('hex');
+    assert.equal(p4Manifest.implementation.sha256, p4ImplSha256, 'HEAD manifest.implementation.sha256 must match built implementation.mjs');
+    assert.notEqual(
+      extracted.implementationSha256,
+      p4ImplSha256,
+      'Unmodified baseline c0fc9db5 implementation.mjs SHA-256 MUST strictly differ from P4 HEAD implementation.mjs SHA-256 (zero hybrid package!)',
     );
-    if (baselineCommit === 'c0fc9db536f20935457c889d46a9d0da6fc794ee') {
-      assert.equal(
-        rawBaseManifest.definitionDigest,
-        'be088f6855b368f76abf9c5a0d4ee7b1e17ebb938d6becd610cedd42324c3180',
-        'Baseline c0fc9db5 manifest definitionDigest must match exact mainline 3.19.0 digest',
-      );
-    }
-    const baselineDefinitionDigest = basePkgParsed.digest;
 
-    // Bind host's compiled implementation.mjs runtimeId while keeping c0fc9db5's exact 3.19.0 definition/roles/operations/automate
-    copyFileSync(resolve(DEFAULT_V3_PACKAGE_DIR, 'implementation.mjs'), join(baselinePkgDir, 'implementation.mjs'));
-    const hostImplSha = createHash('sha256').update(readFileSync(join(baselinePkgDir, 'implementation.mjs'))).digest('hex');
-    const baseManifest = { ...rawBaseManifest, implementation: { file: 'implementation.mjs', sha256: hostImplSha } };
-    writeFileSync(join(baselinePkgDir, 'manifest.json'), JSON.stringify(baseManifest, null, 2) + '\n');
+    // 1. Boot the isolated stack on GENUINE UNMODIFIED 6-file c0fc9db5 (MondayV3 3.19.0) runtime!
+    await env.up({ quiet: true, solution: baselineRelPath });
 
-    // Grant control-plane installation rights on throwaway MondayV3P4Upgrade inside isolated Postgres ONLY
-    const operatorOwner = ownerOf('operator');
-    psqlSuper(`
-      GRANT INSERT, UPDATE ON eigos_monday.ontology, eigos_monday.releases, eigos_monday.bundle_activation_receipts TO monday_runtime;
-      INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
-        ('${operatorOwner}', '${targetOntology}', 'view_definition'),
-        ('${operatorOwner}', '${targetOntology}', 'edit_definition'),
-        ('${operatorOwner}', '${targetOntology}', 'manage_definition'),
-        ('${operatorOwner}', 'MondayV3', 'manage_definition')
-      ON CONFLICT DO NOTHING;
-      UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq') WHERE singleton = true;
-    `);
+    const prePostgresId = env.inspect('postgres').Id;
+    const preLiveGatewayImplSha = readLiveGatewayImplSha();
+    const preDbRelease = readActiveDbRelease();
+    assert.equal(
+      preLiveGatewayImplSha,
+      extracted.implementationSha256,
+      'Live PRE-UPGRADE gateway container must execute unmodified c0fc9db5 implementation.mjs bytes',
+    );
+    assert.equal(
+      preDbRelease.definitionDigest,
+      extracted.definitionDigest,
+      'Live PRE-UPGRADE Postgres active release must match unmodified c0fc9db5 definitionDigest',
+    );
 
-    const opToken = await env.token('operator');
     const principalNames = [
       'operator',
       'research-agent',
@@ -2569,42 +2705,6 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const principalTokens = Object.fromEntries(
       await Promise.all(principalNames.map(async (p) => [p, await env.token(p)])),
     );
-    const tokensFile = join(workDir, 'principal-tokens.json');
-    writeFileSync(tokensFile, JSON.stringify(principalTokens, null, 2), 'utf8');
-
-    // 1. Pack & install actual mainline c0fc9db5 (MondayV3 3.19.0) onto MondayV3P4Upgrade
-    const packedBase = packApolloV3Release({
-      outDir: baselinePackDir,
-      packageDir: baselinePkgDir,
-      sourceSha: baselineCommit,
-      customerId: targetCustomer,
-      organizationId: targetOrg,
-      ontologyId: targetOntology,
-      channel: 'rc',
-    });
-    const baseApplied = await runApolloAdapter(
-      parseV3InstallArgs([
-        '--foundry-url', env.base,
-        '--env-project', project,
-        '--port', String(port),
-        '--org', targetOrg,
-        '--ontology', targetOntology,
-        '--customer', targetCustomer,
-        '--token', opToken,
-        '--principal-tokens-file', tokensFile,
-        '--apply-roles',
-        '--verify-rbac',
-        '--skip-operations',
-        '--apollo-adapter', 'apply', targetCustomer, packedBase.archiveSha256, packedBase.archivePath,
-      ]),
-    );
-    assert.equal(baseApplied.manifest.action, 'install');
-    assert.equal(baseApplied.manifest.solutionVersion, '3.19.0');
-    assert.equal(baseApplied.manifest.verification.ok, true);
-    const baseRbac = baseApplied.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
-    assert.equal(baseRbac.probesExecuted, 14);
-    assert.equal(baseRbac.denied403Verified, 14);
-
     const mk = (p) => unifiedClient({
       baseUrl: env.base,
       token: principalTokens[p],
@@ -2617,7 +2717,28 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const evalClient = mk('independent-evaluator');
     const opClient = mk('operator');
 
-    // 1b. Seed real synthetic Study + ResearchRun on baseline c0fc9db5 (3.19.0) and record PRE-UPGRADE behavior!
+    // Verify PRE-UPGRADE live raw_definition is genuine 3.19.0 with ZERO P4 types
+    const preDef = await opClient.service('raw_definition', {});
+    assert.equal(preDef.version, '3.19.0');
+    assert.equal(
+      (preDef.objectTypes ?? []).some((o) => o.apiName === 'ResearcherVersion'),
+      false,
+      'PRE-UPGRADE genuine c0fc9db5 runtime must NOT contain P4 ResearcherVersion',
+    );
+
+    // Verify PRE-UPGRADE 14/14 restrictedFunctions RBAC against genuine c0fc9db5 runtime
+    const baseLoaded = loadBuiltMondayV3Package(baselineHostDir);
+    const baseRbac = await verifyRestrictedFunctionsRbac({
+      loaded: baseLoaded,
+      opts: { foundryUrl: env.base, org: targetOrg },
+      ontologyId: targetOntology,
+      getPrincipalClient: async (p) => mk(p),
+    });
+    assert.equal(baseRbac.ok, true, `Baseline c0fc9db5 RBAC verification failed: ${JSON.stringify(baseRbac)}`);
+    assert.equal(baseRbac.probesExecuted, 14);
+    assert.equal(baseRbac.denied403Verified, 14);
+
+    // 1b. Seed real synthetic Study + ResearchRun on GENUINE c0fc9db5 (3.19.0) and record PRE-UPGRADE behavior!
     const replayFixture = syntheticReplay('bybit_linear', false, 2);
     await evalClient.apply('RegisterProtectedWindowBoundary', replayFixture.boundary.actionInput);
     await resClient.apply('CreateStudy', replayFixture.studyPayload);
@@ -2634,7 +2755,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const missingReportId = 'src:eval:p4-upgrade-probe-missing';
     const labAsOfProbeTs = '2026-12-28T00:00:00.000Z';
 
-    const probeMainline318Surface = async (phaseLabel) => {
+    const probeMainline319Surface = async (phaseLabel) => {
       const replayPositive = await resClient.call('InspectCexReplay', { runId: replayFixture.run.id });
       const replayNegative = await resClient.call('InspectCexReplay', { runId: missingRunId });
       await assert.rejects(
@@ -2648,7 +2769,6 @@ export async function runOfficialMainlineToP4UpgradeProof({
         (err) => err.status === 403,
         `${phaseLabel}: unauthorized trading-operations-agent must receive HTTP 403 on RequestCexReplay`,
       );
-      // #191 PrecommitForwardReplication (research-agent only) & VerifyForwardReplicationInputs (independent-evaluator only) RBAC checks
       const dummyForwardPrecommit = {
         study: replayFixture.study,
         replicationStudyId: replayFixture.studyId,
@@ -2712,7 +2832,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
       };
     };
 
-    const preUpgrade = await probeMainline318Surface('pre-upgrade-c0fc9db5');
+    const preUpgrade = await probeMainline319Surface('pre-upgrade-genuine-c0fc9db5');
     assert.equal(preUpgrade.replayPositive.runId, replayFixture.run.id);
     assert.equal(preUpgrade.replayPositive.status, 'completed');
     assert.equal(preUpgrade.replayNegative.runId, missingRunId);
@@ -2726,46 +2846,60 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.equal(preUpgrade.replication.feedbackEligible, false);
     assert.equal(preUpgrade.decision.status, 'unavailable');
     assert.equal(preUpgrade.evalReport.status, 'unavailable');
-    assert.ok(preUpgrade.labIndexNoAsOfResTotal >= 1, 'Pre-upgrade QueryResearchLabIndex({}) must see seeded Study');
+    assert.ok(preUpgrade.labIndexNoAsOfResTotal >= 1, 'Pre-upgrade genuine c0fc9db5 QueryResearchLabIndex({}) must see seeded Study');
     assert.equal(preUpgrade.labIndexNoAsOfEvalTotal, preUpgrade.labIndexNoAsOfResTotal);
     assert.equal(
       preUpgrade.labIndexWithAsOf.status,
       409,
-      'Baseline c0fc9db5 QueryResearchLabIndex({ asOf }) empirically returns HTTP 409 on non-bitemporal Study (recorded separately, never masked)',
+      'GENUINE unmodified c0fc9db5 runtime QueryResearchLabIndex({ asOf }) empirically returns HTTP 409 on non-bitemporal Study (recorded separately, never masked)',
     );
     assert.match(preUpgrade.labIndexWithAsOf.error, /bitemporal: true on ObjectType Study/);
 
-    // 2. Pack & activate in-place upgrade to P4 HEAD (3.19.0 + P4) on the same MondayV3P4Upgrade ontology (0 DB wipe!)
-    const packedP4 = packApolloV3Release({
-      outDir: p4PackDir,
-      sourceSha: '0'.repeat(40),
-      customerId: targetCustomer,
-      organizationId: targetOrg,
-      ontologyId: targetOntology,
-      channel: 'rc',
-    });
-    const p4Upgraded = await runApolloAdapter(
-      parseV3InstallArgs([
-        '--foundry-url', env.base,
-        '--env-project', project,
-        '--port', String(port),
-        '--org', targetOrg,
-        '--ontology', targetOntology,
-        '--customer', targetCustomer,
-        '--token', opToken,
-        '--principal-tokens-file', tokensFile,
-        '--activate-upgrade',
-        '--apply-roles',
-        '--verify-rbac',
-        '--skip-operations',
-        '--apollo-adapter', 'apply', targetCustomer, packedP4.archiveSha256, packedP4.archivePath,
-      ]),
+    // 2. TRUE SAME-POSTGRES IN-PLACE RUNTIME SWITCH to P4 HEAD's unmodified 6-file solution-v3/package (0 DB wipe!)
+    await env.up({ quiet: true, solution: 'solution-v3/package' });
+
+    const postPostgresId = env.inspect('postgres').Id;
+    assert.equal(
+      postPostgresId,
+      prePostgresId,
+      'Postgres container ID MUST stay identical across in-place runtime upgrade (0 DB wipe!)',
     );
-    assert.equal(p4Upgraded.manifest.action, 'upgrade-activated');
-    assert.equal(p4Upgraded.manifest.solutionVersion, '3.19.0');
-    assert.equal(p4Upgraded.manifest.verification.ok, true);
-    const p4Rbac = p4Upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
-    assert.equal(p4Rbac.ok, true);
+    const postLiveGatewayImplSha = readLiveGatewayImplSha();
+    const postDbRelease = readActiveDbRelease();
+    assert.equal(
+      postLiveGatewayImplSha,
+      p4ImplSha256,
+      'Live POST-UPGRADE gateway container must execute P4 HEAD unmodified implementation.mjs bytes',
+    );
+    assert.notEqual(
+      postLiveGatewayImplSha,
+      preLiveGatewayImplSha,
+      'Live POST-UPGRADE runtime implementation digest MUST strictly differ from live PRE-UPGRADE c0fc9db5 digest',
+    );
+    assert.equal(
+      postDbRelease.definitionDigest,
+      p4Manifest.definitionDigest,
+      'Live POST-UPGRADE Postgres active release must match P4 HEAD definitionDigest',
+    );
+    assert.notEqual(
+      postDbRelease.runtimeId,
+      preDbRelease.runtimeId,
+      'Live POST-UPGRADE runtime_id MUST strictly differ from PRE-UPGRADE c0fc9db5 runtime_id',
+    );
+    assert.ok(
+      postDbRelease.releaseCount >= 2,
+      `Immutable Postgres release ledger must retain both baseline c0fc9db5 and upgraded P4 releases (found ${postDbRelease.releaseCount})`,
+    );
+
+    // Verify POST-UPGRADE 42/42 restrictedFunctions RBAC against live upgraded P4 runtime
+    const p4Loaded = loadBuiltMondayV3Package(DEFAULT_V3_PACKAGE_DIR);
+    const p4Rbac = await verifyRestrictedFunctionsRbac({
+      loaded: p4Loaded,
+      opts: { foundryUrl: env.base, org: targetOrg },
+      ontologyId: targetOntology,
+      getPrincipalClient: async (p) => mk(p),
+    });
+    assert.equal(p4Rbac.ok, true, `Post-upgrade P4 RBAC verification failed: ${JSON.stringify(p4Rbac)}`);
     assert.equal(p4Rbac.probesExecuted, 42);
     assert.equal(p4Rbac.denied403Verified, 42);
 
@@ -2827,8 +2961,8 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.ok(rvType && rvType.bitemporal === true && !rvType.properties?.statusLedgerJson, 'Upgraded ontology must expose bitemporal ResearcherVersion without statusLedgerJson');
     assert.equal((upgradedDef.linkTypes ?? []).some((l) => l.apiName === 'ResearcherVersionParent'), false, 'Upgraded ontology must not add ResearcherVersionParent link');
 
-    // Re-probe ALL 6 mainline 3.18.0 interfaces POST-UPGRADE and assert exact parity with PRE-UPGRADE!
-    const postUpgrade = await probeMainline318Surface('post-upgrade-p4');
+    // Re-probe ALL 6 mainline 3.19.0 interfaces POST-UPGRADE against preserved Postgres rows and assert exact parity!
+    const postUpgrade = await probeMainline319Surface('post-upgrade-p4');
     assert.deepEqual(postUpgrade.replayPositive, preUpgrade.replayPositive);
     assert.deepEqual(postUpgrade.replayNegative, preUpgrade.replayNegative);
     assert.deepEqual(postUpgrade.compareRuns, preUpgrade.compareRuns);
@@ -2897,12 +3031,22 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.equal(r28EvidencePresent, true, 'R28 Bybit study evidence (#178) must remain intact');
 
     return {
-      schema: 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v1',
+      schema: 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v2',
       baselineCommit,
-      baselineVersion: '3.19.0',
-      baselineDefinitionDigest,
+      baselineVersion: extracted.version,
+      baselineDefinitionDigest: extracted.definitionDigest,
+      baselineImplSha256: extracted.implementationSha256,
+      baselineFileDigests: extracted.fileDigests,
+      baselinePackageUnmodifiedVerified: true,
+      preUpgradeLiveImplSha256: preLiveGatewayImplSha,
+      postUpgradeLiveImplSha256: postLiveGatewayImplSha,
+      preUpgradeRuntimeId: preDbRelease.runtimeId,
+      postUpgradeRuntimeId: postDbRelease.runtimeId,
+      samePostgresContainerVerified: postPostgresId === prePostgresId,
+      immutableReleaseLedgerCount: postDbRelease.releaseCount,
       upgradedVersion: upgradedDef.version,
-      upgradeAction: p4Upgraded.manifest.action,
+      upgradedDefinitionDigest: postDbRelease.definitionDigest,
+      upgradeAction: 'in-place-runtime-switch-same-postgres',
       baselineRbacProbes403: `${baseRbac.denied403Verified}/${baseRbac.probesExecuted}`,
       upgradedRbacProbes403: `${p4Rbac.denied403Verified}/${p4Rbac.probesExecuted}`,
       prePostParityVerified: {
@@ -2926,7 +3070,10 @@ export async function runOfficialMainlineToP4UpgradeProof({
       zeroRegressionsVerified: true,
     };
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(baselineHostDir, { recursive: true, force: true });
+    if (existsSync(solutionNextRoot) && readdirSync(solutionNextRoot).length === 0) {
+      rmSync(solutionNextRoot, { recursive: true, force: true });
+    }
   }
 }
 

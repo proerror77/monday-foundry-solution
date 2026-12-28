@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Fetch pinned MondayV3 3.19.0 upgrade baseline commit
+        run: git fetch --no-tags --depth=1 origin c0fc9db536f20935457c889d46a9d0da6fc794ee
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.22.3

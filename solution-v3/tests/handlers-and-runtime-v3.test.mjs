@@ -14155,3 +14155,110 @@ test('Evaluation purpose never derives independence from a conclusion or a role 
   assert.equal((await run({ markings: ['SEALED_HOLDOUT'] })).status, 'unavailable');
   assert.equal((await run({ splitRef: 'v' }, { markings: ['FOLD_VALIDATION'] })).reason, 'split_unavailable');
 });
+
+test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=1 shallow clone, preserves all 6 unmodified files, and fails closed on unreachable SHA', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const {
+    EXPECTED_V3_PACKAGE_FILES,
+    extractUnmodifiedBaselinePackage,
+  } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
+
+  const scratch = mkdtempSync(join(tmpdir(), 'p4-shallow-unit-'));
+  const originRepo = join(scratch, 'origin-repo');
+  const shallowRepo = join(scratch, 'shallow-depth1');
+  const outDir = join(scratch, 'extracted-baseline');
+  const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  }).trim();
+
+  try {
+    mkdirSync(join(originRepo, 'solution-v3', 'package'), { recursive: true });
+    git(originRepo, ['init', '-b', 'main']);
+    const baseImplBytes = Buffer.from('// baseline 3.19.0 unmodified implementation bytes\nexport function register() { return { handlers: new Map() }; }\n');
+    const baseImplSha = createHash('sha256').update(baseImplBytes).digest('hex');
+    const baseDefDigest = '1'.repeat(64);
+    const baseManifestStr = JSON.stringify({
+      format: 'ontology-installation-v1',
+      definition: 'mondayv3.package.json',
+      definitionDigest: baseDefDigest,
+      implementation: { file: 'implementation.mjs', sha256: baseImplSha },
+    }, null, 2) + '\n';
+    const baseFiles = {
+      'automate.json': '[]\n',
+      'implementation.mjs': baseImplBytes,
+      'manifest.json': baseManifestStr,
+      'mondayv3.package.json': JSON.stringify({ version: '3.19.0', digest: baseDefDigest }) + '\n',
+      'operations.json': '{}\n',
+      'roles.json': '{"principals":{},"restrictedFunctions":{}}\n',
+    };
+    for (const [k, v] of Object.entries(baseFiles)) {
+      writeFileSync(join(originRepo, 'solution-v3', 'package', k), v);
+    }
+    git(originRepo, ['add', '.']);
+    git(originRepo, ['commit', '-m', 'baseline 3.19.0 unmodified']);
+    const baselineSha = git(originRepo, ['rev-parse', 'HEAD']);
+
+    // Commit 2 modifies implementation.mjs & manifest.json so HEAD differs from baseline
+    const headImplBytes = Buffer.from('// head P4 implementation bytes (distinct from baseline)\nexport function register() { return { handlers: new Map() }; }\n');
+    const headImplSha = createHash('sha256').update(headImplBytes).digest('hex');
+    const headDefDigest = '2'.repeat(64);
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'implementation.mjs'), headImplBytes);
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.19.0', digest: headDefDigest }) + '\n');
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'manifest.json'), JSON.stringify({
+      format: 'ontology-installation-v1',
+      definition: 'mondayv3.package.json',
+      definitionDigest: headDefDigest,
+      implementation: { file: 'implementation.mjs', sha256: headImplSha },
+    }, null, 2) + '\n');
+    git(originRepo, ['add', '.']);
+    git(originRepo, ['commit', '-m', 'head P4']);
+
+    // Clone with --depth=1 --no-local (reproducing CI shallow clone where baselineSha is absent!)
+    execFileSync('git', ['clone', '--quiet', '--depth=1', '--no-local', `file://${originRepo}`, shallowRepo]);
+    assert.equal(Number(git(shallowRepo, ['rev-list', '--count', 'HEAD'])), 1, 'Shallow clone must start with depth=1');
+    assert.notEqual(
+      spawnSync('git', ['-C', shallowRepo, 'cat-file', '-e', `${baselineSha}^{commit}`], { stdio: 'ignore' }).status,
+      0,
+      'Baseline commit must initially be absent from depth=1 shallow clone',
+    );
+
+    const extracted = extractUnmodifiedBaselinePackage({
+      repoRoot: shallowRepo,
+      baselineCommit: baselineSha,
+      destDir: outDir,
+      expectedVersion: '3.19.0',
+      expectedDefinitionDigest: baseDefDigest,
+      expectedImplSha256: baseImplSha,
+    });
+    assert.equal(extracted.fetchedFromShallowClone, true);
+    assert.equal(extracted.definitionDigest, baseDefDigest);
+    assert.equal(extracted.implementationSha256, baseImplSha);
+    assert.notEqual(extracted.implementationSha256, headImplSha);
+    assert.deepEqual(Object.keys(extracted.fileDigests).sort(), [...EXPECTED_V3_PACKAGE_FILES]);
+    assert.equal(readFileSync(join(outDir, 'manifest.json'), 'utf8'), baseManifestStr, 'manifest.json must be extracted byte-for-byte unmodified');
+    assert.deepEqual(readFileSync(join(outDir, 'implementation.mjs')), baseImplBytes, 'implementation.mjs must be extracted byte-for-byte unmodified');
+
+    // Fail-closed: unreachable 40-hex commit SHA MUST throw loudly (never skip, never fall back to HEAD!)
+    assert.throws(
+      () => extractUnmodifiedBaselinePackage({
+        repoRoot: shallowRepo,
+        baselineCommit: '0'.repeat(40),
+        destDir: join(scratch, 'unreachable'),
+      }),
+      /Fail-closed: unable to fetch pinned baseline commit/,
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
