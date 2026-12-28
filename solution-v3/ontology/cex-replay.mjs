@@ -61,6 +61,14 @@ export const researchRun = entity('ResearchRun', '研究实验', '课题内一�
   fillCount: runField('模拟成交次数', count, false),
   orderCount: runField('模拟委托次数', count, false),
   eventCount: runField('市场事件数', count, false),
+  replicationDigest: digest('事前配对方案摘要', false),
+  replicationAnchorId: runField('首期实验组编号', key, false),
+  replicationStudyId: runField('复验课题编号', key, false),
+  adoptedDirectiveId: runField('采纳的教训编号', key, false),
+  replicationFrozenAt: valueField('配对冻结时间', 'UtcTimestamp', false, replayUi('配对冻结时间')),
+  replicationEvaluator: runField('独立核验人', text, false),
+  replicationReceiptDigest: digest('核验的四份回执摘要', false),
+  replicationAuditDigest: digest('独立核验凭证摘要', false),
   knownAt: sharedField('knownAt', true, replayUi('登记时间')),
   interfaces: {
     EvidenceBacked: { properties: { evidenceDigest: 'requestSha256', knownAt: 'knownAt' }, links: {}, actions: {} },
@@ -68,11 +76,15 @@ export const researchRun = entity('ResearchRun', '研究实验', '课题内一�
 });
 
 const dependencies = { objectTypes: ['Study', 'ResearchRun', 'ValidationSplit', 'OperationalReview'] };
+const replicationDependencies = {
+  objectTypes: [...dependencies.objectTypes, 'LearningDirective', 'EvaluationReport', 'DecisionLog', 'DecisionObservation'],
+};
 const record = properties => ({
   type: 'object', required: Object.keys(properties), additionalProperties: false, properties,
 });
 function operation(apiName, description, properties) {
   const guard = 'Can' + apiName;
+  const deps = apiName.endsWith('ResearchReplication') ? replicationDependencies : dependencies;
   const parameters = record(properties);
   const args = Object.fromEntries(parameters.required.map(parameter => [parameter, { parameter }]));
   return {
@@ -83,14 +95,16 @@ function operation(apiName, description, properties) {
       typeClasses: [{ kind: 'domain', name: 'research' }],
     },
     guard: {
-      apiName: guard, description: '校验是否允许' + description, parameters, dependencies,
+      apiName: guard, description: '校验是否允许' + description, parameters, dependencies: deps,
       returns: { type: 'boolean' }, typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
     },
-    edit: { apiName, description, parameters, returns: run, edits: true, dependencies },
+    edit: { apiName, description, parameters, returns: run, edits: true, dependencies: deps },
   };
 }
 const identity = { run, requestSha256: sha256, engineSha256: sha256 };
 const operations = [
+  operation('FreezeResearchReplication', '审批前冻结教训、唯一变化项、两期对照与预算', { run, directiveId: key, replicationStudyId: key }),
+  operation('AttestResearchReplication', '独立核验四份模拟回执、来源与独立时段，登记外部核验凭证', { run, receiptDigest: sha256, auditDigest: sha256 }),
   operation('RequestCexReplay', '在执行中的课题预算内申请一组冻结的离线回测参数', { study, arm, variable, requestJson, engineSha256: sha256 }),
   operation('ApproveResearchRun', '由独立操作员批准指定实验和引擎摘要', identity),
   operation('RecordCexReplayResult', '为已获批的实验登记一次模拟回执或明确失败', { ...identity, receiptJson }),
@@ -129,4 +143,22 @@ export const compareResearchRuns = {
     } },
   }),
   ...research,
+};
+
+export const inspectResearchReplication = {
+  apiName: 'InspectResearchReplication',
+  description: '核对采纳、实际参数消费及后续时段净盈亏对照。禁止据此自动晋升或向研究评分回流。',
+  parameters: record({ runId: key }),
+  returns: {
+    type: 'object', additionalProperties: false,
+    required: ['adopted', 'consumed', 'verdict', 'reason', 'feedbackEligible'],
+    properties: {
+      adopted: { type: 'boolean' }, consumed: { type: 'boolean' }, feedbackEligible: { type: 'boolean' },
+      verdict: oneOf('supported', 'refuted', 'inconclusive'), reason: text,
+      directiveId: key, variable, replicationDigest: sha256, receiptDigest: sha256, auditDigest: sha256,
+      firstNetLiftUsd: text, laterNetLiftUsd: text,
+      arms: { type: 'array', maxItems: 4, items: record({ runId: key, arm, studyId: key, state: text }) },
+    },
+  },
+  ...research, dependencies: replicationDependencies,
 };

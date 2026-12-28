@@ -4,13 +4,15 @@ import { buildProtectedWindowBoundaryPayload } from '../handlers/protected-windo
 export const digestReplay = raw => createHash('sha256').update(raw).digest('hex');
 
 // Synthetic protocol records only. No binary, tape or strategy performance is asserted here.
-export function syntheticReplay(venue = 'bybit_linear', change = false) {
-  const studyId = 'gov:study:synthetic-cex-' + venue;
-  const splitId = 'gov:split:synthetic-cex-' + venue;
+export function syntheticReplay(venue = 'bybit_linear', change = false, offsetDays = 0) {
+  const suffix = offsetDays ? '-' + offsetDays : '';
+  const studyId = 'gov:study:synthetic-cex-' + venue + suffix;
+  const splitId = 'gov:split:synthetic-cex-' + venue + suffix;
   const datasetFamily = venue === 'bybit_linear' ? 'monday.bybit_l2_ofp.v1' : 'monday.binance_usdm_l2.v1';
-  const periodFrom = '2026-06-01T00:00:00.000Z';
-  const periodTo = '2026-06-01T01:00:00.000Z';
-  const tapeSha256 = digestReplay('synthetic tape');
+  const start = Date.UTC(2026, 5, 1 + offsetDays);
+  const periodFrom = new Date(start).toISOString();
+  const periodTo = new Date(start + 3600_000).toISOString();
+  const tapeSha256 = digestReplay('synthetic tape' + suffix);
   const engineSha256 = digestReplay('synthetic binary');
   const study = { type: 'Study', id: studyId };
   const studyPayload = {
@@ -43,7 +45,7 @@ export function syntheticReplay(venue = 'bybit_linear', change = false) {
   const requestSha256 = digestReplay(requestJson);
   const base = { schema: 'monday.cex_replay.result.v1', requestSha256, engineSha256 };
   const receipt = {
-    ...base, state: 'completed', hostReceiptSha256: digestReplay('synthetic receipt'),
+    ...base, state: 'completed', hostReceiptSha256: digestReplay('synthetic receipt' + (offsetDays ? requestSha256 : '')),
     frameCount: 3, eventCount: 6, orderCount: 2, fillCount: 1, cancelCount: 1,
     minEventTsUs: payload.fromUs, maxEventTsUs: payload.fromUs + 2_000_000,
     bboTraceSha256: digestReplay('bbo'), executionEventsSha256: digestReplay('events'),

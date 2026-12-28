@@ -4,7 +4,7 @@
 //    Interface diagnostics, Counterfactual Stress, and DecisionPolicy Functions
 // 3. Submission Guards (re-evaluated under write lock)
 // 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
-import { replayGuards, replayEdits, replayInspection, compareResearchRuns } from './cex-replay.mjs';
+import { replayGuards, replayEdits, replayInspection, compareResearchRuns, inspectResearchReplication } from './cex-replay.mjs';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 
 const FN_VER = '2.0.0';
@@ -258,6 +258,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
   },
   compareResearchRuns,
+  inspectResearchReplication,
   EMBED_TEXT_LOCAL_DEFINITION,
   {
     apiName: 'ReadV3DomainSource',
