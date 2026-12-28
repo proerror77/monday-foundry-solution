@@ -6,12 +6,15 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { daysBetween } from '../src/implementation.mjs';
 import { artifacts } from '../scripts/build.mjs';
-import { evidence } from '../scripts/import-studies.mjs';
+import { evidence, importStudies } from '../scripts/import-studies.mjs';
 
 test('imported studies refer only to what is recorded, on real days', () => {
   const ids = key => new Set(evidence[key].map(item => item.id));
+  const markets = new Set([evidence.market, ...(evidence.markets ?? [])].filter(Boolean).map(item => item.id));
+  assert.ok(markets.has(evidence.market.id), 'default market must be recorded');
   const hypotheses = ids('hypotheses'), costs = ids('costModels'), seen = new Set(), datasets = new Set();
   for (const study of evidence.studies) {
+    if (study.market !== undefined) assert.ok(markets.has(study.market), `${study.id}: unknown market ${study.market}`);
     for (const id of study.tests) assert.ok(hypotheses.has(id), id);
     for (const id of study.buildsOn) assert.ok(seen.has(id), `${study.id} builds on a later or unknown study`);
     for (const d of study.datasets) { if (d.title) datasets.add(d.id); assert.ok(datasets.has(d.id), d.id); }
@@ -24,6 +27,32 @@ test('imported studies refer only to what is recorded, on real days', () => {
     }
     seen.add(study.id);
   }
+});
+
+test('importStudies registers deduplicated markets and routes each study to its market', async () => {
+  const calls = [], objects = new Map();
+  const client = {
+    async object(type, id) { return objects.get(`${type}:${id}`); },
+    async linked() { return []; },
+    async apply(action, input) {
+      calls.push({ action, input });
+      if (action === 'RegisterStudy') objects.set(`Study:${input.id}`, { ref: { type: 'Study', id: input.id }, revision: 1, properties: input });
+    },
+  };
+  const withDupMarket = { ...evidence, markets: [evidence.market, ...(evidence.markets ?? [])] };
+  await importStudies(client, withDupMarket);
+  const registeredMarkets = calls.filter(c => c.action === 'RegisterMarket').map(c => c.input.id);
+  assert.deepEqual(registeredMarkets, ['binance-usdm', 'bybit-linear']);
+  const byId = action => new Map(calls.filter(c => c.action === action).map(c => [c.input.id, c.input]));
+  const datasets = byId('RegisterDataset');
+  const exposures = byId('ImportExposure');
+  const claims = byId('RecordDisputedClaim');
+  assert.equal(datasets.get('cc7213f64c9271e6d4a2a04882e61a65df30eea7368552bd653c86fa35d47598').market.id, 'binance-usdm');
+  assert.equal(datasets.get('ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1').market.id, 'bybit-linear');
+  assert.equal(exposures.get('oi-fast-trend-nov').market.id, 'binance-usdm');
+  assert.equal(exposures.get('r28-item212-train').market.id, 'bybit-linear');
+  assert.equal(exposures.get('r28-item212-inner-dev').market.id, 'bybit-linear');
+  assert.equal(claims.get('oi-vol-sequence-nov-untouched').market.id, 'binance-usdm');
 });
 
 test('only studies whose reports are merged are committed to this public repository', () => {
@@ -51,7 +80,7 @@ test('committed reports have exactly the recorded bytes', { skip: !existsSync(`$
     assert.equal(execFileSync('git', ['-C', monday, 'cat-file', '-t', study.commitSha], { encoding: 'utf8' }).trim(), 'commit');
     checked += 1;
   }
-  assert.ok(checked >= 2);
+  assert.ok(checked >= 5);
 });
 
 test('a look dated before its study merged is shown by a merged report', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
