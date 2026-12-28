@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.13.0",
-  "digest": "9513bba1e09ba259652f78c698b04ff47918ec7f5df998bca9fb90a24b4c6433",
+  "version": "3.14.0",
+  "digest": "5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9",
   "document": {
     "id": "MondayV3",
-    "version": "3.13.0",
+    "version": "3.14.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -2037,6 +2037,8 @@
         "apiName": "ResearchAgent",
         "terms": [
           "study",
+          "replay",
+          "backtest",
           "research",
           "playbook",
           "split",
@@ -2092,6 +2094,8 @@
           "CreateStudy",
           "UpdateStudyPlan",
           "AdvanceStudyState",
+          "RequestCexReplay",
+          "RecordCexReplayResult",
           "RegisterValidationSplit",
           "RegisterPlaybookProgram",
           "RegisterFactor",
@@ -2106,6 +2110,7 @@
         ],
         "functions": [
           "InspectHoldoutWindow",
+          "InspectCexReplay",
           "InspectEvidenceLineage",
           "InspectProcessBottlenecks",
           "QueryEvidenceLineage",
@@ -2174,6 +2179,10 @@
           {
             "function": "InspectPreGameShockOpportunities",
             "text": "评估赛前秒级伤病/跨所跳变策略发现进度时，先按 PIT asOf 调取真实 Shadow Shock 机会与 DecayWindow Markout，拒绝用未闭合或零样本信号宣称正期望。"
+          },
+          {
+            "function": "InspectCexReplay",
+            "text": "合约回测先冻结请求并由独立主体审批。只允许离线工作进程消费 ready 请求，回执仅供诊断，严禁据此晋升。"
           },
           {
             "function": "InspectHoldoutWindow",
@@ -9197,6 +9206,138 @@
               "backingLink": "StudyParentStudy",
               "label": "父课题/分叉源",
               "group": "关联关系"
+            }
+          },
+          "cexReplayStatus": {
+            "description": "回测请求与终态，实际可运行性由 InspectCexReplay 实时核验",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "requested",
+                "completed",
+                "failed"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "回测状态",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayRequestedBy": {
+            "description": "登记请求的认证主体",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "发起人",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayApprovedBy": {
+            "description": "批准该回测进入执行阶段的独立主体",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "审批人",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayRequestJson": {
+            "description": "仅含有界策略公式、冻结切分、行情摘要与模拟参数",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": false,
+            "renderHints": {
+              "label": "回测配置",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayRequestSha256": {
+            "description": "请求原文 SHA-256",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "配置摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayEngineSha256": {
+            "description": "受控 ReplayDriver 离线程序 SHA-256",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "程序摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplaySplitId": {
+            "description": "冻结的无标记训练或内部开发切分",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "EntityKey",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "切分编号",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplaySplitRevision": {
+            "description": "登记时冻结切分的修订号",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": false,
+            "renderHints": {
+              "label": "切分修订号",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayReceiptJson": {
+            "description": "模拟账本与回放轨迹摘要或失败代码，不具备晋升效力",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096
+            },
+            "required": false,
+            "renderHints": {
+              "label": "技术回执",
+              "group": "合约离线回测"
+            }
+          },
+          "cexReplayReceiptSha256": {
+            "description": "技术回执原文 SHA-256",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "回执摘要",
+              "group": "合约离线回测"
             }
           },
           "addressedDirectiveRefs": {
@@ -18230,6 +18371,88 @@
         }
       },
       {
+        "apiName": "InspectCexReplay",
+        "description": "重新核验课题、审批和数据边界，返回离线回测的就绪状态或已登记的技术回执",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "studyId"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "studyId",
+            "status"
+          ],
+          "properties": {
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "state": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "none",
+                "pending",
+                "ready",
+                "completed",
+                "failed",
+                "blocked"
+              ]
+            },
+            "requestJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "requestSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receiptJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096
+            },
+            "receiptSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
         "apiName": "embedTextLocal",
         "description": "纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）",
         "parameters": {
@@ -20403,6 +20626,131 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRequestCexReplay",
+        "description": "校验是否允许在课题审批前冻结一份 Bybit 或 Binance 合约离线回测请求",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestJson",
+            "engineSha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordCexReplayResult",
+        "description": "校验是否允许为已获批的离线回测登记一次模拟回执或明确失败",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestSha256",
+            "engineSha256",
+            "receiptJson"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receiptJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "OperationalReview"
           ]
         }
       },
@@ -23079,7 +23427,8 @@
         "dependencies": {
           "objectTypes": [
             "Study",
-            "ValidationSplit"
+            "ValidationSplit",
+            "OperationalReview"
           ]
         }
       },
@@ -23465,6 +23814,155 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "RequestCexReplay",
+        "description": "在课题审批前冻结一份 Bybit 或 Binance 合约离线回测请求",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestJson",
+            "engineSha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Study"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordCexReplayResult",
+        "description": "为已获批的离线回测登记一次模拟回执或明确失败",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestSha256",
+            "engineSha256",
+            "receiptJson"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receiptJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Study"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "OperationalReview"
           ]
         }
       },
@@ -28416,6 +28914,156 @@
             "parameter": "id"
           }
         }
+      },
+      {
+        "apiName": "RequestCexReplay",
+        "description": "在课题审批前冻结一份 Bybit 或 Binance 合约离线回测请求",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestJson",
+            "engineSha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanRequestCexReplay",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "requestJson": {
+                "parameter": "requestJson"
+              },
+              "engineSha256": {
+                "parameter": "engineSha256"
+              }
+            },
+            "message": "在课题审批前冻结一份 Bybit 或 Binance 合约离线回测请求。请核查审批、身份、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "RequestCexReplay"
+      },
+      {
+        "apiName": "RecordCexReplayResult",
+        "description": "为已获批的离线回测登记一次模拟回执或明确失败",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "requestSha256",
+            "engineSha256",
+            "receiptJson"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "requestSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receiptJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanRecordCexReplayResult",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "requestSha256": {
+                "parameter": "requestSha256"
+              },
+              "engineSha256": {
+                "parameter": "engineSha256"
+              },
+              "receiptJson": {
+                "parameter": "receiptJson"
+              }
+            },
+            "message": "为已获批的离线回测登记一次模拟回执或明确失败。请核查审批、身份、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "RecordCexReplayResult"
       },
       {
         "apiName": "ApplyMandateScenario",

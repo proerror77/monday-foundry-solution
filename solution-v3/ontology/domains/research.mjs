@@ -9,6 +9,7 @@ import {
   count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
+import { replayStudyProperties } from '../cex-replay.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 const DECISION_RECORD_LABELS = {
@@ -75,6 +76,7 @@ export const researchDomain = domain(
     entity('Study', '投研课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources，支持统一编号、分阶段推进、思维分叉谱系与事前方案预算门禁）', {
       id: 'studyId',
       parentStudyRef: ref('Study', 'childStudies', '父级研究课题或思维分叉源课题（按课题树有界收敛）', 'StudyParentStudy', ui('父课题/分叉源', '关联关系')),
+      ...replayStudyProperties,
       addressedDirectiveRefs: refs('LearningDirective', 'addressingStudies', '立项时已显式核对遵守的历史教训指令', 'StudyAddressedDirectives', ui('已核对历史教训', '关联关系')),
       state: lifecycle('投研课题状态机', [
         'Proposed', 'Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud',

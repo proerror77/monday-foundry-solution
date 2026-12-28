@@ -5,6 +5,7 @@
 // - Polymorphic Interface actions (`OpenOperationalReview` on `Reviewable`, `ConfirmTradingDecisionOutcome` on `DecisionRecord`)
 // - Controlled Brain -> Rust Mandate lifecycle & Multi-Leg PositionGroup actions
 // §7.3 invariant: ZERO external dispatch effects, ZERO direct live order submission, ZERO live Rust hard-limit override.
+import { replayActions } from './cex-replay.mjs';
 import { scenarioReviewDefinitions } from '@mdn-foundry/engine/packages/ontology/scenario-definition.js';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 import { OPEN_REVIEW_INTERFACE_PARAMS } from './interfaces.mjs';
@@ -54,6 +55,7 @@ const mandateTransitionAction = (apiName, description, toStates, extraProps = {}
 export const V3_ACTIONS = [
   // 1. Platform Scenario review & atomic merge actions (5)
   ...scenarioReviewDefinitions,
+  ...replayActions,
 
   // 2. Domain `applyScenario` declarative merge actions (all enforce four-eyes Scenario approval!)
   {

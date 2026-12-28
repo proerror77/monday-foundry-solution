@@ -25,6 +25,7 @@ export function bundleV3Implementation() {
   const factorAstSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-ast-validator.mjs', import.meta.url), 'utf8'));
   const boundarySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/protected-window-boundary.mjs', import.meta.url), 'utf8'));
   const factorAssetsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-assets-validator.mjs', import.meta.url), 'utf8'));
+  const replaySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/cex-replay.mjs', import.meta.url), 'utf8'));
   const guardsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/guards.mjs', import.meta.url), 'utf8'));
   const queriesSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/queries.mjs', import.meta.url), 'utf8'));
   const editsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/edits.mjs', import.meta.url), 'utf8'));
@@ -62,6 +63,9 @@ export function bundleV3Implementation() {
     '',
     '// --- factor-assets-validator.mjs ---',
     factorAssetsSrc,
+    '',
+    '// --- cex-replay.mjs ---',
+    replaySrc,
     '',
     '// --- guards.mjs ---',
     guardsFixed,

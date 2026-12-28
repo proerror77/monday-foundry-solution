@@ -3478,9 +3478,96 @@ function compareFactorCombinedStateEvents(a, b) {
     || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState);
 }
 
+// --- cex-replay.mjs ---
+// Offline request and receipt wire contracts. Never unwrap an arbitrary executor command.
+
+const CEX_REPLAY_FAMILIES = new Map([
+  ['bybit_linear', 'monday.bybit_l2_ofp.v1'],
+  ['binance_usdm', 'monday.binance_usdm_l2.v1'],
+]);
+const CEX_REPLAY_AMOUNTS = ['initialCashUsd', 'tickSize', 'lotSize', 'minQty', 'minNotionalUsd', 'maxOrderNotionalUsd'];
+const CEX_REPLAY_KEYS = [
+  'schema', 'studyId', 'splitId', 'venue', 'symbol', 'fromUs', 'toUs', 'tapeSha256',
+  ...CEX_REPLAY_AMOUNTS, 'intervalMs', 'threshold', 'latencyMs', 'formula',
+];
+const CEX_REPLAY_RESULT_BASE = ['schema', 'state', 'requestSha256', 'engineSha256'];
+const CEX_REPLAY_TRACES = ['hostReceiptSha256', 'bboTraceSha256', 'executionEventsSha256', 'ledgerCheckpointDigest'];
+const CEX_REPLAY_COUNTS = ['frameCount', 'eventCount', 'orderCount', 'fillCount', 'cancelCount'];
+const CEX_REPLAY_BALANCES = ['cashBalanceUsd', 'realizedPnlUsd', 'totalFeesUsd', 'positionQty'];
+const CEX_REPLAY_SILENCE_MS = 30_000;
+
+function compactReplayObject(raw, limit) {
+  if (typeof raw !== 'string' || raw.length > limit || !/^[ -~]+$/.test(raw)) return null;
+  try {
+    const doc = JSON.parse(raw);
+    return doc && typeof doc === 'object' && !Array.isArray(doc) && JSON.stringify(doc) === raw ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+const replayKeys = (doc, names) => Object.keys(doc).length === names.length && names.every(k => Object.hasOwn(doc, k));
+const replayHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const replayId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value);
+const replayUnits = value => {
+  const [whole, fraction = ''] = value.split('.');
+  // Eight decimal places can push the scaled value past Number.MAX_SAFE_INTEGER.
+  return BigInt(whole + fraction.padEnd(8, '0'));
+};
+
+function parseCexReplayRequest(raw) {
+  const r = compactReplayObject(raw, 16_384);
+  if (!r || !replayKeys(r, CEX_REPLAY_KEYS) || r.schema !== 'monday.cex_replay.request.v1'
+      || !replayId(r.studyId) || !replayId(r.splitId) || !replayHash(r.tapeSha256)
+      || !CEX_REPLAY_FAMILIES.has(r.venue) || typeof r.symbol !== 'string' || !/^[A-Z0-9]{1,28}USDT$/.test(r.symbol)
+      || !Number.isSafeInteger(r.fromUs) || !Number.isSafeInteger(r.toUs) || r.fromUs % 1000 || r.toUs % 1000
+      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000 || r.toUs > 1_788_134_400_000_000
+      || !Number.isInteger(r.intervalMs) || r.intervalMs < 1 || r.intervalMs > 86_400_000
+      || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > CEX_REPLAY_SILENCE_MS
+      || !Number.isFinite(r.threshold) || r.threshold < 0 || typeof r.formula !== 'object') return null;
+  if (!CEX_REPLAY_AMOUNTS.every(k => typeof r[k] === 'string' && /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/.test(r[k]) && /[1-9]/.test(r[k]))
+      || replayUnits(r.maxOrderNotionalUsd) > replayUnits(r.initialCashUsd)
+      || replayUnits(r.minNotionalUsd) > replayUnits(r.maxOrderNotionalUsd)
+      || replayUnits(r.minQty) % replayUnits(r.lotSize) !== 0n) return null;
+  const ast = validateFactorAst(r.formula, { requireLiveCapability: true });
+  return ast.ok && ast.liveCapability.eventDomain === 'Snapshot' ? r : null;
+}
+
+function replayDecimal(raw) {
+  if (typeof raw !== 'string' || !/^-?(?:0|[1-9][0-9]{0,28})(?:\.[0-9]{1,28})?$/.test(raw)) return false;
+  const coefficient = raw.replace(/[-.]/g, '').replace(/^0+/, '');
+  return coefficient.length < 29 || (coefficient.length === 29 && coefficient <= '79228162514264337593543950335');
+}
+
+function parseCexReplayResult(raw, req, requestSha256, engineSha256) {
+  const r = compactReplayObject(raw, 4096);
+  if (!r || r.schema !== 'monday.cex_replay.result.v1' || r.requestSha256 !== requestSha256 || r.engineSha256 !== engineSha256) return null;
+  if (r.state === 'failed') {
+    return replayKeys(r, [...CEX_REPLAY_RESULT_BASE, 'failureCode'])
+      && ['host_failed', 'timeout', 'invalid_receipt'].includes(r.failureCode) ? r : null;
+  }
+  if (r.state !== 'completed' || !replayKeys(r, [...CEX_REPLAY_RESULT_BASE, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
+    ...CEX_REPLAY_BALANCES, 'minEventTsUs', 'maxEventTsUs'])) return null;
+  if (!CEX_REPLAY_TRACES.every(k => replayHash(r[k])) || !CEX_REPLAY_BALANCES.every(k => replayDecimal(r[k]))
+      || !CEX_REPLAY_COUNTS.every(k => Number.isSafeInteger(r[k]) && r[k] >= 0)
+      || r.frameCount < 1 || r.eventCount < r.frameCount || r.eventCount > 100_000
+      || (r.totalFeesUsd.startsWith('-') && /[1-9]/.test(r.totalFeesUsd))
+      || !Number.isSafeInteger(r.minEventTsUs) || !Number.isSafeInteger(r.maxEventTsUs)
+      || r.minEventTsUs % 1000 || r.maxEventTsUs % 1000
+      || r.maxEventTsUs - r.minEventTsUs > (r.frameCount - 1) * CEX_REPLAY_SILENCE_MS * 1000
+      || r.minEventTsUs < req.fromUs || r.minEventTsUs > r.maxEventTsUs || r.maxEventTsUs >= req.toUs) return null;
+  return r;
+}
+
+function cexReplayActor(principal) {
+  const id = principal?.actorOwner ?? principal?.owner;
+  return typeof id === 'string' && id.trim() && !id.startsWith('org:') ? id : null;
+}
+
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+
 
 
 
@@ -4059,17 +4146,98 @@ async function tryReadGuard(objects, ref) {
   }
 }
 
-async function queryAllGuard(objects, spec, maxPages = 1000) {
+async function queryAllGuard(objects, spec, maxPages = 1000, requireComplete = false) {
   const items = [];
   let cursor;
   for (let page = 0; page < maxPages; page += 1) {
     const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (requireComplete && !Array.isArray(res?.items)) return null;
     if (Array.isArray(res?.items)) items.push(...res.items);
     cursor = res?.cursor;
     if (!cursor) break;
   }
-  return items;
+  return requireComplete && cursor ? null : items;
 }
+
+async function hasBlockingStudyReview(objects, studyId, requireComplete = false) {
+  const reviews = await queryAllGuard(objects, {
+    type: 'OperationalReview',
+    where: { targetType: 'Study', targetId: studyId },
+  }, 1000, requireComplete);
+  if (!reviews) return true;
+  return reviews.some(({ properties: review }) => {
+    if (!review?.status && requireComplete) return true;
+    if (['resolved', 'dismissed'].includes(review?.status)) return false;
+    return review?.priority === 'P0' || review?.status === 'hard_blocked';
+  });
+}
+
+// Only query unmarked splits. The authority for hidden windows is the signed-off
+// family projection. Re-evaluate it on submission, worker pickup and completion.
+const REPLAY_WRITERS = new Set(['operator', 'research-agent']);
+const replayUser = ({ principal, objects, scenarioEvaluation }, action) =>
+  !scenarioEvaluation && !objects?.model?.scenario && cexReplayActor(principal)
+  && isAuthorizedP3ActionGuardPrincipal(principal, objects, REPLAY_WRITERS, action);
+
+const replayTime = (iso, us) => {
+  const normalized = new Date(us / 1000).toISOString();
+  return iso === normalized || iso === normalized.replace('.000Z', 'Z');
+};
+
+const replaySplitForRequest = async (objects, p, req) => {
+  const family = CEX_REPLAY_FAMILIES.get(req.venue);
+  if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
+      || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
+      || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
+      || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
+  const rows = await queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+  if (!rows) return null;
+  const row = rows.find(s => s.ref?.id === req.splitId);
+  const split = row?.properties;
+  if (!split || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
+      || split.studyRef !== req.studyId || split.datasetFamily !== family || split.frozen !== true
+      || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(split.role) || split.evidenceDigest !== req.tapeSha256
+      || !Array.isArray(split.markings) || split.markings.length || !Array.isArray(split.dataClassification?.compartments)
+      || split.dataClassification.compartments.length || !['PUBLIC', 'INTERNAL'].includes(split.dataClassification.sensitivity)
+      || !replayTime(split.rangeFrom, req.fromUs) || !replayTime(split.rangeTo, req.toUs)) return null;
+  const boundary = resolveDatasetBoundaryProjection(family, rows);
+  if (!boundary.ok || boundary.restrictedRefDigests.has(sha256HexBoundary(req.splitId))
+      || boundary.restrictedRefDigests.has(sha256HexBoundary(req.studyId))
+      || splitWindowViolatesHoldoutGuard(split.rangeFrom, split.rangeTo, family, rows, new Map(), {
+        dynamicProtectedWindows: boundary.windows,
+      })) return null;
+  return row;
+};
+
+const inspectCexReplay = async ({ studyId }, context) => {
+  const blocked = { studyId, status: 'blocked' };
+  if (!replayUser(context, 'RequestCexReplay')) return blocked;
+  const p = (await tryReadGuard(context.objects, { type: 'Study', id: studyId }))?.properties;
+  if (!p || p.studyId !== studyId) return blocked;
+  const base = { studyId, state: p.state };
+  if (!p.cexReplayStatus) return Object.keys(p).some(k => k.startsWith('cexReplay')) ? blocked : { ...base, status: 'none' };
+  const req = parseCexReplayRequest(p.cexReplayRequestJson);
+  if (!req || !p.cexReplayRequestedBy || req.splitId !== p.cexReplaySplitId
+      || sha256HexBoundary(p.cexReplayRequestJson) !== p.cexReplayRequestSha256
+      || !replayHash(p.cexReplayEngineSha256)) return blocked;
+  const split = await replaySplitForRequest(context.objects, p, req);
+  if (!split || split.revision !== p.cexReplaySplitRevision) return blocked;
+  const bound = { ...base, requestSha256: p.cexReplayRequestSha256, engineSha256: p.cexReplayEngineSha256 };
+  if (p.cexReplayStatus === 'requested' && (p.cexReplayReceiptJson || p.cexReplayReceiptSha256)) return blocked;
+  if (p.cexReplayStatus === 'requested' && ['Proposed', 'Planning', 'AwaitingPlanApproval'].includes(p.state)) {
+    return { ...bound, status: 'pending' };
+  }
+  if (!p.cexReplayApprovedBy || p.cexReplayApprovedBy === p.cexReplayRequestedBy || p.cexReplayApprovedBy === p.owner) return blocked;
+  const request = { ...bound, requestJson: p.cexReplayRequestJson };
+  if (p.cexReplayStatus === 'requested') {
+    // A review can open after approval. Recheck at pickup and under the result write lock.
+    if (p.state !== 'Executing' || await hasBlockingStudyReview(context.objects, studyId, true)) return blocked;
+    return { ...request, status: 'ready' };
+  }
+  const receipt = parseCexReplayResult(p.cexReplayReceiptJson, req, bound.requestSha256, bound.engineSha256);
+  if (!receipt || receipt.state !== p.cexReplayStatus || sha256HexBoundary(p.cexReplayReceiptJson) !== p.cexReplayReceiptSha256) return blocked;
+  return { ...request, status: receipt.state, receiptJson: p.cexReplayReceiptJson, receiptSha256: p.cexReplayReceiptSha256 };
+};
 
 function createGuards({ machineryTransitions = {} } = {}) {
   function isAllowedTransition(objectType, actionName, fromState, toState) {
@@ -4328,6 +4496,29 @@ function createGuards({ machineryTransitions = {} } = {}) {
   const guardHandlers = {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
+    },
+
+    async CanRequestCexReplay({ study, requestJson, engineSha256 }, context) {
+      if (!replayUser(context, 'RequestCexReplay') || study?.type !== 'Study' || !replayHash(engineSha256)) return false;
+      const req = parseCexReplayRequest(requestJson);
+      if (!req || req.studyId !== study.id || SOURCE_MIRROR_KEY_RE.test(study.id)) return false;
+      const p = (await tryReadGuard(context.objects, study))?.properties;
+      if (!p || !['Proposed', 'Planning'].includes(p.state)) return false;
+      const split = await replaySplitForRequest(context.objects, p, req);
+      if (!split) return false;
+      if (!p.cexReplayStatus) return !Object.keys(p).some(k => k.startsWith('cexReplay'));
+      return p.cexReplayStatus === 'requested' && !p.cexReplayReceiptJson && !p.cexReplayReceiptSha256
+        && p.cexReplayRequestedBy === cexReplayActor(context.principal)
+        && p.cexReplayRequestJson === requestJson && p.cexReplayRequestSha256 === sha256HexBoundary(requestJson)
+        && p.cexReplaySplitId === req.splitId && p.cexReplaySplitRevision === split.revision && p.cexReplayEngineSha256 === engineSha256;
+    },
+
+    async CanRecordCexReplayResult({ study, requestSha256, engineSha256, receiptJson }, context) {
+      if (!replayUser(context, 'RecordCexReplayResult') || study?.type !== 'Study') return false;
+      const current = await inspectCexReplay({ studyId: study.id }, context);
+      if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
+      if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
+      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
     },
 
     async CanCreateStudy(
@@ -5514,25 +5705,15 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const fromState = sp.state;
     if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
 
-    // Hard P0 / hard_blocked review gate: never enter Executing, RunningOnCloud, or Concluded while a blocking review is open
-    if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)) {
-      const studyReviews = await queryAllGuard(objects, {
-        type: 'OperationalReview',
-        where: { targetType: 'Study', targetId: study.id },
-      });
-      const hasBlockingReview = studyReviews.some((r) => {
-        const rp = r.properties ?? {};
-        if (['resolved', 'dismissed'].includes(rp.status)) return false;
-        return rp.priority === 'P0' || rp.status === 'hard_blocked';
-      });
-      if (hasBlockingReview) return false;
-    }
+    if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)
+        && await hasBlockingStudyReview(objects, study.id)) return false;
 
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
       const owner = sp.owner;
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
+      if (sp.cexReplayStatus && (!sp.cexReplayRequestedBy || sp.cexReplayRequestedBy === approver)) return false;
       // Structured lab studies (with studySlug, branchRole, or budgetCapJson) must declare falsifiableHypothesis + acceptanceCriteria before compute
       const usesStructuredLabWorkflow = Boolean(sp.studySlug || sp.branchRole || sp.budgetCapJson);
       if (usesStructuredLabWorkflow) {
@@ -7140,7 +7321,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
 // --- queries.mjs ---
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
-// All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
+// InspectCexReplay only serves live governance records, never Scenario projections.
+
 
 
 
@@ -10291,6 +10473,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 }
 
 const queries = {
+  InspectCexReplay: inspectCexReplay,
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
@@ -17419,6 +17602,8 @@ const queries = {
 
 
 
+
+
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
 const STRICT_ISO_UTC_RE_EDIT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -18800,10 +18985,46 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    RequestCexReplay({ study, engineSha256, requestJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayStatus) return; // Exact retry verified under the write lock.
+        const req = JSON.parse(requestJson);
+        const split = await replaySplitForRequest(graph, current.properties, req);
+        if (!split) throw new Error('Replay split is no longer eligible');
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: 'requested',
+          cexReplayRequestedBy: cexReplayActor(context.principal),
+          cexReplayRequestJson: requestJson,
+          cexReplayRequestSha256: sha256HexBoundary(requestJson),
+          cexReplayEngineSha256: engineSha256,
+          cexReplaySplitId: req.splitId,
+          cexReplaySplitRevision: split.revision,
+        });
+      });
+    },
+
+    RecordCexReplayResult({ study, receiptJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayReceiptJson) return; // The guard rejects conflicting retries.
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: JSON.parse(receiptJson).state,
+          cexReplayReceiptJson: receiptJson,
+          cexReplayReceiptSha256: sha256HexBoundary(receiptJson),
+        });
+      });
+    },
+
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async (graph) => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const patch = { state: toState };
+        if (current.properties.cexReplayStatus === 'requested' && current.properties.state === 'AwaitingPlanApproval'
+            && ['Executing', 'RunningOnCloud'].includes(toState)) {
+          patch.cexReplayApprovedBy = cexReplayActor(context.principal);
+        }
+        await graph.edit(study, current.revision, patch);
       });
     },
 

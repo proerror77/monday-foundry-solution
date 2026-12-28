@@ -1,6 +1,8 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import { cexReplayActor } from './cex-replay.mjs';
+import { replaySplitForRequest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
@@ -15,6 +17,7 @@ import {
   normalizeAdmissionOutcomeToLifecycleState,
 } from './factor-assets-validator.mjs';
 import {
+  sha256HexBoundary,
   resolveHistoricalCatalogSnapshotByDigest,
   resolveQuoteAwareHistoricalCoin,
   validateProtectedWindowBoundaryRecord,
@@ -1402,10 +1405,46 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    RequestCexReplay({ study, engineSha256, requestJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayStatus) return; // Exact retry verified under the write lock.
+        const req = JSON.parse(requestJson);
+        const split = await replaySplitForRequest(graph, current.properties, req);
+        if (!split) throw new Error('Replay split is no longer eligible');
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: 'requested',
+          cexReplayRequestedBy: cexReplayActor(context.principal),
+          cexReplayRequestJson: requestJson,
+          cexReplayRequestSha256: sha256HexBoundary(requestJson),
+          cexReplayEngineSha256: engineSha256,
+          cexReplaySplitId: req.splitId,
+          cexReplaySplitRevision: split.revision,
+        });
+      });
+    },
+
+    RecordCexReplayResult({ study, receiptJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayReceiptJson) return; // The guard rejects conflicting retries.
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: JSON.parse(receiptJson).state,
+          cexReplayReceiptJson: receiptJson,
+          cexReplayReceiptSha256: sha256HexBoundary(receiptJson),
+        });
+      });
+    },
+
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async (graph) => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const patch = { state: toState };
+        if (current.properties.cexReplayStatus === 'requested' && current.properties.state === 'AwaitingPlanApproval'
+            && ['Executing', 'RunningOnCloud'].includes(toState)) {
+          patch.cexReplayApprovedBy = cexReplayActor(context.principal);
+        }
+        await graph.edit(study, current.revision, patch);
       });
     },
 

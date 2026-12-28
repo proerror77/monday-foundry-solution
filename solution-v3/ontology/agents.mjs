@@ -34,11 +34,11 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'ResearchAgent',
-    terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'polymarket', 'sii', 'pmxt', 'telonex', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
+    terms: ['study', 'replay', 'backtest', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'polymarket', 'sii', 'pmxt', 'telonex', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
     objects: ['Study', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
-      'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
+      'InspectHoldoutWindow', 'InspectCexReplay', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
       'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
       'MatchResearchDecision',
@@ -46,7 +46,7 @@ export const V3_AGENT_PROFILES = [
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources', 'QueryResearchLabIndex',
     ],
     actions: [
-      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
+      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
       'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
@@ -63,6 +63,7 @@ export const V3_AGENT_PROFILES = [
       { function: 'InspectPredictionResearchDirectives', text: '针对预测市场与 Polymarket/NBA 课题，先校验 Study 与 PlaybookProgram 已覆盖所有生效教训指令；校准与 FLB 研究必须以 Brier Advantage、Log-Loss、ECE、扣除 V2 f*p*(1-p) 费率与无风险利率 r_f 后的年化超额收益、NegRisk 单纯形一致性与 Maker 排队逆向选择敏感度为口径，严禁直接套用 2002-2007 Intrade 参数；链上钱包逆向分析仅用于假设发现而非盲目跟单。' },
       { action: 'CreateStudy', text: '立项事件驱动预测课题若引入社会舆情/新闻信号，必须坚持严格前向 PIT（pitForwardOnly=true、仅限活跃未决事件、不可变 knownAt + SHA-256 evidenceDigest + 内联信源引证与红队风险批评），严禁将历史社媒数据回填进回测样本。' },
       { function: 'InspectPreGameShockOpportunities', text: '评估赛前秒级伤病/跨所跳变策略发现进度时，先按 PIT asOf 调取真实 Shadow Shock 机会与 DecayWindow Markout，拒绝用未闭合或零样本信号宣称正期望。' },
+      { function: 'InspectCexReplay', text: '合约回测先冻结请求并由独立主体审批。只允许离线工作进程消费 ready 请求，回执仅供诊断，严禁据此晋升。' },
       { function: 'InspectHoldoutWindow', text: '调用 Colab GPU 或 ACK 训练前，必须核查 ValidationSplit 边界，严禁触碰 SEALED_HOLDOUT。' },
       { action: 'RecordFactorFactoryRun', text: '完成预算受限的因子工厂运行后，必须如实登记冻结规则 SHA-256、算力/候选消耗与包含全部失败评估的累计多重检验总分母，接受 0 个通过候选，严禁篡改门槛或自动晋升。' },
       { action: 'RecordHistoricalBackfillReceipt', text: '完成非覆盖权威值、通过整包分区边界门禁的按需历史回补后，仅向本体写入回补分区 URI、SHA-256、冲突计数与剩余缺口血缘凭证，绝不在本体存储原始行情行。' },
