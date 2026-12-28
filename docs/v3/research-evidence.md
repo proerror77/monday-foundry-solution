@@ -12,6 +12,10 @@
 - `currentVerified` 表示当前观测与评估证据通过核验。有效的负面证据可以得到 `refuted`。
 - `feedbackEligible` 还要求当前时点的研究反馈白名单包含同一决策和观测。这里只判断证据资格，不表示下一轮已采纳。
 
+`recordedAssessment` 与 `assessment` 分别给出已可见的原始结论与当前复算结论。
+当二者冲突时，`assessment_conflict` 会阻止关联决策及其报告独立计分。
+历史记录保持原样。知识检索和研究反馈都先校验用途与时点，再隔离冲突。
+
 历史状态可能是 `verified`，但 Paper 盈亏无法证明研究假设。
 此时两个布尔值均为假，原因是 `unlinked_paper_or_trading_pnl_rejected`。
 

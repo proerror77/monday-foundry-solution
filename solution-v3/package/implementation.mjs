@@ -7781,6 +7781,51 @@ function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
   return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
 }
 
+function researchAssessment(dp, ep, observedMetrics) {
+  const expected = dp.judgment?.expectedMetrics ?? {};
+  // Authoritative metrics MUST come from EvaluationReport.metrics (never overridden by DecisionObservation.metrics!)
+  const actual = ep ? (ep.metrics ?? {}) : (observedMetrics ?? {});
+  const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
+  const actualNetBps = typeof actual.meanNetBps === 'number'
+    ? actual.meanNetBps
+    : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
+  const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
+  const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
+  if (actualNetBps === null && actualDd === null) {
+    return null;
+  }
+  const netOk = minNetBps === null || (actualNetBps !== null && actualNetBps >= minNetBps);
+  const ddOk = maxDd === null || (actualDd !== null && actualDd <= maxDd);
+  const evalOk = !ep || ep.conclusion === 'meets_objectives';
+  const supported = netOk && ddOk && evalOk;
+  return {
+    assessment: supported ? 'supported' : 'refuted',
+    netOk, ddOk, evalOk, expectedMetrics: expected, actualMetrics: actual,
+  };
+}
+
+// Only fully admitted decisions participate. Future or restricted outcomes
+// must never remove an otherwise clean report. Remove all siblings together
+// so neither iteration order nor standalone scoring can reverse a verdict.
+function quarantineDisputedEvidence(reports, decisions, rejectedReports, rejectedDecisions, observations) {
+  const disputed = new Set();
+  for (const entry of decisions.values()) {
+    const report = reports.get(entry.evaluationReportRef);
+    const assessment = researchAssessment((entry.decision ?? entry.doc).properties, (report.report ?? report.doc).properties);
+    if (!assessment || assessment.assessment !== entry.assessment) disputed.add(entry.evaluationReportRef);
+  }
+  for (const reportId of disputed) {
+    reports.delete(reportId);
+    rejectedReports.push({ reportId, reason: 'assessment_conflict' });
+  }
+  for (const [decisionId, entry] of decisions) {
+    if (!disputed.has(entry.evaluationReportRef)) continue;
+    decisions.delete(decisionId);
+    observations?.delete(entry.observationId);
+    rejectedDecisions.push({ decisionId, reason: 'assessment_conflict' });
+  }
+}
+
 async function collectPermittedResearchFeedbackQuery(
   objects,
   { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, wallNowMs = Date.now() } = {},
@@ -8030,6 +8075,11 @@ async function collectPermittedResearchFeedbackQuery(
       });
       continue;
     }
+    const purpose = classifyReportPurpose(ep, splitEntry.doc.properties);
+    if (purpose.reason) {
+      rejectedReports.push({ reportId: eid, reason: purpose.reason });
+      continue;
+    }
     // Strict P0 cost gate: ONLY pre_all_costs reports with complete verified costBreakdown may enter recall or Bandit stats!
     if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs' || !verifyEvaluationCostIdentityQuery(ep.metrics, ep.costBreakdown)) {
       rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
@@ -8090,6 +8140,7 @@ async function collectPermittedResearchFeedbackQuery(
         : { permitted: false };
       if (
         hasRestrictedMarkingQuery(ancProps)
+        || classifyReportPurpose(ancProps, splitById.get(ancProps.splitRef)?.properties).reason
         || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
         || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
         || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
@@ -8134,7 +8185,6 @@ async function collectPermittedResearchFeedbackQuery(
     }
   }
 
-  const eligibleReports = [];
   const eligibleReportById = new Map();
   for (const cand of candidateEligibleReports) {
     if (rejectedRestatementIds.has(cand.reportId)) continue;
@@ -8142,13 +8192,11 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedReports.push({ reportId: cand.reportId, reason: 'superseded_by_eligible_restated_report' });
       continue;
     }
-    eligibleReports.push(cand);
     eligibleReportById.set(cand.reportId, cand);
   }
 
   // Index DecisionObservations (respecting strict PIT asOfMs when present!)
   const obsById = new Map();
-  const obsByDecisionId = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
@@ -8157,8 +8205,6 @@ async function collectPermittedResearchFeedbackQuery(
       if (!obsPit.ok) continue;
     }
     obsById.set(oid, obs);
-    const did = obs.properties?.decisionId;
-    if (did && !obsByDecisionId.has(did)) obsByDecisionId.set(did, obs);
   }
 
   // Stage 1D: Pre-recall & pre-statistics filter on DecisionLogs & DecisionObservations
@@ -8168,7 +8214,6 @@ async function collectPermittedResearchFeedbackQuery(
   //      can NEVER suppress standalone clean EvaluationReports!).
   //   2. NEVER read or depend on future `outcome` fields (`assessment`, `metrics`, `lesson`, `appliesWhen`)
   //      when `verifiedAt` / `outcome.reviewedAt > asOfMs`.
-  const eligibleDecisions = [];
   const rejectedDecisions = [];
   const pendingResearchStudyIds = new Set();
   const verifiedDecisionById = new Map();
@@ -8296,8 +8341,8 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
-    const obsDoc = (dp.observationRef ? obsById.get(dp.observationRef) : null) ?? obsByDecisionId.get(did) ?? null;
-    if (!obsDoc) {
+    const obsDoc = obsById.get(dp.observationRef);
+    if (!obsDoc || obsDoc.properties?.decisionId !== did) {
       rejectedDecisions.push({ decisionId: did, reason: 'missing_linked_decision_observation' });
       continue;
     }
@@ -8355,9 +8400,12 @@ async function collectPermittedResearchFeedbackQuery(
       assessment: dp.outcome?.assessment ?? null,
       study: eligibleStudyById.get(dp.studyRef),
     };
-    eligibleDecisions.push(entry);
     verifiedDecisionById.set(did, entry);
   }
+
+  quarantineDisputedEvidence(eligibleReportById, verifiedDecisionById, rejectedReports, rejectedDecisions);
+  const eligibleReports = [...eligibleReportById.values()];
+  const eligibleDecisions = [...verifiedDecisionById.values()];
 
   // Explicitly audit all DecisionObservations so unlinked Paper / trading_pnl observations are visibly rejected
   const eligibleObservationIds = new Set(eligibleDecisions.map((d) => d.observationId));
@@ -9000,6 +9048,11 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
       continue;
     }
+    const purpose = classifyReportPurpose(ep, splitEntry.doc.properties);
+    if (purpose.reason) {
+      rejectedReports.push({ reportId: eid, reason: purpose.reason });
+      continue;
+    }
     candidateReports.push({
       doc: ev,
       reportId: eid,
@@ -9065,6 +9118,7 @@ async function collectPitPermittedKnowledgePoolQuery(
       const ancSplitPermitted = ancProps.splitRef && permittedSplitById.has(ancProps.splitRef);
       if (
         hasRestrictedMarkingQuery(ancProps)
+        || classifyReportPurpose(ancProps, splitById.get(ancProps.splitRef)?.properties).reason
         || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
         || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
         || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
@@ -9156,13 +9210,10 @@ async function collectPitPermittedKnowledgePoolQuery(
 
   // Stage 1E: Index & filter DecisionObservations + DecisionLogs (strict research_evaluation + PIT verifiedAt/observedAt <= asOf)
   const rawObsById = new Map();
-  const rawObsByDecisionId = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
     rawObsById.set(oid, obs);
-    const did = obs.properties?.decisionId;
-    if (did && !rawObsByDecisionId.has(did)) rawObsByDecisionId.set(did, obs);
   }
 
   const permittedDecisionById = new Map();
@@ -9230,8 +9281,8 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
-    const obsDoc = (dp.observationRef ? rawObsById.get(dp.observationRef) : null) ?? rawObsByDecisionId.get(did) ?? null;
-    if (!obsDoc) {
+    const obsDoc = rawObsById.get(dp.observationRef);
+    if (!obsDoc || obsDoc.properties?.decisionId !== did) {
       rejectedDecisions.push({ decisionId: did, reason: 'missing_linked_decision_observation' });
       continue;
     }
@@ -9306,6 +9357,8 @@ async function collectPitPermittedKnowledgePoolQuery(
       evidenceDigest: dp.outcome?.observationDigest ?? evalEntry.evidenceDigest ?? null,
     });
   }
+
+  quarantineDisputedEvidence(permittedReportById, permittedDecisionById, rejectedReports, rejectedDecisions, permittedObservationById);
 
   const rejectedObservations = [];
   for (const obs of allObservations) {
@@ -10474,14 +10527,17 @@ async function collectPitPermittedFactorLineagePoolQuery(
 
 // Both inspectors run on the caller's live, unmarked view, including for a
 // privileged evaluator. Use the same view for point lookups and for feedback.
+function visibleResearchEvidence(p) {
+  return !hasRestrictedMarkingQuery(p) && !p.markings?.length && !p.dataClassification?.compartments?.length
+    && ['PUBLIC', 'INTERNAL'].includes(p.dataClassification?.sensitivity);
+}
+
 function evidenceReader(objects) {
   const ids = { EvaluationReport: 'reportId', ValidationSplit: 'splitId', LearningDirective: 'directiveId' };
   const query = async spec => {
     if (!Object.hasOwn(ids, spec.type)) return objects.query(spec);
     const page = await objects.query({ ...spec, filter: UNMARKED_SQL_FILTER_GUARD });
-    return { ...page, items: page.items.filter(({ properties: p }) =>
-      !hasRestrictedMarkingQuery(p) && !p.markings?.length && !p.dataClassification?.compartments?.length
-      && ['PUBLIC', 'INTERNAL'].includes(p.dataClassification?.sensitivity)) };
+    return { ...page, items: page.items.filter(row => visibleResearchEvidence(row.properties)) };
   };
   return {
     query,
@@ -10522,11 +10578,14 @@ async function inspectResearchDecision({ decisionId }, context) {
   if (!observed.ok) return { ...base, reason: 'pit_observation:' + observed.reason };
   const feedback = await currentResearchFeedback(objects);
   const report = await evaluateReportPurpose(o.evaluationReportRef, objects, feedback);
-  if (!report.feedbackEligible) return { ...base, reason: report.reason };
+  if (!report.feedbackEligible && report.reason !== 'assessment_conflict') return { ...base, reason: report.reason };
   const eligible = feedback.eligibleDecisions.some(entry =>
     entry.decisionId === decisionId && entry.observationId === d.observationRef);
   return {
     ...base, currentVerified: true, assessment: verdict.assessment, feedbackEligible: eligible,
+    ...(['supported', 'refuted', 'insufficient'].includes(d.outcome?.assessment)
+      && evaluateDecisionVerificationTimestampQuery(d, Date.now(), true).status === 'verified_at_as_of'
+      ? { recordedAssessment: d.outcome.assessment } : {}),
     reason: eligible ? 'eligible' : feedback.rejectedDecisions.find(r => r.decisionId === decisionId)?.reason ?? 'not_recalled',
   };
 }
@@ -10535,16 +10594,14 @@ async function inspectEvaluationReport({ reportId }, context) {
   return evaluateReportPurpose(reportId, evidenceReader(context.objects));
 }
 
-async function evaluateReportPurpose(reportId, objects, collected) {
-  const report = await objects.read({ type: 'EvaluationReport', id: reportId });
-  const p = report?.properties;
+function classifyReportPurpose(p, sp) {
   const blocked = { kind: 'unclassified', feedbackEligible: false };
-  if (!p) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  if (!visibleResearchEvidence(p)) return { ...blocked, status: 'unavailable', reason: 'not_available' };
   const declaredRole = ['research-agent', 'independent-evaluator'].includes(p.evaluatorRole) ? p.evaluatorRole : 'unknown';
   const base = { ...blocked, status: 'available', declaredRole };
   if (declaredRole === 'unknown') return { ...base, reason: 'unknown_evaluator_role' };
   if (!p.studyRef) return { ...base, reason: 'missing_study_ref' };
-  if (p.sealedEvaluationHash) {
+  if (p.sealedEvaluationHash != null) {
     // A public attestation is evidence of a statement only. Never open a sealed split.
     if (declaredRole !== 'independent-evaluator' || !p.programRef || p.splitRef || !SHA256_RE_QUERY.test(p.sealedEvaluationHash)) {
       return { ...base, reason: 'ambiguous_attestation' };
@@ -10556,17 +10613,27 @@ async function evaluateReportPurpose(reportId, objects, collected) {
       ? { ...base, kind: 'diagnostic', reason: 'summary_only' }
       : { ...base, reason: 'missing_split_ref' };
   }
-  const split = await objects.read({ type: 'ValidationSplit', id: p.splitRef });
-  const sp = split?.properties;
-  if (!sp) return { ...base, reason: 'split_unavailable' };
+  if (!sp || !visibleResearchEvidence(sp)) return { ...base, reason: 'split_unavailable' };
   if (sp.studyRef !== p.studyRef) return { ...base, reason: 'split_study_mismatch' };
   if (sp.frozen !== true) return { ...base, reason: 'split_not_frozen' };
   if (sp.role === 'validation') return { ...base, kind: 'validation', reason: 'validation_only' };
   if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(sp.role)) return { ...base, reason: 'non_feedback_split' };
+  return { ...base, kind: sp.role };
+}
+
+async function evaluateReportPurpose(reportId, objects, collected) {
+  const report = await objects.read({ type: 'EvaluationReport', id: reportId });
+  const p = report?.properties;
+  const blocked = { kind: 'unclassified', feedbackEligible: false };
+  if (!p) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const split = p.splitRef && p.sealedEvaluationHash == null
+    ? await objects.read({ type: 'ValidationSplit', id: p.splitRef }) : null;
+  const purpose = classifyReportPurpose(p, split?.properties);
+  if (purpose.reason) return purpose;
   const feedback = collected ?? await currentResearchFeedback(objects);
   const eligible = feedback.eligibleReportById.has(reportId);
   return {
-    ...base, kind: sp.role, feedbackEligible: eligible,
+    ...purpose, feedbackEligible: eligible,
     reason: eligible ? 'eligible' : feedback.rejectedReports.find(r => r.reportId === reportId)?.reason ?? 'not_recalled',
   };
 }
@@ -12725,6 +12792,8 @@ const queries = {
       if (!splitVerdict.permitted) {
         return reject(splitVerdict.reason, `Linked ValidationSplit ${op.splitRef} failed containment gate (${splitVerdict.reason})`);
       }
+      const purpose = classifyReportPurpose(ep, sp.properties);
+      if (purpose.reason) return reject(purpose.reason, 'Report is not eligible for research feedback');
       // Anti-spoofing: verify observation metrics match authoritative EvaluationReport.metrics
       const metricCheck = observationMetricsMatchEvaluationReportQuery(ep, op.metrics);
       if (!metricCheck.ok) {
@@ -12732,24 +12801,10 @@ const queries = {
       }
     }
 
-    const expected = dp.judgment?.expectedMetrics ?? {};
-    // Authoritative metrics MUST come from EvaluationReport.metrics (never overridden by DecisionObservation.metrics!)
-    const actual = evalDoc ? (evalDoc.properties?.metrics ?? {}) : (op.metrics ?? {});
-    const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-    const actualNetBps = typeof actual.meanNetBps === 'number'
-      ? actual.meanNetBps
-      : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
-    const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
-    const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
-    if (actualNetBps === null && actualDd === null) {
-      return reject('missing_metrics', 'Research DecisionObservation lacks meanNetBps / maxDrawdownPct metrics');
-    }
-    const netOk = minNetBps === null || (actualNetBps !== null && actualNetBps >= minNetBps);
-    const ddOk = maxDd === null || (actualDd !== null && actualDd <= maxDd);
-    const evalOk = !evalDoc || evalDoc.properties?.conclusion === 'meets_objectives';
-    const supported = netOk && ddOk && evalOk;
+    const verdict = researchAssessment(dp, evalDoc?.properties, op.metrics);
+    if (!verdict) return reject('missing_metrics', 'Research DecisionObservation lacks meanNetBps / maxDrawdownPct metrics');
     return {
-      assessment: supported ? 'supported' : 'refuted',
+      ...verdict,
       verified: true,
       rejected: false,
       domain: 'research_evaluation',
@@ -12757,11 +12812,6 @@ const queries = {
       evaluationReportRef: op.evaluationReportRef,
       splitRef: op.splitRef,
       splitRole: splitDoc?.properties?.role ?? null,
-      netOk,
-      ddOk,
-      evalOk,
-      expectedMetrics: expected,
-      actualMetrics: actual,
     };
   }),
 

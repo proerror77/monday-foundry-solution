@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.15.0",
-  "digest": "a0dc3183e0261fdee73fc1fa7e813a25ad889d7fb3512447604ac3e4508c0d26",
+  "digest": "619c08418130ab6b366489e7affa4f3e23002580264781f327d755494bc1eb62",
   "document": {
     "id": "MondayV3",
     "version": "3.15.0",
@@ -18493,6 +18493,14 @@
               "enum": [
                 "available",
                 "unavailable"
+              ]
+            },
+            "recordedAssessment": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "insufficient"
               ]
             },
             "recordedState": {

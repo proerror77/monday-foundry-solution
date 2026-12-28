@@ -3296,30 +3296,30 @@ test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enf
     'ValidationSplit:gov:sp:4': { splitId: 'gov:sp:4', studyRef: 'gov:s:4', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-08-05T00:00:00Z', rangeTo: '2026-09-01T00:00:00Z', knownAt: '2026-09-02T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     // Unmarked inner-dev reports with permitted splits (allowed for search guidance)
     'EvaluationReport:gov:ev:1': {
-      reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives', knownAt: '2026-07-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives', knownAt: '2026-07-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 20, netReturnBps: 12, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:2': {
-      reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives', knownAt: '2026-08-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives', knownAt: '2026-08-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 22, netReturnBps: 14, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:3': {
-      reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet', knownAt: '2026-07-17T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet', knownAt: '2026-07-17T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 4, netReturnBps: -4, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     // SEALED_HOLDOUT and FOLD_VALIDATION reports MUST be strictly excluded from Bandit feedback!
     'EvaluationReport:gov:ev:sealed': {
-      reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
     },
     'EvaluationReport:gov:ev:fold': {
-      reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] }, markings: ['FOLD_VALIDATION'],
     },
   });
@@ -4451,6 +4451,55 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     status: 'available', kind: 'inner_dev', declaredRole: 'research-agent', feedbackEligible: true, reason: 'eligible',
   });
 
+  // Exercise the same evidence via both public inspectors, both retrieval paths and scoring.
+  const decisionId = 'dec:research-r1';
+  const reportId = 'src:eval:clean-r1:innerdev';
+  const queryParams = { asOf: gLoopAsOf, paradigm: 'cross_arb_carry' };
+  const assertExcluded = async graph => {
+    const report = await queries.InspectEvaluationReport({ reportId }, graph);
+    assert.equal(report.feedbackEligible, false);
+    const fb = await queries.ListEligibleResearchFeedback(queryParams, graph);
+    assert.deepEqual(fb.recalledEvaluationReportIds, []);
+    assert.deepEqual(fb.recalledDecisionLogIds, []);
+    const rec = await queries.RecommendNextResearchAxis(queryParams, graph);
+    const axis = rec.axes.find(row => row.axis === 'cost_decision_rule');
+    assert.deepEqual([axis.wins, axis.losses], [0, 0]);
+    assert.deepEqual(rec.recalledFeedbackIds, []);
+    const network = await queries.QueryResearchKnowledgeNetwork(queryParams, graph);
+    assert.ok(!JSON.stringify(network).includes(reportId));
+    assert.ok(!JSON.stringify(network).includes(decisionId));
+  };
+  const standalone = Object.fromEntries(gLoop.records);
+  delete standalone['DecisionLog:' + decisionId];
+  assert.ok(JSON.stringify(await queries.QueryResearchKnowledgeNetwork(queryParams, mockGraph(standalone))).includes(reportId));
+  for (const [report, split] of [
+    [{ sealedEvaluationHash: SHA_A }, {}],
+    [{ evaluatorRole: 'unknown' }, {}],
+    [{ evaluatorRole: undefined }, {}],
+    [{ dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: [] } }, {}],
+    [{}, { frozen: false }],
+  ]) {
+    const g = mockGraph(standalone);
+    Object.assign(g.records.get('EvaluationReport:' + reportId), report);
+    Object.assign(g.records.get('ValidationSplit:gov:split:clean-r1:inner-dev'), split);
+    await assertExcluded(g);
+  }
+  const disputed = mockGraph(Object.fromEntries(gLoop.records));
+  const stored = disputed.records.get('DecisionLog:' + decisionId).properties;
+  stored.outcome.assessment = 'refuted';
+  const review = await queries.InspectResearchDecision({ decisionId }, disputed);
+  assert.equal(review.recordedAssessment, 'refuted');
+  assert.equal(review.assessment, 'supported');
+  assert.equal(review.feedbackEligible, false);
+  assert.equal(review.reason, 'assessment_conflict');
+  await assertExcluded(disputed);
+  assert.equal(stored.outcome.assessment, 'refuted');
+  stored.outcome.reviewedAt = new Date(Date.parse(gLoopAsOf) + 60_000).toISOString();
+  const beforeReview = await queries.ListEligibleResearchFeedback(queryParams, disputed);
+  assert.deepEqual(beforeReview.recalledEvaluationReportIds, [reportId]);
+  assert.deepEqual(beforeReview.recalledDecisionLogIds, []);
+  assert.equal((await queries.InspectResearchDecision({ decisionId }, disputed)).recordedAssessment, undefined);
+
   // === 5. Pre-Recall & Pre-Statistics Containment Gate + Mandatory Negative Invariance Proof ===
   const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
   const fbBaseline = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: gLoop.objects });
@@ -4510,12 +4559,12 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     splitId: 'src:split:neg-sealed', studyRef: 'gov:study:holdout-only', datasetFamily: 'monday.funding_lake.v1', role: 'sealed_holdout', frozen: true, rangeFrom: '2026-12-22T04:44:48.708Z', rangeTo: '2026-12-23T10:44:48.708Z', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   for (const [id, props] of [
-    ['src:eval:neg-unknown', { reportId: 'src:eval:neg-unknown', studyRef: 'gov:study:clean-r1', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-unregistered', { reportId: 'src:eval:neg-unregistered', studyRef: 'gov:study:clean-r1', splitRef: 'src:split:ghost', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-r3-contam', { reportId: 'src:eval:neg-r3-contam', studyRef: 'gov:study:funding-carry-outerloop-20261224t014550z', splitRef: 'src:split:funding-outerloop-20261224t014550z:inner-dev', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-ind-val', { reportId: 'src:eval:neg-ind-val', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-val', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-holdout', { reportId: 'src:eval:neg-holdout', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-holdout', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-sealed', { reportId: 'src:eval:neg-sealed', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-sealed', conclusion: 'meets_objectives', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }],
+    ['src:eval:neg-unknown', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-unknown', studyRef: 'gov:study:clean-r1', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-unregistered', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-unregistered', studyRef: 'gov:study:clean-r1', splitRef: 'src:split:ghost', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-r3-contam', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-r3-contam', studyRef: 'gov:study:funding-carry-outerloop-20261224t014550z', splitRef: 'src:split:funding-outerloop-20261224t014550z:inner-dev', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-ind-val', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-ind-val', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-val', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-holdout', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-holdout', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-holdout', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-sealed', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-sealed', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-sealed', conclusion: 'meets_objectives', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }],
   ]) {
     await gLoop.objects.create({ type: 'EvaluationReport', id }, props);
   }
@@ -4669,7 +4718,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
   });
   const p01Before = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: gP01.objects });
   await gP01.objects.create({ type: 'EvaluationReport', id: 'src:eval:p01-legacy' }, {
-    reportId: 'src:eval:p01-legacy',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p01-legacy',
     studyRef: 'gov:study:p01-clean',
     splitRef: 'src:split:p01-dev',
     conclusion: 'meets_objectives',
@@ -4679,7 +4728,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP01.objects.create({ type: 'EvaluationReport', id: 'src:eval:p01-partial' }, {
-    reportId: 'src:eval:p01-partial',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p01-partial',
     studyRef: 'gov:study:p01-clean',
     splitRef: 'src:split:p01-dev',
     conclusion: 'meets_objectives',
@@ -4789,7 +4838,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP02.objects.create({ type: 'EvaluationReport', id: 'src:eval:p02-no-family' }, {
-    reportId: 'src:eval:p02-no-family',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p02-no-family',
     studyRef: 'gov:study:p02-unsplit-1',
     splitRef: 'src:split:p02-no-family',
     conclusion: 'meets_objectives',
@@ -5030,7 +5079,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP23.objects.create({ type: 'EvaluationReport', id: 'src:eval:p23-failed' }, {
-    reportId: 'src:eval:p23-failed',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p23-failed',
     studyRef: 'gov:study:p23',
     splitRef: 'src:split:p23-dev',
     conclusion: 'does_not_meet',
@@ -5169,7 +5218,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:m1-clean': {
-      reportId: 'src:eval:m1-clean',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:m1-clean',
       studyRef: 'gov:study:m1',
       splitRef: 'gov:split:m1-clean',
       conclusion: 'meets_objectives',
@@ -5262,7 +5311,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
 
   // Attack 1: EvaluationReport missing splitRef trying to borrow clean DecisionObservation.splitRef
   await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-no-split' }, {
-    reportId: 'src:eval:m1-no-split',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:m1-no-split',
     studyRef: 'gov:study:m1',
     conclusion: 'meets_objectives',
     metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
@@ -5322,7 +5371,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
     const decId = `dec:m1-${label}`;
     const obsId = `obs:m1-${label}`;
     await g.objects.create({ type: 'EvaluationReport', id: evalId }, {
-      reportId: evalId,
+      evaluatorRole: 'research-agent', reportId: evalId,
       studyRef,
       splitRef,
       conclusion: 'meets_objectives',
@@ -5374,7 +5423,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
 
   // Attack 6: Observation metric spoofing (-12 bps does_not_meet report spoofed as +45 bps supported by observation!)
   await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-losing' }, {
-    reportId: 'src:eval:m1-losing',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:m1-losing',
     studyRef: 'gov:study:m1',
     splitRef: 'gov:split:m1-clean',
     conclusion: 'does_not_meet',
@@ -5475,9 +5524,9 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
     'ValidationSplit:synthetic_isolated_test:sp1': { splitId: 'synthetic_isolated_test:sp1', studyRef: 'synthetic_isolated_test:s1', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-06-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     'ValidationSplit:synthetic_isolated_test:sp2': { splitId: 'synthetic_isolated_test:sp2', studyRef: 'synthetic_isolated_test:s2', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-20T00:00:00Z', rangeTo: '2026-07-05T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     'ValidationSplit:synthetic_isolated_test:sp3': { splitId: 'synthetic_isolated_test:sp3', studyRef: 'synthetic_isolated_test:s3', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-10T00:00:00Z', rangeTo: '2026-07-25T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev1': { reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev2': { reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev3': { reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev1': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev2': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev3': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
   });
   const synthClient = { async call(fnName, args) { return queries[fnName](args, { objects: gSynth.objects }); } };
   const synthPlanned = await selectNextFundingStudyInput({
@@ -5524,7 +5573,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:t1-clean': {
-      reportId: 'src:eval:t1-clean',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t1-clean',
       studyRef: 'gov:study:t1-clean',
       splitRef: 'gov:split:t1-clean-dev',
       conclusion: 'meets_objectives',
@@ -5574,7 +5623,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
     },
     'EvaluationReport:src:eval:t1-synthetic-sealed': {
-      reportId: 'src:eval:t1-synthetic-sealed',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t1-synthetic-sealed',
       studyRef: 'gov:study:t1-clean',
       splitRef: 'src:split:t1-synthetic-sealed',
       conclusion: 'meets_objectives',
@@ -5670,7 +5719,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:t3-clean-orig': {
-      reportId: 'src:eval:t3-clean-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t3-clean-orig',
       studyRef: 'gov:study:t3-horizon',
       splitRef: 'gov:split:t3-dev',
       programRef: 'gov:prog:t3-a',
@@ -5688,7 +5737,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // Inject 4 excluded/invalid restatements targeting src:eval:t3-clean-orig
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-sealed-restate' }, {
-    reportId: 'src:eval:t3-sealed-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-sealed-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5700,7 +5749,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-fold-restate' }, {
-    reportId: 'src:eval:t3-fold-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-fold-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5712,7 +5761,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-partial-restate' }, {
-    reportId: 'src:eval:t3-partial-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-partial-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5724,7 +5773,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-wrong-lineage-restate' }, {
-    reportId: 'src:eval:t3-wrong-lineage-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-wrong-lineage-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5744,7 +5793,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // Now inject a VALID, eligible, lineage-matching restatement -> cleanly supersedes original without double-counting!
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-clean-orig:restated-v36' }, {
-    reportId: 'src:eval:t3-clean-orig:restated-v36',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-clean-orig:restated-v36',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5763,7 +5812,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
   // Round-4 P1-2: Unmarked restatement laundering a SEALED_HOLDOUT-marked or FOLD_VALIDATION-marked original
   // on an inner_dev split MUST be rejected (`restatement_targets_restricted_original`) with bit-for-bit ZERO Bandit change!
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-sealed-on-dev' }, {
-    reportId: 'src:eval:t3-orig-marked-sealed-on-dev',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-orig-marked-sealed-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
     conclusion: 'meets_objectives',
@@ -5773,7 +5822,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-sealed-restate' }, {
-    reportId: 'src:eval:t3-launder-sealed-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-sealed-restate',
     restatesReportId: 'src:eval:t3-orig-marked-sealed-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5784,7 +5833,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-fold-on-dev' }, {
-    reportId: 'src:eval:t3-orig-marked-fold-on-dev',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-orig-marked-fold-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
     conclusion: 'meets_objectives',
@@ -5794,7 +5843,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-fold-restate' }, {
-    reportId: 'src:eval:t3-launder-fold-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-fold-restate',
     restatesReportId: 'src:eval:t3-orig-marked-fold-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5805,7 +5854,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-missing-orig' }, {
-    reportId: 'src:eval:t3-launder-missing-orig',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-missing-orig',
     restatesReportId: 'src:eval:t3-hidden-or-missing-original',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5843,7 +5892,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     'PlaybookProgram:gov:prog:t4-orphan': { programId: 'gov:prog:t4-orphan', paradigm: 'cross_arb_carry' },
     'PlaybookProgram:gov:prog:t4-ghost-study': { programId: 'gov:prog:t4-ghost-study', studyRef: 'gov:study:does-not-exist', paradigm: 'cross_arb_carry' },
     'EvaluationReport:src:eval:t4-a': {
-      reportId: 'src:eval:t4-a', studyRef: 'gov:study:t4-a', splitRef: 'gov:split:t4-a-dev', conclusion: 'meets_objectives',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t4-a', studyRef: 'gov:study:t4-a', splitRef: 'gov:split:t4-a-dev', conclusion: 'meets_objectives',
       metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
       costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
       markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
@@ -5985,7 +6034,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:r5-clean-anchor': {
-      reportId: 'src:eval:r5-clean-anchor',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:r5-clean-anchor',
       studyRef: 'gov:study:r5-hor',
       splitRef: 'gov:split:r5-hor-dev',
       conclusion: 'meets_objectives',
@@ -6006,7 +6055,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase1 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6017,7 +6066,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6028,7 +6077,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:zz-restricted-orig': {
-      reportId: 'src:eval:zz-restricted-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       conclusion: 'meets_objectives',
@@ -6047,7 +6096,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase2 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6058,7 +6107,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-hidden-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6078,7 +6127,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase3 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6089,7 +6138,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6100,7 +6149,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:zz-restricted-orig': {
-      reportId: 'src:eval:zz-restricted-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       conclusion: 'meets_objectives',
@@ -6117,7 +6166,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase4 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:cycle-a': {
-      reportId: 'src:eval:cycle-a',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:cycle-a',
       restatesReportId: 'src:eval:cycle-b',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6128,7 +6177,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:cycle-b': {
-      reportId: 'src:eval:cycle-b',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:cycle-b',
       restatesReportId: 'src:eval:cycle-a',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6148,7 +6197,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase5 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-r2-latest': {
-      reportId: 'src:eval:a-r2-latest',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-r2-latest',
       restatesReportId: 'src:eval:m-r1-mid',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6161,7 +6210,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:m-r1-mid': {
-      reportId: 'src:eval:m-r1-mid',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:m-r1-mid',
       restatesReportId: 'src:eval:z-r0-legacy',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6174,7 +6223,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-r0-legacy': {
-      reportId: 'src:eval:z-r0-legacy',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-r0-legacy',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       programRef: 'gov:prog:r5-cal',
@@ -6361,7 +6410,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
         dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       },
       'EvaluationReport:src:eval:future-clean-dev': {
-        reportId: 'src:eval:future-clean-dev',
+        evaluatorRole: 'research-agent', reportId: 'src:eval:future-clean-dev',
         studyRef: 'gov:study:future-clean',
         splitRef: 'gov:split:future-clean-dev',
         conclusion: 'meets_objectives',
@@ -6418,7 +6467,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
         dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
       };
       base[`EvaluationReport:${OPAQUE_RESTRICTED_REPORT_ID}`] = {
-        reportId: OPAQUE_RESTRICTED_REPORT_ID,
+        evaluatorRole: 'research-agent', reportId: OPAQUE_RESTRICTED_REPORT_ID,
         studyRef: 'gov:study:future-clean',
         splitRef: FUTURE_SEALED_WINDOW.windowId,
         conclusion: 'meets_objectives',
@@ -6657,7 +6706,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:future-overlap-inj' }, {
-      reportId: 'src:eval:future-overlap-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:future-overlap-inj',
       studyRef: 'gov:study:future-overlap-inj',
       splitRef: 'gov:split:future-overlap-inj',
       conclusion: 'meets_objectives',
@@ -6686,7 +6735,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:missing-proj-inj' }, {
-      reportId: 'src:eval:missing-proj-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:missing-proj-inj',
       studyRef: 'gov:study:missing-proj-inj',
       splitRef: 'gov:split:missing-proj-inj',
       conclusion: 'meets_objectives',
@@ -6724,7 +6773,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:expired-proj-inj' }, {
-      reportId: 'src:eval:expired-proj-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:expired-proj-inj',
       studyRef: 'gov:study:expired-proj-inj',
       splitRef: 'gov:split:expired-proj-inj',
       conclusion: 'meets_objectives',

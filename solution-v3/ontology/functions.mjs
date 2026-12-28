@@ -232,6 +232,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
       type: 'object', additionalProperties: false, required: ['status', 'feedbackEligible', 'currentVerified', 'reason'],
       properties: {
         status: { type: 'string', enum: ['available', 'unavailable'] },
+        recordedAssessment: { type: 'string', enum: ['supported', 'refuted', 'insufficient'] },
         recordedState: text, approvalRelease: sha256, currentVerified: { type: 'boolean' },
         assessment: { type: 'string', enum: ['supported', 'refuted', 'insufficient'] },
         feedbackEligible: { type: 'boolean' }, reason: text,
