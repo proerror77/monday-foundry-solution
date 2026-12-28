@@ -27,7 +27,9 @@ export function buildV1SnapshotFromEvidence() {
     return monthMap.get(id);
   };
 
-  objects.Market.push({ id: evidence.market.id, revision: 1, properties: evidence.market });
+  const markets = new Map();
+  for (const m of [evidence.market, ...(evidence.markets ?? [])]) if (m && !markets.has(m.id)) markets.set(m.id, m);
+  for (const m of markets.values()) objects.Market.push({ id: m.id, revision: 1, properties: m });
   for (const cm of evidence.costModels) objects.CostModel.push({ id: cm.id, revision: 1, properties: cm });
   // Add an unreferenced CostModel to prove even unreferenced V1 CostModels are never silently dropped.
   objects.CostModel.push({
@@ -37,6 +39,7 @@ export function buildV1SnapshotFromEvidence() {
   for (const h of evidence.hypotheses) objects.Hypothesis.push({ id: h.id, revision: 1, properties: h });
 
   for (const s of evidence.studies) {
+    const marketId = s.market ?? evidence.market.id;
     const isSuperseded = evidence.studies.some(other => (other.supersedes ?? []).includes(s.id));
     objects.Study.push({
       id: s.id, revision: isSuperseded ? 2 : 1,
@@ -53,7 +56,7 @@ export function buildV1SnapshotFromEvidence() {
       if (!seenDataset.has(d.id)) {
         seenDataset.add(d.id);
         objects.Dataset.push({ id: d.id, revision: 1, properties: d });
-        links.DatasetMarket.push({ from: d.id, to: evidence.market.id });
+        links.DatasetMarket.push({ from: d.id, to: marketId });
       }
       links.StudyDatasets.push({ from: s.id, to: d.id });
     }
@@ -68,7 +71,7 @@ export function buildV1SnapshotFromEvidence() {
       objects.Exposure.push({
         id: exp.id, revision: 1,
         properties: {
-          id: exp.id, title: exp.title, marketId: evidence.market.id, role: exp.role,
+          id: exp.id, title: exp.title, marketId, role: exp.role,
           firstDay: exp.firstDay, lastDay: exp.lastDay,
           exposedSince: exp.exposedSince ?? s.exposedSince, basis: s.basis,
         },
@@ -78,8 +81,8 @@ export function buildV1SnapshotFromEvidence() {
       for (const day of daysBetween(exp.firstDay, exp.lastDay)) {
         const month = day.slice(0, 7);
         const dom = Number(day.slice(8, 10));
-        ensureMonth(evidence.market.id, month).exposedDays.add(dom);
-        touchedMonths.add(`${evidence.market.id}:${month}`);
+        ensureMonth(marketId, month).exposedDays.add(dom);
+        touchedMonths.add(`${marketId}:${month}`);
       }
       for (const mmId of touchedMonths) links.ExposureMonths.push({ from: exp.id, to: mmId });
     }
@@ -87,13 +90,13 @@ export function buildV1SnapshotFromEvidence() {
       objects.HoldoutClaim.push({
         id: c.id, revision: 1,
         properties: {
-          id: c.id, title: c.title, marketId: evidence.market.id, statement: c.statement,
+          id: c.id, title: c.title, marketId, statement: c.statement,
           firstDay: c.firstDay, lastDay: c.lastDay, state: 'disputed', claimedAt: c.claimedAt,
         },
       });
       links.ClaimStudy.push({ from: c.id, to: s.id });
       links.ClaimContradictions.push({ from: c.id, to: c.contradictedBy });
-      links.ClaimMonths.push({ from: c.id, to: `${evidence.market.id}:${c.firstDay.slice(0, 7)}` });
+      links.ClaimMonths.push({ from: c.id, to: `${marketId}:${c.firstDay.slice(0, 7)}` });
     }
     for (const f of s.findings) {
       objects.Finding.push({
@@ -183,12 +186,23 @@ test('V1 -> V2 lossless migration maps every V1 type, state, SHA-256 digest, mar
     assert.equal(plan.accounting[type].length, snapshot.counts[type], `zero dropped ${type}`);
   }
 
-  // Exact Study state mapping for all 4 V1 states.
+  // Exact Study state mapping for all 4 V1 states and multi-market V2 preservation.
   const studyState = id => plan.ops.find(op => op.objectType === 'Study' && op.objectId === id).properties.state;
   assert.equal(studyState('dec-holdout-study'), 'Planning');
   assert.equal(studyState('jan-running-study'), 'Executing');
   assert.equal(studyState('oi-vol-sequence'), 'Concluded');
+  assert.equal(studyState('r28-item212-nonsealed-factor-factory'), 'Concluded');
   assert.equal(studyState('oi-fast-trend'), 'Stopped');
+
+  // Multi-market V1 -> V2 mapping preserves bybit-linear Dataset, DatasetVersion link, and MarketMonth exposure.
+  const bybitDataset = plan.ops.find(op => op.objectType === 'Dataset' && op.objectId === 'v1:market:bybit-linear');
+  assert.ok(bybitDataset, 'bybit-linear market mapped to V2 Dataset');
+  const bybitDsVersion = plan.ops.find(op => op.objectType === 'DatasetVersion' && op.objectId === 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1');
+  assert.ok(bybitDsVersion, 'bybit-linear DatasetVersion preserved');
+  assert.equal(bybitDsVersion.properties.datasetRef, 'v1:market:bybit-linear');
+  const bybitAugExposure = plan.ops.find(op => op.objectType === 'DataExposureRecord' && op.objectId === 'v1:month-exposure:bybit-linear:2026-08');
+  assert.ok(bybitAugExposure, 'bybit-linear August MarketMonth migrated as DataExposureRecord');
+  assert.equal(bybitAugExposure.properties.datasetVersionRef, 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1');
 
   // Exact SHA-256 Evidence and DatasetVersion fidelity.
   for (const ev of snapshot.objects.Evidence) {
