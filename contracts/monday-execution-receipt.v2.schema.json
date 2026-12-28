@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-execution-receipt.v2.schema.json",
+  "title": "Monday Execution Receipt Contract (monday-execution-receipt/v2)",
+  "description": "Active cold lifecycle execution receipt contract covering both the wire RecordExecutionReceiptInput posted via RecordExecutionReceipt and the durable on-disk PersistedExecutionReceipt (monday-execution-receipt/v2) written atomically by monday-executor. Matches rust_hft/tools/foundry-seam/src/executor/{mod.rs,types.rs}; supersedes v1 on disk by binding requestedDeployment, verifiedSource, modelDigest, and isFixture inside ReceiptEvidence.",
+  "oneOf": [
+    { "$ref": "#/$defs/recordExecutionReceiptInput" },
+    { "$ref": "#/$defs/persistedExecutionReceipt" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest."
+    },
+    "nullableString": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ]
+    },
+    "operationId": {
+      "type": "string",
+      "pattern": "^(?:monday(?:-executor)?:)?(?:ActivateStrategy|SuspendStrategy|PauseStrategy|RetireStrategy|CancelStrategy|StopStrategy|ReconcileDeployment|ReconcileStrategyDeployment)$",
+      "not": {
+        "pattern": "^(?:governance|colab|gcp):"
+      },
+      "description": "Authoritative lifecycle operation performed externally (e.g. monday-executor:ActivateStrategy)."
+    },
+    "receiptStatus": {
+      "type": "string",
+      "enum": [
+        "activated",
+        "active",
+        "failed",
+        "activation_failed",
+        "rejected",
+        "suspended",
+        "paused",
+        "retired",
+        "stopped",
+        "canceled",
+        "succeeded"
+      ],
+      "description": "Authoritative observed outcome matching deployment confirmation guards."
+    },
+    "strategyDeploymentRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Requested StrategyDeployment target bound inside ReceiptEvidence. Matches StrategyDeploymentRecord in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "deploymentId",
+        "state",
+        "revision",
+        "strategyVersionRef",
+        "targetPortfolioRef",
+        "targetRuntimeDeploymentRef",
+        "configDigest"
+      ],
+      "properties": {
+        "deploymentId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "title": { "$ref": "#/$defs/nullableString" },
+        "state": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "strategyVersionRef": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "targetPortfolioRef": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "tradingAccountRef": { "$ref": "#/$defs/nullableString" },
+        "targetRuntimeDeploymentRef": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "environmentRef": { "$ref": "#/$defs/nullableString" },
+        "allocationProposalRef": { "$ref": "#/$defs/nullableString" },
+        "riskAssessmentRef": { "$ref": "#/$defs/nullableString" },
+        "approvalRef": { "$ref": "#/$defs/nullableString" },
+        "configDigest": { "$ref": "#/$defs/sha256" },
+        "externalDeploymentId": { "$ref": "#/$defs/nullableString" }
+      }
+    },
+    "recordExecutionReceiptInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Wire payload posted to RecordExecutionReceipt action. Matches RecordExecutionReceiptInput in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "receiptId",
+        "title",
+        "operationId",
+        "externalId",
+        "status",
+        "observedAt",
+        "payloadDigest",
+        "verifiedSource"
+      ],
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "not": {
+            "pattern": "^(?:gov-rcpt:|rcpt:(?:gov|resume|request):|governance:)"
+          }
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "operationId": { "$ref": "#/$defs/operationId" },
+        "externalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "providerRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "not": {
+            "pattern": "^(?:colab|gcp|governance)$"
+          }
+        },
+        "status": { "$ref": "#/$defs/receiptStatus" },
+        "sequence": { "type": "integer", "minimum": 0 },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "payloadDigest": { "$ref": "#/$defs/sha256" },
+        "verifiedSource": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "not": {
+            "pattern": "^(?:foundry:governance(?:$|:)|colab:|gcp:)"
+          }
+        },
+        "artifactRefs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "receiptEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Redacted execution and readback evidence hashed to produce payloadDigest. Matches ReceiptEvidence in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "requestedDeployment",
+        "verifiedSource",
+        "modelDigest",
+        "isFixture",
+        "deploymentId",
+        "revision",
+        "idempotencyKey",
+        "operationId",
+        "externalId",
+        "codeDigest",
+        "configDigest",
+        "commandProgram",
+        "commandExitCode",
+        "commandStdout",
+        "commandStderr",
+        "readbackProgram",
+        "readbackExitCode",
+        "readbackStdout",
+        "readbackStderr",
+        "observedState",
+        "status",
+        "observedAt"
+      ],
+      "properties": {
+        "requestedDeployment": { "$ref": "#/$defs/strategyDeploymentRecord" },
+        "verifiedSource": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "not": {
+            "pattern": "^(?:foundry:governance(?:$|:)|colab:|gcp:)"
+          }
+        },
+        "modelDigest": {
+          "oneOf": [
+            { "$ref": "#/$defs/sha256" },
+            { "type": "null" }
+          ]
+        },
+        "isFixture": { "type": "boolean" },
+        "deploymentId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "operationId": { "$ref": "#/$defs/operationId" },
+        "externalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "codeDigest": { "$ref": "#/$defs/sha256" },
+        "configDigest": { "$ref": "#/$defs/sha256" },
+        "commandProgram": { "type": "string", "minLength": 1 },
+        "commandExitCode": { "type": "integer" },
+        "commandStdout": { "type": "string" },
+        "commandStderr": { "type": "string" },
+        "readbackProgram": { "type": "string", "minLength": 1 },
+        "readbackExitCode": { "type": "integer" },
+        "readbackStdout": { "type": "string" },
+        "readbackStderr": { "type": "string" },
+        "observedState": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/receiptStatus" },
+        "observedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "deploymentConfirmationAction": {
+      "description": "Deployment confirmation action submitted after RecordExecutionReceipt. Matches DeploymentConfirmationAction in hft-foundry-seam/src/executor/types.rs.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id", "external_deployment_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentActivated" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "external_deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentActivationFailed" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentSuspended" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentRetired" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        }
+      ]
+    },
+    "persistedExecutionReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Durable local v2 receipt persisted atomically on disk before Foundry HTTP upload. Matches PersistedExecutionReceipt in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "schemaVersion",
+        "deploymentId",
+        "revision",
+        "idempotencyKey",
+        "isFixture",
+        "evidence",
+        "receiptInput",
+        "confirmationAction",
+        "submitted"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "monday-execution-receipt/v2",
+          "description": "Active v2 contract schema identifier for durable monday-executor lifecycle receipts."
+        },
+        "deploymentId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "isFixture": { "type": "boolean" },
+        "evidence": { "$ref": "#/$defs/receiptEvidence" },
+        "receiptInput": { "$ref": "#/$defs/recordExecutionReceiptInput" },
+        "confirmationAction": { "$ref": "#/$defs/deploymentConfirmationAction" },
+        "submitted": { "type": "boolean" },
+        "submittedAt": {
+          "oneOf": [
+            { "type": "string", "format": "date-time" },
+            { "type": "null" }
+          ]
+        },
+        "lastError": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+  }
+}
