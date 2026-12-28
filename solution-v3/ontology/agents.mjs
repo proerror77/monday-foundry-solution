@@ -46,7 +46,7 @@ export const V3_AGENT_PROFILES = [
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources', 'QueryResearchLabIndex',
     ],
     actions: [
-      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'FreezeResearchReplication', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
+      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'PrecommitForwardReplication', 'FreezeResearchReplication', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
       'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
@@ -87,7 +87,7 @@ export const V3_AGENT_PROFILES = [
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources', 'QueryResearchLabIndex',
     ],
     actions: [
-      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'AttestResearchReplication', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'VerifyForwardReplicationInputs', 'AttestResearchReplication', 'ConfirmTradingDecisionOutcome',
       'UpdateFactorStatus', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'OpenOperationalReview', 'AdvanceOperationalReview',

@@ -228,6 +228,8 @@ export const researchDomain = domain(
       summary: field('后续剧本与研究计划必须遵守的可执行硬规则', text, true, ui('强制执行硬规则', '教训规则')),
       falsifiedClaim: field('已被真实证据证伪的旧假设', text, true, ui('已被证伪的旧假设', '教训规则')),
       recordedBy: field('记录主体', text, true, ui('提炼记录人', '审计与密级')),
+      registeredBy: field('合约回放教训的认证登记主体', text, false, ui('认证登记人', '审计与密级')),
+      registeredAt: valueField('服务端登记合约回放教训的时间', 'UtcTimestamp', false, ui('服务端登记时间', '审计与密级')),
       recordedAt: sharedField('eventAt', true, ui('记录生效时间', '审计与密级')),
       dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '审计与密级')),
       markings: sharedField('markings', true, ui('盲测隔离标签', '审计与密级')),

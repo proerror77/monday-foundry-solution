@@ -9,6 +9,11 @@ const study = {
 };
 const replayUi = label => ui(label, '合约离线回测');
 export const replayStudyProperties = {
+  forwardDigest: valueField('前向课题、教训和双期方案摘要', 'Sha256Digest', false, replayUi('前向方案摘要')),
+  forwardPlanJson: field('首期完整参数和复验期切分约定，不含事后行情', { type: 'string', maxLength: 65_536 }, false, replayUi('前向方案')),
+  forwardCommittedAt: valueField('服务端冻结前向方案时间', 'UtcTimestamp', false, replayUi('前向冻结时间')),
+  forwardCommittedBy: field('冻结前向方案的研究员', text, false, replayUi('前向发起人')),
+  forwardPlanApprover: field('独立批准前向课题的主体', text, false, replayUi('前向课题审批人')),
   cexReplayStatus: field('历史单次回测状态（只读归档）', oneOf('requested', 'completed', 'failed'), false, replayUi('回测状态')),
   cexReplayRequestedBy: field('登记请求的认证主体', text, false, replayUi('发起人')),
   cexReplayApprovedBy: field('批准该回测进入执行阶段的独立主体', text, false, replayUi('审批人')),
@@ -61,6 +66,11 @@ export const researchRun = entity('ResearchRun', '研究实验', '课题内一�
   fillCount: runField('模拟成交次数', count, false),
   orderCount: runField('模拟委托次数', count, false),
   eventCount: runField('市场事件数', count, false),
+  forwardReviewer: runField('前向输入独立复核人', text, false),
+  forwardReviewedAt: valueField('前向输入复核时间', 'UtcTimestamp', false, replayUi('输入复核时间')),
+  forwardAuditDigest: digest('前向输入审计凭证摘要', false),
+  forwardPermitSha256: digest('本实验的离线签名许可文件摘要', false),
+  forwardReviewDigest: digest('四份许可与输入核验记录摘要', false),
   replicationDigest: digest('事前配对方案摘要', false),
   replicationAnchorId: runField('首期实验组编号', key, false),
   replicationStudyId: runField('复验课题编号', key, false),
@@ -84,7 +94,7 @@ const record = properties => ({
 });
 function operation(apiName, description, properties) {
   const guard = 'Can' + apiName;
-  const deps = apiName.endsWith('ResearchReplication') ? replicationDependencies : dependencies;
+  const deps = replicationDependencies;
   const parameters = record(properties);
   const args = Object.fromEntries(parameters.required.map(parameter => [parameter, { parameter }]));
   return {
@@ -98,11 +108,19 @@ function operation(apiName, description, properties) {
       apiName: guard, description: '校验是否允许' + description, parameters, dependencies: deps,
       returns: { type: 'boolean' }, typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
     },
-    edit: { apiName, description, parameters, returns: run, edits: true, dependencies: deps },
+    edit: { apiName, description, parameters, returns: apiName === 'PrecommitForwardReplication' ? study : run, edits: true, dependencies: deps },
   };
 }
 const identity = { run, requestSha256: sha256, engineSha256: sha256 };
 const operations = [
+  operation('PrecommitForwardReplication', '行情产生前冻结双期课题、教训、选样规则与单变量对照', {
+    study, replicationStudyId: key, directiveId: key, engineSha256: sha256, selectionDigest: sha256,
+    controlJson: requestJson, guidedJson: requestJson, replicationSplitId: key, splitRole: oneOf('train', 'inner_dev'),
+  }),
+  operation('VerifyForwardReplicationInputs', '独立核验两期新样本、配对方案与四份离线签名许可', {
+    run, replicationDigest: sha256, auditDigest: sha256,
+    permits: { type: 'array', minItems: 4, maxItems: 4, items: record({ runId: key, permitSha256: sha256 }) },
+  }),
   operation('FreezeResearchReplication', '审批前冻结教训、唯一变化项、两期对照与预算', { run, directiveId: key, replicationStudyId: key }),
   operation('AttestResearchReplication', '独立核验四份模拟回执、来源与独立时段，登记外部核验凭证', { run, receiptDigest: sha256, auditDigest: sha256 }),
   operation('RequestCexReplay', '在执行中的课题预算内申请一组冻结的离线回测参数', { study, arm, variable, requestJson, engineSha256: sha256 }),
@@ -112,7 +130,7 @@ const operations = [
 export const replayActions = operations.map(op => op.action);
 export const replayGuards = operations.map(op => op.guard);
 export const replayEdits = operations.map(op => op.edit);
-const research = { dependencies, typeClasses: [{ kind: 'function-kind', name: 'research' }] };
+const research = { dependencies: replicationDependencies, typeClasses: [{ kind: 'function-kind', name: 'research' }] };
 const status = oneOf('pending', 'ready', 'completed', 'failed', 'blocked');
 export const replayInspection = {
   apiName: 'InspectCexReplay',
@@ -123,6 +141,7 @@ export const replayInspection = {
     properties: {
       runId: key, studyId: key, state: text, status,
       requestJson, requestSha256: sha256, engineSha256: sha256, receiptJson, receiptSha256: sha256,
+      replicationDigest: sha256, forwardAuditDigest: sha256, forwardPermitSha256: sha256,
     },
   },
   ...research,
@@ -156,7 +175,7 @@ export const inspectResearchReplication = {
       adopted: { type: 'boolean' }, consumed: { type: 'boolean' }, feedbackEligible: { type: 'boolean' },
       verdict: oneOf('supported', 'refuted', 'inconclusive'), reason: text,
       directiveId: key, variable, replicationDigest: sha256, receiptDigest: sha256, auditDigest: sha256,
-      firstNetLiftUsd: text, laterNetLiftUsd: text,
+      firstNetLiftUsd: text, laterNetLiftUsd: text, forwardReviewDigest: sha256, forwardAuditDigest: sha256,
       arms: { type: 'array', maxItems: 4, items: record({ runId: key, arm, studyId: key, state: text }) },
     },
   },

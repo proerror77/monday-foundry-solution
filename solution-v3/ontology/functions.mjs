@@ -1071,6 +1071,9 @@ export const GUARD_FUNCTIONS = [
         role: { type: 'string', enum: ['train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'] },
         rangeFrom: instant,
         rangeTo: instant,
+        knownAt: instant,
+        evidenceDigest: sha256,
+        frozen: { type: 'boolean' },
         purgeGapSeconds: { type: 'integer', minimum: 0, maximum: 86_400 * 30 },
         dataClassification: {
           type: 'object',

@@ -31,7 +31,7 @@ import {
 } from '../../scripts/install-monday-v3.mjs';
 import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
-import { digestReplay, syntheticReplay } from './cex-replay-fixture.mjs';
+import { digestReplay, forwardFixture, syntheticReplay } from './cex-replay-fixture.mjs';
 
 holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
@@ -399,7 +399,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.18.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.19.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -1117,6 +1117,54 @@ test('MondayV3 freezes the two-period synthetic comparison before per-run approv
   assert.equal(result.reason, 'synthetic_only');
   assert.equal(result.verdict, 'inconclusive');
   assert.equal(result.feedbackEligible, false);
+});
+
+test('MondayV3 reserves two future periods via live role checks and refuses early evidence', { timeout: 120_000 }, async () => {
+  // Real engine time. No permit, tape, worker or result is created in this test.
+  const f = forwardFixture();
+  const lookup = async (type, where) => (await research.query({ type, where })).items;
+  await evaluator.apply('RegisterProtectedWindowBoundary', {
+    ...f.boundary.actionInput, boundaryId: 'gov:boundary:prospective-latency',
+  });
+  await research.apply('CreateLearningDirective', f.directive);
+  const [lesson] = await lookup('LearningDirective', { directiveId: f.directive.directiveId });
+  assert.ok(lesson.properties.registeredBy && lesson.properties.registeredAt);
+  assert.notEqual(lesson.properties.registeredBy, f.directive.recordedBy);
+  for (const s of f.studies) {
+    const study = { type: 'Study', id: s.studyId };
+    await assert.rejects(research.apply('CreateStudy', { ...s, knownAt: f.directive.recordedAt }), err => err.status === 409);
+    await research.apply('CreateStudy', s);
+    for (const toState of ['Planning', 'AwaitingPlanApproval']) {
+      await research.apply('AdvanceStudyState', { study, toState });
+    }
+    const approve = { study, toState: 'Executing' };
+    await assert.rejects(research.apply('AdvanceStudyState', approve), err => err.status === 409);
+    await evaluator.apply('AdvanceStudyState', approve);
+  }
+  await assert.rejects(evaluator.apply('PrecommitForwardReplication', f.precommit), err => err.status === 403);
+  await research.apply('PrecommitForwardReplication', f.precommit);
+  await assert.rejects(research.apply('PrecommitForwardReplication', f.precommit), err => err.status === 409);
+  const [first, later] = await Promise.all(f.studies.map(async ({ studyId }) => (await lookup('Study', { studyId }))[0].properties));
+  assert.match(first.forwardDigest, /^[a-f0-9]{64}$/);
+  assert.equal(first.forwardDigest, later.forwardDigest);
+  assert.equal(first.forwardCommittedAt, later.forwardCommittedAt);
+  assert.equal(first.forwardCommittedBy, lesson.properties.registeredBy);
+  assert.notEqual(first.forwardCommittedBy, first.forwardPlanApprover);
+  assert.ok(Date.parse(first.forwardCommittedAt) < Date.parse(first.periodFrom));
+  assert.deepEqual(JSON.parse(later.forwardPlanJson), f.precommit);
+  for (const split of f.splits) {
+    await assert.rejects(research.apply('RegisterValidationSplit', split), err => err.status === 409);
+    await assert.rejects(evaluator.apply('RegisterValidationSplit', split), err => err.status === 409);
+    assert.deepEqual(await lookup('ValidationSplit', { splitId: split.splitId }), []);
+  }
+  for (const { request } of f.requests) {
+    await assert.rejects(research.apply('RequestCexReplay', request), err => err.status === 409);
+  }
+  for (const { studyId } of f.studies) assert.deepEqual(await lookup('ResearchRun', { studyRef: studyId }), []);
+  // Exercise the action ACL on an existing, historical run. It can never be reviewed as forward.
+  const review = { ...f.review, run: syntheticReplay('binance_usdm').run, replicationDigest: first.forwardDigest };
+  await assert.rejects(research.apply('VerifyForwardReplicationInputs', review), err => err.status === 403);
+  await assert.rejects(evaluator.apply('VerifyForwardReplicationInputs', review), err => err.status === 409);
 });
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
@@ -3290,7 +3338,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.18.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.19.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3299,7 +3347,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.18.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.19.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');

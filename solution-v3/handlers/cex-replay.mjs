@@ -35,13 +35,31 @@ const replayUnits = value => {
   return BigInt(whole + fraction.padEnd(8, '0'));
 };
 
+// Historical inputs end 24h before September 2026. Forward inputs start only
+// after the registered December protection and a full day of separation.
+export const FORWARD_REQUEST_SCHEMA = 'monday.cex_replay.forward_request.v1';
+const FORWARD_RECIPE_KEYS = CEX_REPLAY_KEYS.filter(k => k !== 'tapeSha256');
 export function parseCexReplayRequest(raw) {
+  return replayPayload(raw, false);
+}
+
+// Precommit the full recipe before data exists. A recipe can never be executed.
+export function parseForwardRecipe(raw) {
+  // Compact ASCII only. Reserve exactly the serialized key and SHA-256 without fabricating evidence.
+  if (typeof raw !== 'string' || raw.length + ',"tapeSha256":""'.length + 64 > 16_384) return null;
+  return replayPayload(raw, true);
+}
+
+function replayPayload(raw, recipe) {
   const r = compactReplayObject(raw, 16_384);
-  if (!r || !replayKeys(r, CEX_REPLAY_KEYS) || r.schema !== 'monday.cex_replay.request.v1'
-      || !replayId(r.studyId) || !replayId(r.splitId) || !replayHash(r.tapeSha256)
+  if (!r || !replayKeys(r, recipe ? FORWARD_RECIPE_KEYS : CEX_REPLAY_KEYS)) return null;
+  if (r.schema === FORWARD_REQUEST_SCHEMA) {
+    if (r.fromUs < 1_798_848_000_000_000 || (!recipe && r.toUs > Date.now() * 1000)) return null;
+  } else if (recipe || r.schema !== 'monday.cex_replay.request.v1' || r.toUs > 1_788_134_400_000_000) return null;
+  if (!replayId(r.studyId) || !replayId(r.splitId) || (!recipe && !replayHash(r.tapeSha256))
       || !CEX_REPLAY_FAMILIES.has(r.venue) || typeof r.symbol !== 'string' || !/^[A-Z0-9]{1,28}USDT$/.test(r.symbol)
       || !Number.isSafeInteger(r.fromUs) || !Number.isSafeInteger(r.toUs) || r.fromUs % 1000 || r.toUs % 1000
-      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000 || r.toUs > 1_788_134_400_000_000
+      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000
       || !Number.isInteger(r.intervalMs) || r.intervalMs < 1 || r.intervalMs > 86_400_000
       || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > CEX_REPLAY_SILENCE_MS
       || !Number.isFinite(r.threshold) || r.threshold < 0 || typeof r.formula !== 'object') return null;
@@ -59,14 +77,19 @@ function replayDecimal(raw) {
   return coefficient.length < 29 || (coefficient.length === 29 && coefficient <= '79228162514264337593543950335');
 }
 
-export function parseCexReplayResult(raw, req, requestSha256, engineSha256) {
+export function parseCexReplayResult(raw, req, requestSha256, engineSha256, forwardPermitSha256) {
   const r = compactReplayObject(raw, 4096);
   if (!r || r.schema !== 'monday.cex_replay.result.v1' || r.requestSha256 !== requestSha256 || r.engineSha256 !== engineSha256) return null;
+  let keys = CEX_REPLAY_RESULT_BASE;
+  if (req.schema === FORWARD_REQUEST_SCHEMA) {
+    if (!replayHash(forwardPermitSha256) || r.forwardPermitSha256 !== forwardPermitSha256) return null;
+    keys = [...keys, 'forwardPermitSha256'];
+  }
   if (r.state === 'failed') {
-    return replayKeys(r, [...CEX_REPLAY_RESULT_BASE, 'failureCode'])
+    return replayKeys(r, [...keys, 'failureCode'])
       && ['host_failed', 'timeout', 'invalid_receipt'].includes(r.failureCode) ? r : null;
   }
-  if (r.state !== 'completed' || !replayKeys(r, [...CEX_REPLAY_RESULT_BASE, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
+  if (r.state !== 'completed' || !replayKeys(r, [...keys, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
     ...CEX_REPLAY_BALANCES, 'minEventTsUs', 'maxEventTsUs'])) return null;
   if (!CEX_REPLAY_TRACES.every(k => replayHash(r[k])) || !CEX_REPLAY_BALANCES.every(k => replayDecimal(r[k]))
       || !CEX_REPLAY_COUNTS.every(k => Number.isSafeInteger(r[k]) && r[k] >= 0)

@@ -1,7 +1,10 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
-import { canAttestReplication, canFreezeReplication, replicationBudgetMode, replicationMode } from './replication.mjs';
-import { CEX_REPLAY_FAMILIES, cexReplayActor, parseCexReplayRequest, parseCexReplayResult, replayHash } from './cex-replay.mjs';
+import { canAttestReplication, canFreezeReplication, replicationBudgetMode, replicationMode, replicationPrincipal } from './replication.mjs';
+import {
+  canPrecommitForward, canVerifyForward, forwardSplitAllowed, matchesForwardRecipe, readForwardDesign, reviewedForwardRun,
+} from './forward-replication.mjs';
+import { FORWARD_REQUEST_SCHEMA, CEX_REPLAY_FAMILIES, cexReplayActor, parseCexReplayRequest, parseCexReplayResult, replayHash } from './cex-replay.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   FACTORY_ADMISSION_OUTCOMES,
@@ -48,7 +51,7 @@ import {
   windowViolatesDynamicBoundaries,
 } from './protected-window-boundary.mjs';
 
-const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
+export const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const VALID_STUDY_PARADIGMS_GUARD = new Set([
   'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
 ]);
@@ -406,7 +409,7 @@ export function factorWindowsAllowed(version, splits, studies, boundary, claimMs
   return true;
 }
 
-function splitWindowViolatesHoldoutGuard(
+export function splitWindowViolatesHoldoutGuard(
   reqFromIso,
   reqToIso,
   reqFamily,
@@ -696,7 +699,7 @@ const replayUser = ({ principal, objects, scenarioEvaluation }, action) =>
   && isAuthorizedP3ActionGuardPrincipal(principal, objects,
     action === 'ApproveResearchRun' ? REPLAY_APPROVERS : REPLAY_WRITERS, action);
 
-const replayTime = (iso, us) => {
+export const replayTime = (iso, us) => {
   const normalized = new Date(us / 1000).toISOString();
   return iso === normalized || iso === normalized.replace('.000Z', 'Z');
 };
@@ -706,7 +709,7 @@ export const replaySplits = objects => queryAll(objects, { type: 'ValidationSpli
 
 // Compare at the server's millisecond precision. Date.parse alone normalizes impossible dates
 // and truncates sub-millisecond values, which can move future evidence onto the cutoff.
-function replayKnownMs(raw) {
+export function replayKnownMs(raw) {
   if (!isValidStrictIsoUtcGuard(raw) || raw !== raw.trim() || raw.slice(11, 13) === '24'
       || /\.\d{3}\d*[1-9]/.test(raw)) return NaN;
   const day = raw.slice(0, 10);
@@ -714,14 +717,18 @@ function replayKnownMs(raw) {
   return Date.parse(raw);
 }
 
+export const forwardStudyRows = objects => queryAll(objects, { type: 'Study' }, 1000, true);
+export const validReplayRefs = req => !QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
+  && !HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
+  && ![req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id));
+
 export const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) => {
   const cutoff = replayKnownMs(requestedAt);
   if (!(cutoff <= Date.now() && replayKnownMs(p.knownAt) <= cutoff)) return null;
   const family = CEX_REPLAY_FAMILIES.get(req.venue);
   if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
-      || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
-      || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
-      || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
+      || !replayTime(p.periodTo, req.toUs) || !validReplayRefs(req)
+      || (replicationMode(p) === 'forward') !== (req.schema === FORWARD_REQUEST_SCHEMA)) return null;
   const rows = prefetched ?? await replaySplits(objects);
   if (!rows) return null;
   const row = rows.find(s => s.ref?.id === req.splitId);
@@ -761,12 +768,16 @@ export const studyTrials = (objects, studyId) => queryAll(objects, {
 
 // State transitions and provenance edits do not alter an experiment's approved design.
 // Include new Study fields by default so a future input cannot silently escape the binding.
-export function trialPlanDigest(study, split) {
+export function trialDesign(study) {
   const {
     state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
     ...plan
   } = study;
-  return sha256HexBoundary(canonicalJsonBoundary({ plan, splitKnownAt: split.properties.knownAt }));
+  return plan;
+}
+
+export function trialPlanDigest(study, split) {
+  return sha256HexBoundary(canonicalJsonBoundary({ plan: trialDesign(study), splitKnownAt: split.properties.knownAt }));
 }
 
 export function trialParameters(req) {
@@ -818,9 +829,13 @@ export const inspectTrial = async (runId, p, objects, snapshot) => {
   if (['requested', 'approved'].includes(p.state) && (p.receiptJson || p.receiptSha256)) return blocked;
   if (p.state === 'requested' && !p.approvedBy) return { ...base, status: 'pending' };
   if (!p.approvedBy || p.approvedBy === p.requestedBy || p.approvedBy === sp.owner) return blocked;
-  const request = { ...base, requestJson: p.requestJson };
+  const forward = req.schema === FORWARD_REQUEST_SCHEMA;
+  if (forward && !snapshot?.checkingPair && !await reviewedForwardRun(objects, p)) return blocked;
+  const request = { ...base, requestJson: p.requestJson, ...(forward ? {
+    replicationDigest: p.replicationDigest, forwardAuditDigest: p.forwardAuditDigest, forwardPermitSha256: p.forwardPermitSha256,
+  } : {}) };
   if (p.state === 'approved') return { ...request, status: 'ready' };
-  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256);
+  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256, p.forwardPermitSha256);
   if (!receipt || receipt.state !== p.state || sha256HexBoundary(p.receiptJson) !== p.receiptSha256
       || Object.entries(trialMeasures(receipt)).some(([key, value]) => p[key] !== value)) return blocked;
   return { ...request, status: receipt.state, receiptJson: p.receiptJson, receiptSha256: p.receiptSha256 };
@@ -1119,6 +1134,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
+    CanPrecommitForwardReplication: canPrecommitForward,
+    CanVerifyForwardReplicationInputs: canVerifyForward,
     CanFreezeResearchReplication: canFreezeReplication,
     CanAttestResearchReplication: canAttestReplication,
 
@@ -1136,8 +1153,14 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
       const splits = await replaySplits(context.objects);
       if (!splits) return false;
-      const split = await replaySplitForRequest(context.objects, sp, req, splits, new Date().toISOString());
+      const knownAt = new Date().toISOString();
+      const split = await replaySplitForRequest(context.objects, sp, req, splits, knownAt);
       if (!split) return false;
+      if (req.schema === FORWARD_REQUEST_SCHEMA) {
+        const design = await readForwardDesign(context.objects, sp, splits);
+        const requestedBy = cexReplayActor(context.principal);
+        if (!matchesForwardRecipe(design, req, { requestedBy, variable, arm, engineSha256, knownAt })) return false;
+      }
       const trials = await studyTrials(context.objects, study.id);
       if (!trials || trials.length > trialBudget(sp)) return false;
       const runId = researchRunRef(requestJson).id;
@@ -1170,6 +1193,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!p || p.runId !== run.id || p.requestSha256 !== requestSha256 || p.engineSha256 !== engineSha256
           || p.requestedBy === actor || p.receiptJson || p.receiptSha256) return false;
       const scope = await trialScope(p, context.objects);
+      if (scope?.req.schema === FORWARD_REQUEST_SCHEMA && (actor === p.forwardReviewer
+          || !await reviewedForwardRun(context.objects, p))) return false;
       return Boolean(scope) && (!replicationMode(scope.sp) || replayHash(p.replicationDigest)) && scope.sp.owner !== actor && (
         (p.state === 'requested' && !p.approvedBy) || (p.state === 'approved' && p.approvedBy === actor));
     },
@@ -1178,8 +1203,13 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!replayUser(context, 'RecordCexReplayResult') || run?.type !== 'ResearchRun') return false;
       const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
+      // A role change must not let the reviewer or approver submit the worker's receipt, including retries.
+      if (current.forwardPermitSha256) {
+        const row = await tryRead(context.objects, run);
+        if (row?.properties.requestedBy !== cexReplayActor(context.principal)) return false;
+      }
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
-      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
+      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256, current.forwardPermitSha256));
     },
 
     async CanCreateStudy(
@@ -1197,6 +1227,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim() || parentStudyRef === studyId) return false;
         if (objects && !(await tryRead(objects, { type: 'Study', id: parentStudyRef }))) return false;
       }
+      if (replicationMode({ budgetCapJson }) === 'forward' && knownAt !== undefined) return false;
       if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
       }
@@ -1224,7 +1255,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
         addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
       ].some((v) => v !== undefined);
-      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+      if (mutatesExecutionCriticalPlan && (doc.properties.forwardDigest || !['Proposed', 'Planning', 'Blocked'].includes(currentState))) {
         return false;
       }
 
@@ -1319,10 +1350,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterValidationSplit(
-      { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings },
-      { objects },
-    ) {
+    async CanRegisterValidationSplit(input, context) {
+      const { objects } = context;
+      const { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings } = input;
       if (typeof splitId !== 'string' || !splitId || SOURCE_MIRROR_KEY_RE.test(splitId)) return false;
       if (role === 'boundary_projection') return false;
       const startMs = Date.parse(rangeFrom ?? '');
@@ -1337,11 +1367,18 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
       if (!studyDoc) return false;
       const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
-      if (!reqFamily) return false;
+      if (!reqFamily || (datasetFamily !== reqFamily && [...CEX_REPLAY_FAMILIES.values()].includes(reqFamily))) return false;
       const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
         ? studyDoc.properties.datasetFamily.trim()
         : null;
       if (studyFamily && studyFamily !== reqFamily) return false;
+      if (PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(role) && replicationMode(studyDoc.properties) === 'forward') {
+        if (!replicationPrincipal(context, 'research-agent', 'PrecommitForwardReplication')
+            || replicationPrincipal(context, 'independent-evaluator', 'VerifyForwardReplicationInputs')
+            || replicationPrincipal(context, 'operator', 'ApproveResearchRun')
+            || cexReplayActor(context.principal) !== studyDoc.properties.forwardCommittedBy
+            || !forwardSplitAllowed(studyDoc.properties, input)) return false;
+      }
 
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
@@ -2371,6 +2408,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)
         && await hasBlockingStudyReview(objects, study.id)) return false;
 
+    if (replicationMode(sp) === 'forward') {
+      if (toState === 'RunningOnCloud' || (sp.forwardDigest && toState === 'Planning')) return false;
+      if (fromState === 'AwaitingPlanApproval' && toState === 'Executing'
+          && !isAuthorizedP3ActionGuardPrincipal(principal, objects, new Set(['independent-evaluator', 'operator']), 'VerifyForwardReplicationInputs')) return false;
+    }
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
       const owner = sp.owner;
