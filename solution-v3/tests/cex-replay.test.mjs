@@ -368,3 +368,60 @@ test('terminal failure permits a Git-only update but rejects changed plan, split
   }
   assert.equal(await canRequest(), true);
 });
+
+test('replay requires valid Study and frozen split registration at or before request time', async t => {
+  const f = setup();
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const instant = new Date(now).toISOString();
+  const canRequest = () => guards.CanRequestCexReplay(f.request, f.ctx);
+  for (const source of [f.studyRow.properties, f.split]) {
+    for (const invalid of [undefined, null, '2026-02-30T00:00:00Z', 'yesterday',
+      new Date(now + 1).toISOString(), '2099-01-01T00:00:00.000Z']) {
+      source.knownAt = invalid;
+      assert.equal(await canRequest(), false, String(invalid));
+    }
+    source.knownAt = instant;
+  }
+  assert.equal(await canRequest(), true);
+  await f.requestReplay();
+  assert.equal(f.doc.properties.knownAt, instant);
+  await f.approve();
+  assert.equal((await f.inspect()).status, 'ready');
+  await f.apply('RecordCexReplayResult', f.result);
+  assert.equal((await f.inspect()).status, 'completed');
+});
+
+test('approval, pickup, receipt and comparison revalidate the original request clock and registration', async t => {
+  const f = setup();
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const instant = new Date(now).toISOString();
+  const earlier = new Date(now - 1).toISOString();
+  f.split.knownAt = instant;
+  await f.requestReplay();
+  const p = f.doc.properties;
+  t.mock.timers.tick(10);
+  const after = new Date(now + 1).toISOString();
+  const canApprove = () => guards.CanApproveResearchRun(f.approval, f.operator);
+  for (const invalid of [undefined, earlier, '2099-01-01T00:00:00Z']) {
+    p.knownAt = invalid;
+    assert.equal(await canApprove(), false);
+  }
+  p.knownAt = instant;
+  for (const invalid of [undefined, earlier, after]) {
+    f.split.knownAt = invalid;
+    assert.equal(await canApprove(), false);
+  }
+  f.split.knownAt = instant;
+  await f.approve();
+  p.knownAt = earlier;
+  assert.equal((await f.inspect()).status, 'blocked');
+  assert.equal(await guards.CanRecordCexReplayResult(f.result, f.ctx), false);
+  p.knownAt = instant;
+  await f.apply('RecordCexReplayResult', f.result);
+  f.split.knownAt = after;
+  assert.equal((await f.inspect()).status, 'blocked');
+  assert.deepEqual(await queries.CompareResearchRuns({ studyId: f.studyId }, f.ctx),
+    { studyId: f.studyId, status: 'blocked', runs: [] });
+});

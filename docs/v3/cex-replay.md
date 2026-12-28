@@ -25,6 +25,7 @@
    课题负责人和实验申请人不能批准该实验。审批互不继承。
 6. 工作进程调用 `InspectCexReplay({runId})`。只有 `ready` 可以执行。
    `pending` 表示等待审批，`blocked` 表示不可用。若未完成实验的课题修订号变化，实验将停止放行。
+   课题与冻结切分的 `knownAt` 必须有效，且不得晚于服务端记录的实验申请时间。审批和读回均使用该时间核查。
    领取和登记均重新核验冻结切分、行情摘要、污染窗口、至少八小时隔离期与 P0 或硬阻断评审。
 7. 用 `RecordCexReplayResult({run, requestSha256, engineSha256, receiptJson})` 登记结果。
    只在 `Executing` 时接受回执。重新读取并核对回执原文和 `receiptSha256`。

@@ -14,7 +14,7 @@ export function syntheticReplay(venue = 'bybit_linear', change = false) {
   const engineSha256 = digestReplay('synthetic binary');
   const study = { type: 'Study', id: studyId };
   const studyPayload = {
-    studyId, title: 'Synthetic offline CEX replay', owner: 'synthetic-author',
+    studyId, title: 'Synthetic offline CEX replay', owner: 'synthetic-author', knownAt: '2026-05-30T00:00:00.000Z',
     paradigm: 'hft_microstructure', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'manual',
     datasetFamily, periodFrom, periodTo, problem: 'Check replay admission and receipt immutability.',
     budgetCapJson: '{"maxTrials":2}', falsifiableHypothesis: 'An invalid run must not execute.',
@@ -22,7 +22,7 @@ export function syntheticReplay(venue = 'bybit_linear', change = false) {
   };
   const split = {
     splitId, title: 'Synthetic frozen training slice', studyRef: studyId, datasetFamily, role: 'train',
-    frozen: true, rangeFrom: periodFrom, rangeTo: periodTo, evidenceDigest: tapeSha256,
+    frozen: true, knownAt: periodTo, rangeFrom: periodFrom, rangeTo: periodTo, evidenceDigest: tapeSha256,
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
   };
   const boundary = buildProtectedWindowBoundaryPayload({

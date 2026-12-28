@@ -1414,14 +1414,15 @@ export function createEdits({ domainRelations }) {
         if (await tryRead(graph, run)) return;
         const current = await graph.read(study);
         const req = JSON.parse(requestJson);
-        const split = await replaySplitForRequest(graph, current.properties, req);
+        const knownAt = new Date().toISOString();
+        const split = await replaySplitForRequest(graph, current.properties, req, undefined, knownAt);
         if (!split) throw new Error('Replay split is no longer eligible');
         await graph.create(run, {
           runId: run.id, title: req.symbol + ' · ' + arm + ' · ' + variable + ' · ' + run.id.slice(-8),
-          studyRef: study.id, studyRevision: current.revision, planDigest: trialPlanDigest(current.properties),
+          studyRef: study.id, studyRevision: current.revision, planDigest: trialPlanDigest(current.properties, split),
           maxTrials: trialBudget(current.properties), datasetFamily: current.properties.datasetFamily,
           state: 'requested', arm, variable, ...trialParameters(req),
-          requestedBy: cexReplayActor(context.principal), knownAt: new Date().toISOString(),
+          requestedBy: cexReplayActor(context.principal), knownAt,
           requestJson, requestSha256: sha256HexBoundary(requestJson), engineSha256, splitRevision: split.revision,
         });
         await graph.link({ type: 'ResearchRunStudy', from: run, to: study });

@@ -702,7 +702,19 @@ const replayTime = (iso, us) => {
 
 const replaySplits = objects => queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
 
-export const replaySplitForRequest = async (objects, p, req, prefetched) => {
+// Compare at the server's millisecond precision. Date.parse alone normalizes impossible dates
+// and truncates sub-millisecond values, which can move future evidence onto the cutoff.
+function replayKnownMs(raw) {
+  if (!isValidStrictIsoUtcGuard(raw) || raw !== raw.trim() || raw.slice(11, 13) === '24'
+      || /\.\d{3}\d*[1-9]/.test(raw)) return NaN;
+  const day = raw.slice(0, 10);
+  if (new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(raw);
+}
+
+export const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) => {
+  const cutoff = replayKnownMs(requestedAt);
+  if (!(cutoff <= Date.now() && replayKnownMs(p.knownAt) <= cutoff)) return null;
   const family = CEX_REPLAY_FAMILIES.get(req.venue);
   if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
       || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
@@ -712,7 +724,8 @@ export const replaySplitForRequest = async (objects, p, req, prefetched) => {
   if (!rows) return null;
   const row = rows.find(s => s.ref?.id === req.splitId);
   const split = row?.properties;
-  if (!split || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
+  if (!split || !(replayKnownMs(split.knownAt) <= cutoff)
+      || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
       || split.studyRef !== req.studyId || split.datasetFamily !== family || split.frozen !== true
       || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(split.role) || split.evidenceDigest !== req.tapeSha256
       || !Array.isArray(split.markings) || split.markings.length || !Array.isArray(split.dataClassification?.compartments)
@@ -744,12 +757,12 @@ const studyTrials = (objects, studyId) => queryAll(objects, {
 
 // State transitions and provenance edits do not alter an experiment's approved design.
 // Include new Study fields by default so a future input cannot silently escape the binding.
-export function trialPlanDigest(study) {
+export function trialPlanDigest(study, split) {
   const {
     state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
     ...plan
   } = study;
-  return sha256HexBoundary(canonicalJsonBoundary(plan));
+  return sha256HexBoundary(canonicalJsonBoundary({ plan, splitKnownAt: split.properties.knownAt }));
 }
 
 export function trialParameters(req) {
@@ -780,10 +793,10 @@ const trialScope = async (p, objects, snapshot) => {
   if (!sp || !req || req.studyId !== p.studyRef || p.runId !== researchRunRef(p.requestJson).id
       || !p.requestedBy || sha256HexBoundary(p.requestJson) !== p.requestSha256 || !replayHash(p.engineSha256)
       || p.datasetFamily !== sp.datasetFamily || p.maxTrials !== trialBudget(sp)
-      || p.planDigest !== (snapshot?.planDigest ?? trialPlanDigest(sp))
       || Object.entries(trialParameters(req)).some(([key, value]) => p[key] !== value)) return null;
-  const split = await replaySplitForRequest(objects, sp, req, snapshot?.splits);
-  if (!split || split.revision !== p.splitRevision) return null;
+  const split = await replaySplitForRequest(objects, sp, req, snapshot?.splits, p.knownAt);
+  if (!split || split.revision !== p.splitRevision
+      || p.planDigest !== (snapshot?.planDigest ?? trialPlanDigest(sp, split))) return null;
   if (['requested', 'approved'].includes(p.state) && (
     sp.state !== 'Executing' || study.revision !== p.studyRevision || !trialBudget(sp)
     || (snapshot?.reviewBlocked ?? await hasBlockingStudyReview(objects, p.studyRef, true)))) return null;
@@ -1114,13 +1127,13 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
       const splits = await replaySplits(context.objects);
       if (!splits) return false;
-      const split = await replaySplitForRequest(context.objects, sp, req, splits);
+      const split = await replaySplitForRequest(context.objects, sp, req, splits, new Date().toISOString());
       if (!split) return false;
       const trials = await studyTrials(context.objects, study.id);
       if (!trials || trials.length > trialBudget(sp)) return false;
       const runId = researchRunRef(requestJson).id;
       if (!trials.length) return variable === 'baseline' && arm !== 'guided';
-      const snapshot = { study: doc, splits, reviewBlocked: false, planDigest: trialPlanDigest(sp) };
+      const snapshot = { study: doc, splits, reviewBlocked: false, planDigest: trialPlanDigest(sp, split) };
       const canonicalRequest = canonicalJsonBoundary(req);
       let retry = false;
       for (const { ref, properties: p } of trials) {
