@@ -99,7 +99,9 @@
         { "id": "6c5a2ceb55d6be4db06fb1f0e9b8c987a6e4433af13f13fbcbb8367afed4d76b", "title": "arm2_temporal_tcn_3seed model bundle", "kind": "model_bundle", "location": "archive:r28-item212/arm2_temporal_tcn_3seed", "committed": false }
       ],
       "exposures": [
+        { "id": "r28-item212-warmup", "title": "June rolling feature warmup only: bars 0..167 (open 2026-06-01..2026-06-07, availableAt <= 2026-06-08T00:00Z, excluded from train decision samples)", "role": "development", "firstDay": "2026-06-01", "lastDay": "2026-06-07" },
         { "id": "r28-item212-train", "title": "June-July train: bars 168..1415, max +24h label bar open 2026-07-30 (availableAt 2026-07-31T00:00Z)", "role": "development", "firstDay": "2026-06-08", "lastDay": "2026-07-30" },
+        { "id": "r28-item212-inner-dev-context", "title": "July 31 train-to-inner_dev 24h label purge read as inner_dev causal lookback context: bars 1440..1463 (open 2026-07-31, availableAt <= 2026-08-01T00:00Z, excluded from train labels and decision samples)", "role": "development", "firstDay": "2026-07-31", "lastDay": "2026-07-31" },
         { "id": "r28-item212-inner-dev", "title": "August non-sealed inner_dev: bars 1464..2159, max +24h label bar open 2026-08-30 (availableAt 2026-08-31T00:00Z), 0 sealed holdout reads", "role": "development", "firstDay": "2026-08-01", "lastDay": "2026-08-30" }
       ],
       "findings": [

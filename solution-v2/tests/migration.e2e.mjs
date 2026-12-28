@@ -158,6 +158,35 @@ test('apply V1 -> V2 migration, verify 100% count/hash/link/state-log/marking pa
   assert.equal(studyMap.get('r28-item212-nonsealed-factor-factory'), 'Concluded');
   assert.equal(studyMap.get('p4-rehearsal-planned'), 'Planning');
 
+  // Verify V2 migrated day-level exposure coverage for bybit-linear (warmup 2026-06-01..07, July 31 context, August 1..30) and market isolation.
+  const v2ExposureItems = [];
+  for (let cursor; ;) {
+    const page = await v2Operator.query({ type: 'DataExposureRecord', limit: 100, cursor });
+    v2ExposureItems.push(...page.items);
+    if (!(cursor = page.cursor)) break;
+  }
+  const v2Exposures = new Map(v2ExposureItems.map(item => [item.ref.id, item]));
+  assert.equal(v2Exposures.size, migrationPlan.v2Counts.DataExposureRecord);
+  const v2BybitWarmup = v2Exposures.get('r28-item212-warmup');
+  assert.ok(v2BybitWarmup, 'V2 preserves r28-item212-warmup exposure');
+  assert.equal(v2BybitWarmup.properties.rangeFrom, '2026-06-01T00:00:00.000Z');
+  assert.equal(v2BybitWarmup.properties.rangeTo, '2026-06-07T23:59:59.999Z');
+  const v2BybitJul31Context = v2Exposures.get('r28-item212-inner-dev-context');
+  assert.ok(v2BybitJul31Context, 'V2 preserves r28-item212-inner-dev-context exposure');
+  assert.equal(v2BybitJul31Context.properties.rangeFrom, '2026-07-31T00:00:00.000Z');
+  assert.equal(v2BybitJul31Context.properties.rangeTo, '2026-07-31T23:59:59.999Z');
+  const v2BybitJun = v2Exposures.get('v1:month-exposure:bybit-linear:2026-06');
+  assert.ok(v2BybitJun, 'V2 preserves bybit-linear June MarketMonth exposure');
+  assert.deepEqual(JSON.parse(v2BybitJun.properties.purpose).exposedDays.slice(0, 7), [1, 2, 3, 4, 5, 6, 7]);
+  const v2BybitJul = v2Exposures.get('v1:month-exposure:bybit-linear:2026-07');
+  assert.ok(v2BybitJul, 'V2 preserves bybit-linear July MarketMonth exposure');
+  assert.ok(JSON.parse(v2BybitJul.properties.purpose).exposedDays.includes(31));
+  const v2BybitAug = v2Exposures.get('v1:month-exposure:bybit-linear:2026-08');
+  assert.ok(v2BybitAug, 'V2 preserves bybit-linear August MarketMonth exposure');
+  assert.equal(JSON.parse(v2BybitAug.properties.purpose).exposedDays.includes(31), false);
+  assert.equal(v2Exposures.get('v1:month-exposure:binance-usdm:2026-06'), undefined);
+  assert.equal(v2Exposures.get('v1:month-exposure:bybit-linear:2026-11'), undefined);
+
   // Re-running migration a SECOND time is 100% idempotent: zero new creates, zero new links, zero new StudyStateLog rows!
   const diffBeforeSecond = await diffMigrationPlan(v2Operator, migrationPlan);
   assert.equal(diffBeforeSecond.toCreateCount, 0);
