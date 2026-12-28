@@ -47,6 +47,28 @@ test('Only bounded, typed read operations reach the CLI', async () => {
   }
 });
 
+test('Pacing precedes each CLI request and cancellation during the wait prevents launch', async () => {
+  const calls = [];
+  const controller = new AbortController();
+  let cancel = false;
+  const provider = createProvider({
+    wait: async (ms, _value, { signal }) => {
+      calls.push([ms, signal]);
+      if (cancel) controller.abort();
+    },
+    run: async () => {
+      calls.push('run');
+      return { stdout: JSON.stringify({ list: [pnl] }) };
+    },
+  });
+  const { signal } = controller;
+  await provider('profits', profits, signal);
+  await provider('profits', profits, signal);
+  cancel = true;
+  await assert.rejects(provider('profits', profits, signal), { name: 'AbortError' });
+  assert.deepEqual(calls, [[700, signal], 'run', [700, signal], 'run', [700, signal]]);
+});
+
 test('Discovery counts distinct legs by maker and suppresses unrelated metadata', async () => {
   const calls = [];
   const rows = [item, { ...item, side: 'buy' }, { ...item, timestamp: ts + 1, transaction_hash: '0x' + 'd'.repeat(64) }];

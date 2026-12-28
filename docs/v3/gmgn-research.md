@@ -15,7 +15,7 @@ node --test tests/gmgn-*.test.mjs
 ```
 
 Add this server to the research client's MCP configuration. Replace the two absolute paths.
-Allow 320 seconds for a bounded analysis. A single CLI request times out after 20 seconds.
+Allow 320 seconds for a bounded analysis. The provider waits 700 ms before each CLI request. Each request times out after 20 seconds.
 
 ```toml
 [mcp_servers.monday_gmgn_research]

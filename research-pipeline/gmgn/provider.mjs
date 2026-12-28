@@ -1,5 +1,6 @@
 // A closed read-only surface. Neither the executable nor the command is caller input.
 import { execFile } from 'node:child_process';
+import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 function fail(code, retryAfterSeconds) {
@@ -159,9 +160,14 @@ function normalize(op, p, data) {
   return { rows: rows.sort((a, b) => a.ts - b.ts) };
 }
 
-export function createProvider({ run = promisify(execFile) } = {}) {
+const runCli = promisify(execFile);
+
+export function createProvider({ run = runCli, wait = run === runCli ? setTimeout : undefined } = {}) {
   return async (operation, params, signal) => {
     const args = request(operation, params);
+    // Allow three quota units to refill at five units per second between sequential reads.
+    if (wait) await wait(700, undefined, { signal });
+    signal?.throwIfAborted();
     let stdout;
     try {
       ({ stdout } = await run('gmgn-cli', [...args, '--raw'], {
