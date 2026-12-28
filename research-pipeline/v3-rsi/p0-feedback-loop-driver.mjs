@@ -238,6 +238,21 @@ export async function runIsolatedP0FeedbackLoopProof({
   );
   guardRejections.createStudyMissingAllocationMode = 'rejected_409';
 
+  // Publish authoritative non-sensitive dynamic protected-window boundary projection for FUNDING_DATASET_FAMILY
+  const asOfMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
+  const fundingBoundary = buildFundingLakeBoundaryProjection({
+    boundaryId: 'gov:boundary:p0-funding-lake',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: new Date(Math.min(Date.now(), asOfMs) - 60_000).toISOString(),
+    boundaryExpiresAt: new Date(Math.max(Date.now(), asOfMs) + 30 * 86_400_000).toISOString(),
+    restrictedRefIds: [
+      'src:split:p0-neg-sealed-holdout',
+      'src:eval:p0-neg-sealed-holdout',
+      'src:split:p0-neg-independent-val',
+    ],
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', fundingBoundary.actionInput);
+
   // 1. Clean unmarked directive + sealed directive
   const cleanDirId = 'gov:dir:p0-vip0-funding-maker-discipline';
   await operator.apply('CreateLearningDirective', {
@@ -253,8 +268,9 @@ export async function runIsolatedP0FeedbackLoopProof({
   });
 
   // Collect all active unmarked directives currently in this isolated DB so RegisterPlaybookProgram satisfies ProgramAddressesActiveDirectives
-  const activeDirRes = await research.call('ListEligibleResearchDirectives', {});
+  const activeDirRes = await research.call('ListEligibleResearchDirectives', { asOf });
   const allCleanDirectiveIds = activeDirRes.eligibleDirectives.map((d) => d.directiveId).sort();
+  assert.ok(allCleanDirectiveIds.includes(cleanDirId));
 
   // 2. Register real unsealed Funding Carry R1 & R2 Studies + clean non-overlapping train/inner_dev ValidationSplits
   //    (Explicitly configured inside this isolated P0 replay harness; ZERO unverified hardcoded Strategy B wins!)
@@ -296,21 +312,6 @@ export async function runIsolatedP0FeedbackLoopProof({
     inputSnapshotResourceIds: ['funding-lake-4e424bce10c2e4e4'],
     knownAt: histKnownAt,
   });
-
-  // Publish authoritative non-sensitive dynamic protected-window boundary projection for FUNDING_DATASET_FAMILY
-  const asOfMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
-  const fundingBoundary = buildFundingLakeBoundaryProjection({
-    boundaryId: 'gov:boundary:p0-funding-lake',
-    boundaryAuthorityProducer: 'independent-evaluator',
-    boundaryGeneratedAt: new Date(Math.min(Date.now(), asOfMs) - 60_000).toISOString(),
-    boundaryExpiresAt: new Date(Math.max(Date.now(), asOfMs) + 30 * 86_400_000).toISOString(),
-    restrictedRefIds: [
-      'src:split:p0-neg-sealed-holdout',
-      'src:eval:p0-neg-sealed-holdout',
-      'src:split:p0-neg-independent-val',
-    ],
-  });
-  await evaluator.apply('RegisterProtectedWindowBoundary', fundingBoundary.actionInput);
 
   // Register clean train & inner_dev ValidationSplits via governed RegisterValidationSplit
   const splitR1Train = 'gov:split:p0-funding-r1:train';
@@ -889,8 +890,8 @@ export async function runIsolatedP0FeedbackLoopProof({
     explorationWeight: 1.0,
     controlArmRatio: 0.25,
   });
-  const feedbackAfterVerification = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry' });
-  const directivesAfterVerification = await research.call('ListEligibleResearchDirectives', {});
+  const feedbackAfterVerification = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry', asOf });
+  const directivesAfterVerification = await research.call('ListEligibleResearchDirectives', { asOf });
 
   // Confirm stats actually moved from before (0 wins) to after (1 win on cost_decision_rule, 1 win on model_family)
   assert.equal(axisStatsBeforeVerification.axes.find((a) => a.axis === 'cost_decision_rule').wins, 0);
@@ -1128,8 +1129,8 @@ export async function runIsolatedP0FeedbackLoopProof({
     controlArmRatio: 0.25,
     includeContainmentAudit: true,
   });
-  const feedbackAfterRestricted = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry' });
-  const directivesAfterRestricted = await research.call('ListEligibleResearchDirectives', {});
+  const feedbackAfterRestricted = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry', asOf });
+  const directivesAfterRestricted = await research.call('ListEligibleResearchDirectives', { asOf });
 
   const postRestrictedSliceResearch = extractInvariantSlice(
     axisStatsAfterRestrictedInjection,
@@ -1138,8 +1139,8 @@ export async function runIsolatedP0FeedbackLoopProof({
   );
   const postRestrictedSliceOperator = extractInvariantSlice(
     operatorAxisStatsAfterRestricted,
-    await operator.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry' }),
-    await operator.call('ListEligibleResearchDirectives', {}),
+    await operator.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry', asOf }),
+    await operator.call('ListEligibleResearchDirectives', { asOf }),
   );
   assert.deepEqual(
     postRestrictedSliceResearch,

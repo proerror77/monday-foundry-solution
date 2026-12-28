@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.14.0",
-  "digest": "5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9",
+  "version": "3.15.0",
+  "digest": "619c08418130ab6b366489e7affa4f3e23002580264781f327d755494bc1eb62",
   "document": {
     "id": "MondayV3",
-    "version": "3.14.0",
+    "version": "3.15.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -2109,6 +2109,8 @@
           "RelateV3DomainRecords"
         ],
         "functions": [
+          "InspectResearchDecision",
+          "InspectEvaluationReport",
           "InspectHoldoutWindow",
           "InspectCexReplay",
           "InspectEvidenceLineage",
@@ -2179,6 +2181,14 @@
           {
             "function": "InspectPreGameShockOpportunities",
             "text": "评估赛前秒级伤病/跨所跳变策略发现进度时，先按 PIT asOf 调取真实 Shadow Shock 机会与 DecayWindow Markout，拒绝用未闭合或零样本信号宣称正期望。"
+          },
+          {
+            "function": "InspectResearchDecision",
+            "text": "核对历史审批版本、保存状态、当前核验结论和反馈资格。不得只凭 verified 采纳研究经验。"
+          },
+          {
+            "function": "InspectEvaluationReport",
+            "text": "按报告编号检查证据用途与当前反馈资格。禁止从角色或结论推断晋升权限。"
           },
           {
             "function": "InspectCexReplay",
@@ -10516,8 +10526,8 @@
       },
       {
         "apiName": "EvaluationReport",
-        "displayName": "独立盲测评估报告",
-        "description": "由独立评估官在 GCP 隔离环境内出具的盲测与成本压力测试成绩单，产出 Rust 实盘验签必需的 sealedEvaluationHash",
+        "displayName": "研究评估报告",
+        "description": "保留诊断、训练、内部开发与独立评估结果。通过 InspectEvaluationReport 核实证据用途。结论本身不授权晋升。",
         "primaryKey": "reportId",
         "titleProperty": "title",
         "scope": "organization",
@@ -10631,7 +10641,7 @@
             }
           },
           "conclusion": {
-            "description": "独立评估裁定结论",
+            "description": "该评估协议下的结论",
             "schema": {
               "type": "string",
               "enum": [
@@ -10642,13 +10652,13 @@
             },
             "required": true,
             "renderHints": {
-              "label": "独立裁定结论",
+              "label": "评估结论",
               "group": "评估结论",
               "prominent": true
             }
           },
           "evaluatorRole": {
-            "description": "执行评估的独立角色身份",
+            "description": "报告声明的评估角色",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -10656,7 +10666,7 @@
             },
             "required": true,
             "renderHints": {
-              "label": "独立评估角色",
+              "label": "评估角色",
               "group": "评估结论"
             }
           },
@@ -10734,7 +10744,7 @@
             },
             "renderHints": {
               "label": "实测绩效成绩单",
-              "group": "盲测指标与成本"
+              "group": "评估指标与成本"
             }
           },
           "costBreakdown": {
@@ -10746,7 +10756,7 @@
             },
             "renderHints": {
               "label": "压力测试摩擦假设",
-              "group": "盲测指标与成本"
+              "group": "评估指标与成本"
             }
           },
           "predictionMetrics": {
@@ -10758,7 +10768,7 @@
             },
             "renderHints": {
               "label": "预测市场专项指标",
-              "group": "盲测指标与成本"
+              "group": "评估指标与成本"
             }
           },
           "predictionMetricsJson": {
@@ -10771,7 +10781,7 @@
             "required": false,
             "renderHints": {
               "label": "预测市场专项明细 JSON",
-              "group": "盲测指标与成本"
+              "group": "评估指标与成本"
             }
           },
           "sealedEvaluationHash": {
@@ -10784,7 +10794,7 @@
             },
             "renderHints": {
               "label": "盲测放行凭证哈希",
-              "group": "盲测签章与密级"
+              "group": "证据与密级"
             }
           },
           "evidenceDigest": {
@@ -10794,7 +10804,7 @@
             "sharedProperty": "evidenceDigest",
             "renderHints": {
               "label": "评估证据 SHA-256",
-              "group": "盲测签章与密级"
+              "group": "证据与密级"
             }
           },
           "knownAt": {
@@ -10804,7 +10814,7 @@
             "sharedProperty": "knownAt",
             "renderHints": {
               "label": "评估报告获知时间",
-              "group": "盲测签章与密级"
+              "group": "证据与密级"
             }
           },
           "dataClassification": {
@@ -10814,7 +10824,7 @@
             "sharedProperty": "dataClassification",
             "renderHints": {
               "label": "行级密级分类",
-              "group": "盲测签章与密级"
+              "group": "证据与密级"
             }
           },
           "markings": {
@@ -10824,7 +10834,7 @@
             "sharedProperty": "markings",
             "renderHints": {
               "label": "盲测隔离标签",
-              "group": "盲测签章与密级"
+              "group": "证据与密级"
             }
           }
         },
@@ -18449,6 +18459,173 @@
             "Study",
             "ValidationSplit",
             "OperationalReview"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectResearchDecision",
+        "description": "按决策编号对照历史状态与审批发布摘要、当前观测核验结果及当前研究反馈资格。仅返回结论和原因代码。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "decisionId"
+          ],
+          "properties": {
+            "decisionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "feedbackEligible",
+            "currentVerified",
+            "reason"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            },
+            "recordedAssessment": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "insufficient"
+              ]
+            },
+            "recordedState": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "approvalRelease": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "currentVerified": {
+              "type": "boolean"
+            },
+            "assessment": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "insufficient"
+              ]
+            },
+            "feedbackEligible": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-containment-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectEvaluationReport",
+        "description": "按报告编号核对冻结切分和申报角色，区分评估用途与当前研究反馈资格。禁止据此推断晋升授权。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reportId"
+          ],
+          "properties": {
+            "reportId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "kind",
+            "feedbackEligible",
+            "reason"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "diagnostic",
+                "sealed_attestation",
+                "unclassified"
+              ]
+            },
+            "declaredRole": {
+              "type": "string",
+              "enum": [
+                "independent-evaluator",
+                "research-agent",
+                "unknown"
+              ]
+            },
+            "feedbackEligible": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-containment-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
           ]
         }
       },

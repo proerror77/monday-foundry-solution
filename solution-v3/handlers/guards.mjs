@@ -314,7 +314,7 @@ const DEFAULT_PURGE_GAP_SECONDS_GUARD = 28800;
 // Push marking exclusion into SQL BEFORE rows enter an Action's read context so:
 //   (1) No Action write guard reads SEALED_HOLDOUT or FOLD_VALIDATION rows (AGENTS.md Authority rule), and
 //   (2) High-privilege principals holding SEALED_HOLDOUT/FOLD_VALIDATION clearance never MAC-taint unmarked writes.
-const UNMARKED_SQL_FILTER_GUARD = {
+export const UNMARKED_SQL_FILTER_GUARD = {
   op: 'all',
   predicates: [
     { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
