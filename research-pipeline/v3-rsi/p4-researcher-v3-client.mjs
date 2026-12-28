@@ -2816,6 +2816,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
       codeDigest: 'b'.repeat(64),
       addressedDirectiveRefsJson: '[]',
       feedbackLineageJson: JSON.stringify({
+        datasetFamily: replayFixture.studyPayload.datasetFamily,
         isBaselineZeroPriorFeedback: true,
         studyRefs: [],
         factoryRunRefs: [],
@@ -2838,7 +2839,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
       family: upgFamily,
       asOf: '2026-06-22T00:00:00.000Z',
     });
-    assert.equal(upgStatus.activeVersionId, upgVerId);
+    assert.equal(upgStatus.activeVersion?.versionId, upgVerId);
 
     // Verify existing 3.12.0 Polymarket, P0-P3, AlphaPilot & NBA Shock queries remain callable (HTTP 200) post-upgrade
     const shockCheck = await opClient.call('InspectPreGameShockOpportunities', { asOf: '2026-12-26T22:00:00.000Z' });
