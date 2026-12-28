@@ -1,6 +1,7 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import { freezeReplication, attestReplication } from './replication.mjs';
 import { cexReplayActor } from './cex-replay.mjs';
 import { replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
 import {
@@ -1406,6 +1407,9 @@ export function createEdits({ domainRelations }) {
         await graph.edit(review, current.revision, patch);
       });
     },
+
+    FreezeResearchReplication: freezeReplication,
+    AttestResearchReplication: attestReplication,
 
     RequestCexReplay({ study, arm, variable, engineSha256, requestJson }, context) {
       const run = researchRunRef(requestJson);

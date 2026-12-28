@@ -399,7 +399,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.17.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.18.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -1067,6 +1067,56 @@ test('MondayV3 offline CEX replay through real Actions and independent principal
   assert.equal(compare.runs.length, 2);
   assert.equal(compare.runs.find(r => r.variable === 'baseline').realizedPnlUsd, f.receipt.realizedPnlUsd);
   assert.equal(compare.runs.find(r => r.variable === 'latencyMs').status, 'failed');
+  // An ordinary finished diagnostic cannot be retrofitted into an independent replication.
+  const binding = { run: second.run, directiveId: 'gov:dir:missing', replicationStudyId: f.studyId };
+  await assert.rejects(research.apply('FreezeResearchReplication', binding), err => err.status === 409);
+  const claim = { run: second.run, receiptDigest: digestReplay('receipt'), auditDigest: digestReplay('audit') };
+  await assert.rejects(research.apply('AttestResearchReplication', claim), err => err.status === 403);
+  await assert.rejects(evaluator.apply('AttestResearchReplication', claim), err => err.status === 409);
+  for (const client of [research, evaluator]) {
+    const review = await client.call('InspectResearchReplication', { runId: second.run.id });
+    assert.equal(review.adopted, false);
+    assert.equal(review.feedbackEligible, false);
+    assert.equal(review.verdict, 'inconclusive');
+  }
+});
+
+test('MondayV3 freezes the two-period synthetic comparison before per-run approval', { timeout: 120_000 }, async () => {
+  const trials = [4, 7].flatMap(day => [false, true].map(change => syntheticReplay('bybit_linear', change, day)));
+  const [first, guided, later] = trials;
+  const directiveId = 'gov:dir:synthetic-replication';
+  await evaluator.apply('RegisterProtectedWindowBoundary', first.boundary.actionInput);
+  await research.apply('CreateLearningDirective', {
+    directiveId, scope: first.studyPayload.datasetFamily, title: 'Synthetic latency test',
+    summary: 'Compare two fixed latency values.', falsifiedClaim: 'Latency is immaterial.',
+    recordedAt: '2026-05-01T00:00:00.000Z', recordedBy: 'synthetic-author',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+  });
+  for (const trial of [first, later]) {
+    await research.apply('CreateStudy', {
+      ...trial.studyPayload, addressedDirectiveRefs: [directiveId], knownAt: new Date().toISOString(),
+      targetMetric: 'paired_net_lift_usd', targetThreshold: 0,
+      budgetCapJson: '{"maxTrials":2,"replication":"synthetic"}',
+      ...(trial === later ? { parentStudyRef: first.studyId } : {}),
+    });
+    await research.apply('RegisterValidationSplit', { ...trial.split, knownAt: new Date().toISOString() });
+    for (const toState of ['Planning', 'AwaitingPlanApproval', 'Executing']) {
+      await (toState === 'Executing' ? evaluator : research).apply('AdvanceStudyState', { study: trial.study, toState });
+    }
+  }
+  for (const t of trials) await research.apply('RequestCexReplay', t.request);
+  await assert.rejects(operator.apply('ApproveResearchRun', first.approval), err => err.status === 409);
+  await research.apply('FreezeResearchReplication', { run: guided.run, directiveId, replicationStudyId: later.studyId });
+  for (const t of trials) {
+    await operator.apply('ApproveResearchRun', t.approval);
+    await research.apply('RecordCexReplayResult', t.result);
+  }
+  const result = await evaluator.call('InspectResearchReplication', { runId: guided.run.id });
+  assert.equal(result.adopted, true);
+  assert.equal(result.consumed, true);
+  assert.equal(result.reason, 'synthetic_only');
+  assert.equal(result.verdict, 'inconclusive');
+  assert.equal(result.feedbackEligible, false);
 });
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
@@ -3240,7 +3290,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.17.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.18.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3249,7 +3299,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.17.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.18.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
