@@ -64,11 +64,42 @@ node research-pipeline/v3-rsi/cex-replay-worker.mjs \
   --foundry-url "$FOUNDRY_URL" --token-file "$FOUNDRY_TOKEN_FILE"
 ```
 
-工作进程核对摘要后再次检查审批。它只给子进程传入请求和行情文件。
+工作进程核对摘要后再次检查审批。历史回测只给子进程传入请求和行情文件。
 在 `$EVIDENCE_DIR/<requestSha256>/` 保留 `request.json`、成功时的 `host-receipt.json` 和 `result.json`。
 对原始回执计算 SHA-256 时保留末尾换行。工作进程重试会比对本地文件、原始回执投影和远端记录。
 只有三方核对成功且状态为 `completed` 时，命令才以 0 退出。目录残缺时先查明中断原因，保留已有证据。
 授权研究主体也能直接登记技术声明。单独的远端状态无法证明程序确实执行过。
+
+## 前向复验的独立许可
+
+使用 `monday.cex_replay.forward_request.v1` 前，按[复验规范](research-replication.md)事前冻结方案。
+首期不得早于 2027-01-02 00:00 UTC。两期结束后才可核验实际输入。所有保护窗与隔离期继续生效。
+独立评估员核对四个实验的请求、程序、行情和审计证据。每个实验各有一份离线许可。
+用 `VerifyForwardReplicationInputs` 登记四份许可的原始文件摘要，再由独立操作员逐项审批。
+
+构建离线程序前，受信任的构建方须通过 `MONDAY_CEX_FORWARD_PUBLIC_KEY_HEX` 固定独立签发方的 Ed25519 公钥。
+编译后再核对程序摘要。未配置可信公钥的程序不能处理前向请求。运行时参数不能替换公钥。
+签发私钥保留在独立签发方。不要向工作进程或本体提供私钥。
+
+前向请求在上述命令中必须加上 `--forward-permit "$FORWARD_PERMIT_PATH"`。程序接口使用 `forwardPermit`。
+历史请求禁止携带此参数。许可为最多 4096 字节的 UTF-8 JSON 对象，只含以下六个字符串字段。
+
+| 字段 | 核对内容 |
+| --- | --- |
+| `schema` | `monday.cex_replay.forward_permit.v1` |
+| `requestSha256` | 原始请求摘要 |
+| `engineSha256` | 受信任的离线程序摘要 |
+| `replicationDigest` | 已冻结的四份请求对应的复验方案摘要 |
+| `auditDigest` | `InspectCexReplay.forwardAuditDigest` 所指的输入核验材料摘要 |
+| `signatureHex` | Ed25519 签名，编码为 128 个小写十六进制字符 |
+
+四个摘要各为 64 个小写十六进制字符。签名消息按表中前五项的顺序拼接字段值。
+每项后附一个 LF，包括最后一项。消息使用 ASCII 字节。许可文件的 SHA-256 则覆盖全部原始字节，包括空白和签名。
+
+工作进程按 `InspectCexReplay.forwardPermitSha256` 校验许可文件，将原文保存为证据目录下的 `forward-permit.json`。
+它将只读副本作为第三个参数交给 Rust 程序。Rust 程序在读取行情前验证签名。
+原始成功回执必须回显 `forwardPermitSha256`。成功和失败的 `receiptJson` 都携带该摘要。
+重试须提供原许可。工作进程还会核对保留的许可副本。许可或审批不一致时停止。
 
 ## 支持范围
 
@@ -97,7 +128,7 @@ node research-pipeline/v3-rsi/cex-replay-worker.mjs \
 
 ## 在登记回执前预演
 
-给上面的工作进程命令加上 `--dry-run`。仍须使用同一审批、程序摘要、行情摘要和证据目录。
+给上面的工作进程命令加上 `--dry-run`。仍须使用同一审批、程序摘要、行情摘要和证据目录。前向请求仍须提供许可。
 工作进程在执行前后复核授权。它运行完整的本地模拟，返回 `status: preview` 和 `preview.state`。
 它不会调用登记 Action。预演结束时清理临时文件和本次创建的空目录。
 终态仍需核对原始证据，禁止重跑。已占用的请求目录会阻止预演，包括上次中断留下的目录。
