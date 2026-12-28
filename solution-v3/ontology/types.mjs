@@ -1,4 +1,4 @@
-// MondayV3 (v3.10.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// MondayV3 (v3.12.0) canonical ValueTypes, StructTypes, and SharedProperties.
 // Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
 // multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
 // pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution,
@@ -582,7 +582,7 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'ForecastAssessmentSpec',
-    description: '跨品类领域预测推理引擎对接 MondayV3 核心交易与自进化骨架的标准预测评估契约（输出后验概率、不确定度、静止安全窗许可、突发冲击一票否决与因果推理摘要）',
+    description: '跨品类领域预测推理引擎对接 MondayV3 核心交易与自进化骨架的标准预测评估契约（输出后验概率、不确定度、静止安全窗许可、突发冲击一票否决、前向 PIT 社会舆情内联引证与红队风险批评摘要；严格保持 executable=false 气隙隔离）',
     fields: {
       domainArchetype: {
         type: 'string',
@@ -605,6 +605,9 @@ export const STRUCT_TYPES = [
       },
       cancelBeforeLiveResume: { type: 'boolean' },
       causalSummary: { type: 'string', maxLength: 1000 },
+      pitForwardOnly: { type: 'boolean' },
+      sourceCitationsJson: { type: 'string', minLength: 2, maxLength: 16384 },
+      riskCritiqueJson: { type: 'string', minLength: 2, maxLength: 8192 },
       assessedAt: { valueType: { name: 'UtcTimestamp', version: VT_VER } },
     },
     required: ['domainArchetype', 'modelId', 'marketAnchorProb', 'posteriorProb', 'windowRegime', 'invalidationShockVeto', 'recommendedExecutionTier', 'assessedAt'],
@@ -623,7 +626,43 @@ export const STRUCT_TYPES = [
       label_recommendedExecutionTier: '推荐成本匹配执行档位',
       label_cancelBeforeLiveResume: '活球恢复前强制撤单',
       label_causalSummary: '本体因果推理摘要',
+      label_pitForwardOnly: '严格前向 PIT 社会舆情',
+      label_sourceCitationsJson: '内联信源引证摘要 JSON',
+      label_riskCritiqueJson: '红队证伪与风险批评 JSON',
       label_assessedAt: '推理评估时间',
+    },
+  },
+  {
+    apiName: 'PredictionMetricsSpec',
+    description: '预测市场干净室独立评估专项指标（Brier 分数与累计优势、Log-Loss、期望校准误差 ECE、扣 V2 费率与无风险利率年化超额收益、NegRisk 单纯形漂移与 Maker 排队成交折损敏感度）',
+    fields: {
+      brierScore: { type: 'number', minimum: 0, maximum: 1 },
+      marketBrierScore: { type: 'number', minimum: 0, maximum: 1 },
+      cumulativeBrierAdvantage: { type: 'number' },
+      logLoss: { type: 'number', minimum: 0 },
+      logLossAdvantage: { type: 'number' },
+      ece: { type: 'number', minimum: 0, maximum: 1 },
+      annualizedExcessReturnBps: { type: 'number' },
+      riskFreeRatePct: { type: 'number' },
+      negRiskSimplexDrift: { type: 'number', minimum: 0 },
+      makerQueueSensitivityBps: { type: 'number' },
+      sampleCount: { type: 'integer', minimum: 0 },
+    },
+    required: ['brierScore', 'sampleCount'],
+    mainField: 'cumulativeBrierAdvantage',
+    typeClasses: [{ kind: 'prediction', name: 'prediction-metrics' }],
+    renderHints: {
+      label_brierScore: '模型 Brier 分数',
+      label_marketBrierScore: '市场基准 Brier 分数',
+      label_cumulativeBrierAdvantage: '累计 Brier 优势 (Market - Model)',
+      label_logLoss: '模型对数损失 (Log-Loss)',
+      label_logLossAdvantage: '对数损失优势 (Market - Model)',
+      label_ece: '期望校准误差 (ECE)',
+      label_annualizedExcessReturnBps: '扣除 V2 费率与无风险利率年化超额 (bps)',
+      label_riskFreeRatePct: '无风险利率基准 (%)',
+      label_negRiskSimplexDrift: 'NegRisk 单纯形概率和漂移',
+      label_makerQueueSensitivityBps: 'Maker 排队成交折损敏感度 (bps)',
+      label_sampleCount: '预测评估样本数',
     },
   },
 ];

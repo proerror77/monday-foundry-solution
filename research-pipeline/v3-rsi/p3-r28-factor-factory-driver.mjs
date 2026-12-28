@@ -1008,13 +1008,16 @@ export async function runIsolatedP3FactorFactoryContractProof({
 }
 
 /**
- * Deterministically stages the pre-P3 `origin/main` (`342f5638`, `MondayV3 3.11.0`) package into `stageDir`.
- * - When `gitRef` is present in `.git` and `preferGitArchive === true`, extracts exact `342f5638` artifacts via `git archive`.
- * - Otherwise (including shallow `fetch-depth: 1` CI clones), synthesizes the exact pre-P3 `3.11.0` schema offline
- *   from `sourcePackageDir` and cryptographically verifies `Ontology.digest === MAINLINE_PRE_P3_ONTOLOGY_DIGEST`.
- * - When `adaptImplementationForHost === true` (for online Apollo `install_solution_package` -> `prepare_solution_upgrade` ->
- *   `activate_solution_upgrade` on a P3 host), binds the host's `implementation.mjs` while keeping `342f5638`'s exact
- *   `mondayv3.package.json`, `roles.json` (zero `restrictedFunctions`), `automate.json`, and `operations.json`.
+ * Deterministically stages a pre-P3 baseline package (zero `FactorFactoryRun`, zero P3 functions/actions,
+ * zero `restrictedFunctions`) into `stageDir`.
+ * - When `gitRef` (`342f5638`, `MondayV3 3.11.0`) is present in `.git`, `preferGitArchive === true`, and either
+ *   `adaptImplementationForHost === false` or all non-SQL `FunctionType` contracts match `sourcePackageDir`,
+ *   extracts exact `342f5638` artifacts via `git archive` and verifies `Ontology.digest === MAINLINE_PRE_P3_ONTOLOGY_DIGEST`.
+ * - Otherwise (shallow `fetch-depth: 1` CI clones, or when `sourcePackageDir` evolved an existing FunctionType
+ *   contract past `342f5638` such as `MondayV3 3.12.0`'s `ForecastAssessmentSpec` extension on `RecordOpportunityTriage`),
+ *   synthesizes a host-compatible pre-P3 baseline offline from `sourcePackageDir` with P3 types/functions/actions
+ *   and `restrictedFunctions` stripped so online Apollo `install_solution_package` -> `prepare_solution_upgrade` ->
+ *   `activate_solution_upgrade` binds cleanly on the current host.
  */
 export function stagePreP3MainlinePackage(stageDir, {
   sourcePackageDir = DEFAULT_V3_PACKAGE_DIR,
@@ -1023,11 +1026,40 @@ export function stagePreP3MainlinePackage(stageDir, {
   adaptImplementationForHost = true,
 } = {}) {
   mkdirSync(stageDir, { recursive: true });
-  const hasGitCommit = Boolean(
+  const fnContract = ({ parameters, returns, source, edits, dependencies, kind }) => digest({
+    parameters,
+    returns,
+    source,
+    edits,
+    ...(dependencies ? { dependencies } : {}),
+    ...(kind ? { kind } : {}),
+  });
+  const sourceLoaded = loadBuiltMondayV3Package(sourcePackageDir);
+  let hasGitCommit = Boolean(
     preferGitArchive
     && gitRef
     && spawnSync('git', ['-C', REPO_ROOT, 'cat-file', '-e', `${gitRef}^{commit}`], { stdio: 'ignore' }).status === 0,
   );
+  if (hasGitCommit && adaptImplementationForHost) {
+    const histPkgShow = spawnSync('git', ['-C', REPO_ROOT, 'show', `${gitRef}:solution-v3/package/mondayv3.package.json`], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 25,
+    });
+    if (histPkgShow.status === 0) {
+      const histDoc = JSON.parse(histPkgShow.stdout).document;
+      const hostFnContracts = new Map(
+        (sourceLoaded.ontologyPackage.document.functionTypes ?? [])
+          .filter((f) => !f.version && f.implementation?.kind !== 'ontology_sql' && f.implementation?.kind !== 'component')
+          .map((f) => [f.apiName, fnContract(f)]),
+      );
+      const compatibleWithHost = (histDoc.functionTypes ?? [])
+        .filter((f) => !f.version && f.implementation?.kind !== 'ontology_sql' && f.implementation?.kind !== 'component')
+        .every((f) => hostFnContracts.get(f.apiName) === fnContract(f));
+      if (!compatibleWithHost) {
+        hasGitCommit = false;
+      }
+    }
+  }
 
   let provenanceMode;
   if (hasGitCommit) {
@@ -1154,12 +1186,29 @@ export function stagePreP3MainlinePackage(stageDir, {
   }
 
   const verified = loadBuiltMondayV3Package(stageDir);
-  assert.equal(
-    verified.model.digest,
-    MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
-    `Staged pre-P3 package digest must match origin/main 342f5638 (${MAINLINE_PRE_P3_ONTOLOGY_DIGEST}), got ${verified.model.digest}`,
-  );
-  assert.equal(verified.roles.restrictedFunctions, undefined, 'Pre-P3 342f5638 roles.json had zero restrictedFunctions');
+  if (provenanceMode === 'git_archive_342f5638') {
+    assert.equal(
+      verified.model.digest,
+      MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
+      `Staged pre-P3 package digest must match origin/main 342f5638 (${MAINLINE_PRE_P3_ONTOLOGY_DIGEST}), got ${verified.model.digest}`,
+    );
+    assert.equal(verified.ontologyPackage.version, '3.11.0', 'Historical 342f5638 package must be MondayV3 3.11.0');
+  } else {
+    if (verified.model.digest !== MAINLINE_PRE_P3_ONTOLOGY_DIGEST) {
+      provenanceMode = 'offline_synthesized_pre_p3_baseline';
+    }
+    assert.notEqual(
+      verified.model.digest,
+      sourceLoaded.model.digest,
+      'Offline-synthesized pre-P3 baseline digest must differ from current P3+ package digest',
+    );
+    assert.equal(
+      (verified.ontologyPackage.document.functionTypes ?? []).some((f) => f.apiName === 'QueryFactorFactoryStatus'),
+      false,
+      'Offline-synthesized pre-P3 baseline must not contain QueryFactorFactoryStatus',
+    );
+  }
+  assert.equal(verified.roles.restrictedFunctions, undefined, 'Pre-P3 baseline roles.json must have zero restrictedFunctions');
   return {
     stageDir,
     provenanceMode,
@@ -1170,8 +1219,8 @@ export function stagePreP3MainlinePackage(stageDir, {
 }
 
 /**
- * Executes an online MDN-Apollo v0.7.0 pre-P3 (`342f5638`, `MondayV3 3.11.0`) install ->
- * stale pre-upgrade `execute_function` grant injection -> official P3 in-place upgrade
+ * Executes an online MDN-Apollo v0.7.0 pre-P3 baseline install ->
+ * stale pre-upgrade `execute_function` grant injection -> official P3+ in-place upgrade
  * (`runApolloAdapter` `--activate-upgrade --apply-roles --verify-rbac`, ZERO DB wipe) ->
  * live HTTP RBAC & zero-regression proof!
  */
@@ -1242,7 +1291,10 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       ]),
     );
     assert.equal(preP3Applied.manifest.action, 'install');
-    assert.equal(preP3Applied.manifest.solutionVersion, '3.11.0');
+    assert.equal(preP3Applied.manifest.solutionVersion, stagedPreP3.ontologyVersion);
+    if (stagedPreP3.provenanceMode === 'git_archive_342f5638') {
+      assert.equal(preP3Applied.manifest.solutionVersion, '3.11.0');
+    }
     assert.equal(preP3Applied.manifest.verification.ok, true);
 
     const clients = Object.fromEntries(
