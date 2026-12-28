@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.16.0",
+  "version": "3.17.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -941,6 +941,7 @@
         "decisionLogs",
         "decisionObservations",
         "factoryRuns",
+        "researchRuns",
         "reviews"
       ],
       "actions": [
@@ -1184,6 +1185,39 @@
         "RecordModelFactorConsumption",
         "RecordFactorEvaluation",
         "ReviewFactorCandidateAdmission"
+      ]
+    },
+    {
+      "type": "ResearchRun",
+      "title": "研究实验及模拟诊断视图",
+      "properties": [
+        "arm",
+        "variable",
+        "state",
+        "requestedBy",
+        "approvedBy",
+        "maxTrials",
+        "datasetFamily",
+        "symbol",
+        "threshold",
+        "latencyMs",
+        "intervalMs",
+        "formulaDigest",
+        "requestSha256",
+        "engineSha256",
+        "receiptSha256",
+        "realizedPnlUsd",
+        "totalFeesUsd",
+        "positionQty",
+        "fillCount",
+        "knownAt"
+      ],
+      "links": [
+        "study"
+      ],
+      "actions": [
+        "ApproveResearchRun",
+        "RecordCexReplayResult"
       ]
     },
     {

@@ -35,10 +35,10 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'ResearchAgent',
     terms: ['study', 'replay', 'backtest', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'polymarket', 'sii', 'pmxt', 'telonex', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
-    objects: ['Study', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    objects: ['Study', 'ResearchRun', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
-      'InspectResearchDecision', 'InspectEvaluationReport', 'InspectHoldoutWindow', 'InspectCexReplay', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
+      'InspectResearchDecision', 'InspectEvaluationReport', 'InspectHoldoutWindow', 'InspectCexReplay', 'CompareResearchRuns', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
       'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
       'MatchResearchDecision',

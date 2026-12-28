@@ -689,26 +689,43 @@ async function hasBlockingStudyReview(objects, studyId, requireComplete = false)
 // Only query unmarked splits. The authority for hidden windows is the signed-off
 // family projection. Re-evaluate it on submission, worker pickup and completion.
 const REPLAY_WRITERS = new Set(['operator', 'research-agent']);
+const REPLAY_APPROVERS = new Set(['operator']);
 const replayUser = ({ principal, objects, scenarioEvaluation }, action) =>
   !scenarioEvaluation && !objects?.model?.scenario && cexReplayActor(principal)
-  && isAuthorizedP3ActionGuardPrincipal(principal, objects, REPLAY_WRITERS, action);
+  && isAuthorizedP3ActionGuardPrincipal(principal, objects,
+    action === 'ApproveResearchRun' ? REPLAY_APPROVERS : REPLAY_WRITERS, action);
 
 const replayTime = (iso, us) => {
   const normalized = new Date(us / 1000).toISOString();
   return iso === normalized || iso === normalized.replace('.000Z', 'Z');
 };
 
-export const replaySplitForRequest = async (objects, p, req) => {
+const replaySplits = objects => queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+
+// Compare at the server's millisecond precision. Date.parse alone normalizes impossible dates
+// and truncates sub-millisecond values, which can move future evidence onto the cutoff.
+function replayKnownMs(raw) {
+  if (!isValidStrictIsoUtcGuard(raw) || raw !== raw.trim() || raw.slice(11, 13) === '24'
+      || /\.\d{3}\d*[1-9]/.test(raw)) return NaN;
+  const day = raw.slice(0, 10);
+  if (new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(raw);
+}
+
+export const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) => {
+  const cutoff = replayKnownMs(requestedAt);
+  if (!(cutoff <= Date.now() && replayKnownMs(p.knownAt) <= cutoff)) return null;
   const family = CEX_REPLAY_FAMILIES.get(req.venue);
   if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
       || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
       || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
       || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
-  const rows = await queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+  const rows = prefetched ?? await replaySplits(objects);
   if (!rows) return null;
   const row = rows.find(s => s.ref?.id === req.splitId);
   const split = row?.properties;
-  if (!split || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
+  if (!split || !(replayKnownMs(split.knownAt) <= cutoff)
+      || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
       || split.studyRef !== req.studyId || split.datasetFamily !== family || split.frozen !== true
       || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(split.role) || split.evidenceDigest !== req.tapeSha256
       || !Array.isArray(split.markings) || split.markings.length || !Array.isArray(split.dataClassification?.compartments)
@@ -723,34 +740,118 @@ export const replaySplitForRequest = async (objects, p, req) => {
   return row;
 };
 
-export const inspectCexReplay = async ({ studyId }, context) => {
-  const blocked = { studyId, status: 'blocked' };
+// Exact transport bytes identify the trial. Canonical comparison also catches reordered requests.
+export const researchRunRef = requestJson => ({ type: 'ResearchRun', id: 'gov:run:' + sha256HexBoundary(requestJson) });
+export function trialBudget(study) {
+  try {
+    const n = JSON.parse(study.budgetCapJson).maxTrials;
+    return Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const studyTrials = (objects, studyId) => queryAll(objects, {
+  type: 'ResearchRun', where: { studyRef: studyId }, limit: 33,
+}, 2, true);
+
+// State transitions and provenance edits do not alter an experiment's approved design.
+// Include new Study fields by default so a future input cannot silently escape the binding.
+export function trialPlanDigest(study, split) {
+  const {
+    state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+    ...plan
+  } = study;
+  return sha256HexBoundary(canonicalJsonBoundary({ plan, splitKnownAt: split.properties.knownAt }));
+}
+
+export function trialParameters(req) {
+  return {
+    symbol: req.symbol, threshold: req.threshold, intervalMs: req.intervalMs, latencyMs: req.latencyMs,
+    formulaDigest: sha256HexBoundary(canonicalJsonBoundary(req.formula)),
+    tapeSha256: req.tapeSha256, splitId: req.splitId,
+  };
+}
+
+export function trialMeasures(receipt) {
+  if (receipt.state !== 'completed') return {};
+  const { realizedPnlUsd, totalFeesUsd, positionQty, fillCount, orderCount, eventCount } = receipt;
+  return { realizedPnlUsd, totalFeesUsd, positionQty, fillCount, orderCount, eventCount };
+}
+
+function oneVariableChange(baseline, request, variable) {
+  const base = parseCexReplayRequest(baseline.requestJson);
+  if (!base || !['threshold', 'formula', 'intervalMs', 'latencyMs'].includes(variable)) return false;
+  const keys = Object.keys(base).filter(k => canonicalJsonBoundary(base[k]) !== canonicalJsonBoundary(request[k]));
+  return keys.length === 1 && keys[0] === variable;
+}
+
+const trialScope = async (p, objects, snapshot) => {
+  const study = snapshot?.study ?? await tryRead(objects, { type: 'Study', id: p.studyRef });
+  const sp = study?.properties;
+  const req = parseCexReplayRequest(p.requestJson);
+  if (!sp || !req || req.studyId !== p.studyRef || p.runId !== researchRunRef(p.requestJson).id
+      || !p.requestedBy || sha256HexBoundary(p.requestJson) !== p.requestSha256 || !replayHash(p.engineSha256)
+      || p.datasetFamily !== sp.datasetFamily || p.maxTrials !== trialBudget(sp)
+      || Object.entries(trialParameters(req)).some(([key, value]) => p[key] !== value)) return null;
+  const split = await replaySplitForRequest(objects, sp, req, snapshot?.splits, p.knownAt);
+  if (!split || split.revision !== p.splitRevision
+      || p.planDigest !== (snapshot?.planDigest ?? trialPlanDigest(sp, split))) return null;
+  if (['requested', 'approved'].includes(p.state) && (
+    sp.state !== 'Executing' || study.revision !== p.studyRevision || !trialBudget(sp)
+    || (snapshot?.reviewBlocked ?? await hasBlockingStudyReview(objects, p.studyRef, true)))) return null;
+  return { req, sp };
+};
+
+async function inspectTrial(runId, p, objects, snapshot) {
+  const blocked = { runId, status: 'blocked' };
+  if (!p || p.runId !== runId) return blocked;
+  const scope = await trialScope(p, objects, snapshot);
+  if (!scope) return blocked;
+  const { req, sp } = scope;
+  const base = { runId, studyId: p.studyRef, state: sp.state, requestSha256: p.requestSha256, engineSha256: p.engineSha256 };
+  if (['requested', 'approved'].includes(p.state) && (p.receiptJson || p.receiptSha256)) return blocked;
+  if (p.state === 'requested' && !p.approvedBy) return { ...base, status: 'pending' };
+  if (!p.approvedBy || p.approvedBy === p.requestedBy || p.approvedBy === sp.owner) return blocked;
+  const request = { ...base, requestJson: p.requestJson };
+  if (p.state === 'approved') return { ...request, status: 'ready' };
+  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256);
+  if (!receipt || receipt.state !== p.state || sha256HexBoundary(p.receiptJson) !== p.receiptSha256
+      || Object.entries(trialMeasures(receipt)).some(([key, value]) => p[key] !== value)) return blocked;
+  return { ...request, status: receipt.state, receiptJson: p.receiptJson, receiptSha256: p.receiptSha256 };
+}
+
+export const inspectCexReplay = async ({ runId }, context) => {
+  if (!replayUser(context, 'RequestCexReplay')) return { runId, status: 'blocked' };
+  const row = await tryRead(context.objects, { type: 'ResearchRun', id: runId });
+  return inspectTrial(runId, row?.properties, context.objects);
+};
+
+export const compareTrials = async ({ studyId }, context) => {
+  const blocked = { studyId, status: 'blocked', runs: [] };
   if (!replayUser(context, 'RequestCexReplay')) return blocked;
-  const p = (await tryRead(context.objects, { type: 'Study', id: studyId }))?.properties;
-  if (!p || p.studyId !== studyId) return blocked;
-  const base = { studyId, state: p.state };
-  if (!p.cexReplayStatus) return Object.keys(p).some(k => k.startsWith('cexReplay')) ? blocked : { ...base, status: 'none' };
-  const req = parseCexReplayRequest(p.cexReplayRequestJson);
-  if (!req || !p.cexReplayRequestedBy || req.splitId !== p.cexReplaySplitId
-      || sha256HexBoundary(p.cexReplayRequestJson) !== p.cexReplayRequestSha256
-      || !replayHash(p.cexReplayEngineSha256)) return blocked;
-  const split = await replaySplitForRequest(context.objects, p, req);
-  if (!split || split.revision !== p.cexReplaySplitRevision) return blocked;
-  const bound = { ...base, requestSha256: p.cexReplayRequestSha256, engineSha256: p.cexReplayEngineSha256 };
-  if (p.cexReplayStatus === 'requested' && (p.cexReplayReceiptJson || p.cexReplayReceiptSha256)) return blocked;
-  if (p.cexReplayStatus === 'requested' && ['Proposed', 'Planning', 'AwaitingPlanApproval'].includes(p.state)) {
-    return { ...bound, status: 'pending' };
+  const { objects } = context;
+  const study = await tryRead(objects, { type: 'Study', id: studyId });
+  if (!study) return blocked;
+  const rows = await studyTrials(objects, studyId);
+  if (!rows || rows.length > 32) return blocked;
+  if (!rows.length) return { studyId, status: 'ok', runs: [] };
+  // One consistent read set per comparison. Never share approvals across requests.
+  const splits = await replaySplits(objects);
+  if (!splits) return blocked;
+  const snapshot = { study, splits, reviewBlocked: await hasBlockingStudyReview(objects, studyId, true) };
+  const runs = [];
+  for (const { ref, properties: p } of rows) {
+    if (p.studyRef !== studyId) return blocked;
+    const view = await inspectTrial(ref.id, p, objects, snapshot);
+    if (view.status === 'blocked') return blocked;
+    const { runId, arm, variable, latencyMs, intervalMs, threshold, formulaDigest, requestSha256 } = p;
+    runs.push({
+      runId, arm, variable, latencyMs, intervalMs, threshold, formulaDigest, requestSha256, status: view.status,
+      ...(view.receiptJson ? { receiptSha256: view.receiptSha256, ...trialMeasures(JSON.parse(view.receiptJson)) } : {}),
+    });
   }
-  if (!p.cexReplayApprovedBy || p.cexReplayApprovedBy === p.cexReplayRequestedBy || p.cexReplayApprovedBy === p.owner) return blocked;
-  const request = { ...bound, requestJson: p.cexReplayRequestJson };
-  if (p.cexReplayStatus === 'requested') {
-    // A review can open after approval. Recheck at pickup and under the result write lock.
-    if (p.state !== 'Executing' || await hasBlockingStudyReview(context.objects, studyId, true)) return blocked;
-    return { ...request, status: 'ready' };
-  }
-  const receipt = parseCexReplayResult(p.cexReplayReceiptJson, req, bound.requestSha256, bound.engineSha256);
-  if (!receipt || receipt.state !== p.cexReplayStatus || sha256HexBoundary(p.cexReplayReceiptJson) !== p.cexReplayReceiptSha256) return blocked;
-  return { ...request, status: receipt.state, receiptJson: p.cexReplayReceiptJson, receiptSha256: p.cexReplayReceiptSha256 };
+  return { studyId, status: 'ok', runs };
 };
 
 export function createGuards({ machineryTransitions = {} } = {}) {
@@ -1012,24 +1113,61 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanRequestCexReplay({ study, requestJson, engineSha256 }, context) {
-      if (!replayUser(context, 'RequestCexReplay') || study?.type !== 'Study' || !replayHash(engineSha256)) return false;
+    async CanRequestCexReplay({ study, arm, variable, requestJson, engineSha256 }, context) {
+      if (!replayUser(context, 'RequestCexReplay') || replayUser(context, 'ApproveResearchRun')
+          || study?.type !== 'Study' || !replayHash(engineSha256)
+          || !['unguided_control', 'guided', 'manual'].includes(arm)) return false;
       const req = parseCexReplayRequest(requestJson);
       if (!req || req.studyId !== study.id || SOURCE_MIRROR_KEY_RE.test(study.id)) return false;
-      const p = (await tryRead(context.objects, study))?.properties;
-      if (!p || !['Proposed', 'Planning'].includes(p.state)) return false;
-      const split = await replaySplitForRequest(context.objects, p, req);
+      const doc = await tryRead(context.objects, study);
+      const sp = doc?.properties;
+      if (!sp || sp.state !== 'Executing' || !Number.isSafeInteger(doc.revision) || doc.revision < 1
+          || Object.keys(sp).some(k => k.startsWith('cexReplay')) || !trialBudget(sp)
+          || !sp.falsifiableHypothesis?.trim() || !sp.acceptanceCriteria?.trim()
+          || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
+      const splits = await replaySplits(context.objects);
+      if (!splits) return false;
+      const split = await replaySplitForRequest(context.objects, sp, req, splits, new Date().toISOString());
       if (!split) return false;
-      if (!p.cexReplayStatus) return !Object.keys(p).some(k => k.startsWith('cexReplay'));
-      return p.cexReplayStatus === 'requested' && !p.cexReplayReceiptJson && !p.cexReplayReceiptSha256
-        && p.cexReplayRequestedBy === cexReplayActor(context.principal)
-        && p.cexReplayRequestJson === requestJson && p.cexReplayRequestSha256 === sha256HexBoundary(requestJson)
-        && p.cexReplaySplitId === req.splitId && p.cexReplaySplitRevision === split.revision && p.cexReplayEngineSha256 === engineSha256;
+      const trials = await studyTrials(context.objects, study.id);
+      if (!trials || trials.length > trialBudget(sp)) return false;
+      const runId = researchRunRef(requestJson).id;
+      if (!trials.length) return variable === 'baseline' && arm !== 'guided';
+      const snapshot = { study: doc, splits, reviewBlocked: false, planDigest: trialPlanDigest(sp, split) };
+      const canonicalRequest = canonicalJsonBoundary(req);
+      let retry = false;
+      for (const { ref, properties: p } of trials) {
+        if (p.studyRef !== study.id || p.engineSha256 !== engineSha256
+            || p.splitId !== req.splitId || p.splitRevision !== split.revision) return false;
+        // Terminal runs still consume the original budget. Only open trials require the exact Study revision.
+        const view = await inspectTrial(ref.id, p, context.objects, snapshot);
+        if (view.status === 'blocked') return false;
+        if (ref.id === runId) {
+          if (view.status !== 'pending' || p.arm !== arm || p.variable !== variable
+              || p.requestedBy !== cexReplayActor(context.principal) || p.requestJson !== requestJson) return false;
+          retry = true;
+        } else if (canonicalJsonBoundary(JSON.parse(p.requestJson)) === canonicalRequest) return false;
+      }
+      if (retry) return true;
+      if (trials.length >= trialBudget(sp)) return false;
+      const baseline = trials.find(row => row.properties.variable === 'baseline')?.properties;
+      return Boolean(baseline) && oneVariableChange(baseline, req, variable);
     },
 
-    async CanRecordCexReplayResult({ study, requestSha256, engineSha256, receiptJson }, context) {
-      if (!replayUser(context, 'RecordCexReplayResult') || study?.type !== 'Study') return false;
-      const current = await inspectCexReplay({ studyId: study.id }, context);
+    async CanApproveResearchRun({ run, requestSha256, engineSha256 }, context) {
+      if (!replayUser(context, 'ApproveResearchRun') || run?.type !== 'ResearchRun') return false;
+      const p = (await tryRead(context.objects, run))?.properties;
+      const actor = cexReplayActor(context.principal);
+      if (!p || p.runId !== run.id || p.requestSha256 !== requestSha256 || p.engineSha256 !== engineSha256
+          || p.requestedBy === actor || p.receiptJson || p.receiptSha256) return false;
+      const scope = await trialScope(p, context.objects);
+      return Boolean(scope) && scope.sp.owner !== actor && (
+        (p.state === 'requested' && !p.approvedBy) || (p.state === 'approved' && p.approvedBy === actor));
+    },
+
+    async CanRecordCexReplayResult({ run, requestSha256, engineSha256, receiptJson }, context) {
+      if (!replayUser(context, 'RecordCexReplayResult') || run?.type !== 'ResearchRun') return false;
+      const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
