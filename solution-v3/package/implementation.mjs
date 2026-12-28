@@ -570,6 +570,16 @@ const V3_DOMAIN_RELATIONS = [
   {
     "domain": "Research",
     "type": "Study",
+    "key": "parentStudyRef",
+    "link": "StudyParentStudy",
+    "name": "parentStudy",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "Study",
     "key": "addressedDirectiveRefs",
     "link": "StudyAddressedDirectives",
     "name": "addressedDirectives",
@@ -4275,20 +4285,81 @@ function createGuards({ machineryTransitions = {} } = {}) {
     return true;
   }
 
+  function isValidStudyBudgetCapJsonGuard(raw) {
+    if (raw === undefined || raw === null) return true;
+    if (typeof raw !== 'string' || raw.trim().length < 2) return false;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const entries = Object.entries(parsed);
+    if (entries.length === 0) return false;
+    let hasPositiveNumericCap = false;
+    for (const [, val] of entries) {
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val < 0) return false;
+        if (val > 0) hasPositiveNumericCap = true;
+      } else if (typeof val !== 'string' && typeof val !== 'boolean') {
+        return false;
+      }
+    }
+    return hasPositiveNumericCap;
+  }
+
+  async function hasStudyParentCycleGuard(objects, studyId, parentStudyRef) {
+    if (!parentStudyRef) return false;
+    if (parentStudyRef === studyId) return true;
+    if (!objects) return false;
+    const visited = new Set([studyId]);
+    let curId = parentStudyRef;
+    for (let depth = 0; depth < 32 && curId; depth += 1) {
+      if (visited.has(curId)) return true;
+      visited.add(curId);
+      const doc = await tryReadGuard(objects, { type: 'Study', id: curId });
+      if (!doc) return depth === 0; // immediate parent must exist; missing ancestor terminates chain
+      curId = doc.properties?.parentStudyRef ?? null;
+    }
+    return Boolean(curId);
+  }
+
   const guardHandlers = {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode, knownAt }) {
+    async CanCreateStudy(
+      { studyId, parentStudyRef, paradigm, hypothesisAxis, researchAllocationMode, budgetCapJson, knownAt },
+      { objects } = {},
+    ) {
       if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
       if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
       if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
       if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
         return false;
       }
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim() || parentStudyRef === studyId) return false;
+        if (objects && !(await tryReadGuard(objects, { type: 'Study', id: parentStudyRef }))) return false;
+      }
       if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
+      }
+      return true;
+    },
+
+    async CanUpdateStudyPlan({ study, parentStudyRef, budgetCapJson }, { objects } = {}) {
+      if (!study || study.type !== 'Study' || typeof study.id !== 'string' || !study.id) return false;
+      const doc = await tryReadGuard(objects, study);
+      if (!doc) return false;
+      if (['Concluded', 'Stopped'].includes(doc.properties?.state)) return false;
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
+        if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
       }
       return true;
     },
@@ -5419,13 +5490,36 @@ function createGuards({ machineryTransitions = {} } = {}) {
   async StudyTransitionIsValid({ study, toState }, { objects, principal }) {
     const doc = await tryReadGuard(objects, study);
     if (!doc) return false;
-    const fromState = doc.properties?.state;
+    const sp = doc.properties ?? {};
+    const fromState = sp.state;
     if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
+
+    // Hard P0 / hard_blocked review gate: never enter Executing, RunningOnCloud, or Concluded while a blocking review is open
+    if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)) {
+      const studyReviews = await queryAllGuard(objects, {
+        type: 'OperationalReview',
+        where: { targetType: 'Study', targetId: study.id },
+      });
+      const hasBlockingReview = studyReviews.some((r) => {
+        const rp = r.properties ?? {};
+        if (['resolved', 'dismissed'].includes(rp.status)) return false;
+        return rp.priority === 'P0' || rp.status === 'hard_blocked';
+      });
+      if (hasBlockingReview) return false;
+    }
+
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
-      const owner = doc.properties?.owner;
+      const owner = sp.owner;
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
+      // Structured lab studies (with studySlug, branchRole, or budgetCapJson) must declare falsifiableHypothesis + acceptanceCriteria before compute
+      const usesStructuredLabWorkflow = Boolean(sp.studySlug || sp.branchRole || sp.budgetCapJson);
+      if (usesStructuredLabWorkflow) {
+        if (typeof sp.falsifiableHypothesis !== 'string' || !sp.falsifiableHypothesis.trim()) return false;
+        if (typeof sp.acceptanceCriteria !== 'string' || !sp.acceptanceCriteria.trim()) return false;
+        if (!isValidStudyBudgetCapJsonGuard(sp.budgetCapJson)) return false;
+      }
     }
     if (toState === 'Executing' || toState === 'RunningOnCloud') {
       const [allSplits, allStudies] = await Promise.all([
@@ -17096,6 +17190,226 @@ const queries = {
       recentEventCheckpoints: recentEventCheckpoints.slice(0, limit),
     };
   }),
+
+  QueryResearchLabIndex: scenarioSafe(async (
+    { asOf, paradigm, studySlug, includeTerminal = false } = {},
+    { objects },
+  ) => {
+    let asOfIso;
+    if (asOf !== undefined && asOf !== null) {
+      if (typeof asOf !== 'string' || !STRICT_ISO_UTC_RE_KN.test(asOf.trim()) || !Number.isFinite(Date.parse(asOf.trim()))) {
+        throw new Error(`Fail-closed: QueryResearchLabIndex asOf must be a valid ISO-8601 UTC timestamp, got ${JSON.stringify(asOf)}`);
+      }
+      asOfIso = new Date(Date.parse(asOf.trim())).toISOString();
+    } else {
+      asOfIso = new Date().toISOString();
+    }
+    const asOfMs = Date.parse(asOfIso);
+
+    const UNMARKED_SQL_FILTER_LAB_INDEX = {
+      op: 'all',
+      predicates: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'].map((m) => ({
+        op: 'not',
+        predicate: { op: 'contains', property: 'markings', value: m },
+      })),
+    };
+
+    const [allStudies, allStudyReviews, activeDirectivesRaw] = await Promise.all([
+      queryAllQuery(objects, { type: 'Study' }),
+      queryAllQuery(objects, { type: 'OperationalReview', where: { targetType: 'Study' } }),
+      queryAllQuery(objects, {
+        type: 'LearningDirective',
+        where: { status: 'active' },
+        filter: UNMARKED_SQL_FILTER_LAB_INDEX,
+      }),
+    ]);
+
+    const activeDirectives = [];
+    for (const d of activeDirectivesRaw) {
+      const dp = d.properties ?? {};
+      const markings = Array.isArray(dp.markings) ? dp.markings : [];
+      if (markings.length > 0) continue;
+      if (dp.recordedAt) {
+        const recMs = Date.parse(dp.recordedAt);
+        if (Number.isFinite(recMs) && recMs > asOfMs) continue;
+      }
+      activeDirectives.push({
+        directiveId: dp.directiveId ?? d.ref?.id,
+        title: dp.title ?? d.ref?.id,
+        scope: dp.scope ?? null,
+        summary: dp.summary ?? null,
+        recordedAt: dp.recordedAt ?? null,
+      });
+    }
+    activeDirectives.sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
+    const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
+
+    const priorityRank = (priority, status) => {
+      if (priority === 'P0' || status === 'hard_blocked') return 0;
+      if (priority === 'P1') return 1;
+      if (priority === 'P2') return 2;
+      return 3;
+    };
+
+    const openReviewsByStudyId = new Map();
+    const openReviewQueue = [];
+    for (const r of allStudyReviews) {
+      const rp = r.properties ?? {};
+      if (['resolved', 'dismissed'].includes(rp.status)) continue;
+      if (rp.openedAt) {
+        const openedMs = Date.parse(rp.openedAt);
+        if (Number.isFinite(openedMs) && openedMs > asOfMs) continue;
+      }
+      const targetId = rp.targetId ?? rp.studyRef;
+      if (!targetId) continue;
+      const entry = {
+        reviewId: rp.reviewId ?? r.ref?.id,
+        studyId: targetId,
+        title: rp.title ?? r.ref?.id,
+        priority: rp.priority ?? (rp.status === 'hard_blocked' ? 'P0' : 'P2'),
+        status: rp.status,
+        triggerCategory: rp.triggerCategory ?? 'manual',
+        studyStage: rp.studyStage ?? null,
+        impactedDecision: rp.impactedDecision ?? null,
+        verificationCondition: rp.verificationCondition ?? null,
+        externalRef: rp.externalRef ?? null,
+        openedAt: rp.openedAt ?? null,
+      };
+      if (!openReviewsByStudyId.has(targetId)) openReviewsByStudyId.set(targetId, []);
+      openReviewsByStudyId.get(targetId).push(entry);
+      openReviewQueue.push(entry);
+    }
+
+    const childIdsByParent = new Map();
+    const visibleStudiesRaw = [];
+    for (const st of allStudies) {
+      const sp = st.properties ?? {};
+      const id = sp.studyId ?? st.ref?.id;
+      if (!id) continue;
+      if (sp.knownAt) {
+        const kMs = Date.parse(sp.knownAt);
+        if (Number.isFinite(kMs) && kMs > asOfMs) continue;
+      }
+      if (sp.parentStudyRef) {
+        if (!childIdsByParent.has(sp.parentStudyRef)) childIdsByParent.set(sp.parentStudyRef, []);
+        childIdsByParent.get(sp.parentStudyRef).push(id);
+      }
+      visibleStudiesRaw.push({ id, sp });
+    }
+
+    const visibleStudyIds = new Set();
+    const studies = [];
+    let activeStudies = 0;
+    let blockedStudies = 0;
+    let awaitingPlanApproval = 0;
+    let concludedStudies = 0;
+    let stoppedStudies = 0;
+    let totalChildBranches = 0;
+
+    for (const { id, sp } of visibleStudiesRaw) {
+      if (paradigm && sp.paradigm !== paradigm) continue;
+      if (studySlug && sp.studySlug !== studySlug) continue;
+      const isTerminal = ['Concluded', 'Stopped'].includes(sp.state);
+      if (sp.state === 'Concluded') concludedStudies += 1;
+      else if (sp.state === 'Stopped') stoppedStudies += 1;
+      else activeStudies += 1;
+      if (sp.state === 'Blocked') blockedStudies += 1;
+      if (sp.state === 'AwaitingPlanApproval') awaitingPlanApproval += 1;
+      if (sp.parentStudyRef) totalChildBranches += 1;
+
+      if (!includeTerminal && isTerminal) continue;
+      visibleStudyIds.add(id);
+
+      const addressed = Array.isArray(sp.addressedDirectiveRefs) ? sp.addressedDirectiveRefs : [];
+      const addressedSet = new Set(addressed);
+      const missingActiveDirectiveIds = activeDirectiveIds.filter((dId) => !addressedSet.has(dId));
+
+      const reviews = [...(openReviewsByStudyId.get(id) ?? [])].sort(
+        (a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+          || String(a.reviewId).localeCompare(String(b.reviewId)),
+      );
+      const blockedByP0 = reviews.some((r) => r.priority === 'P0' || r.status === 'hard_blocked');
+      let budgetCap = null;
+      if (typeof sp.budgetCapJson === 'string' && sp.budgetCapJson.trim()) {
+        try { budgetCap = JSON.parse(sp.budgetCapJson); } catch { budgetCap = null; }
+      }
+      const canonicalPath = sp.studySlug
+        ? (sp.stageKey ? `${sp.studySlug}/${sp.stageKey}` : sp.studySlug)
+        : id;
+      const childStudyIds = [...(childIdsByParent.get(id) ?? [])].sort();
+
+      studies.push({
+        studyId: id,
+        canonicalPath,
+        studySlug: sp.studySlug ?? null,
+        stageKey: sp.stageKey ?? null,
+        branchRole: sp.branchRole ?? null,
+        parentStudyRef: sp.parentStudyRef ?? null,
+        childStudyIds,
+        title: sp.title ?? id,
+        state: sp.state ?? 'Proposed',
+        owner: sp.owner ?? null,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        researchAllocationMode: sp.researchAllocationMode ?? null,
+        targetMetric: sp.targetMetric ?? null,
+        targetThreshold: sp.targetThreshold ?? null,
+        falsifiableHypothesis: sp.falsifiableHypothesis ?? null,
+        acceptanceCriteria: sp.acceptanceCriteria ?? null,
+        screeningSpecDigest: sp.screeningSpecDigest ?? null,
+        budgetCap,
+        gitBranch: sp.gitBranch ?? null,
+        gitCommitSha: sp.gitCommitSha ?? null,
+        externalIssueOrPrRef: sp.externalIssueOrPrRef ?? null,
+        reportArtifactUri: sp.reportArtifactUri ?? null,
+        reportArtifactDigest: sp.reportArtifactDigest ?? null,
+        addressedDirectiveRefs: addressed,
+        missingActiveDirectiveIds,
+        openReviews: reviews,
+        blockedByP0,
+        readyForExecution: Boolean(
+          !blockedByP0
+          && missingActiveDirectiveIds.length === 0
+          && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0
+          && typeof sp.acceptanceCriteria === 'string' && sp.acceptanceCriteria.trim().length > 0,
+        ),
+      });
+    }
+
+    studies.sort((a, b) => String(a.canonicalPath).localeCompare(String(b.canonicalPath)));
+
+    const filteredQueue = openReviewQueue
+      .filter((r) => visibleStudyIds.has(r.studyId))
+      .sort((a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+        || String(a.studyId).localeCompare(String(b.studyId))
+        || String(a.reviewId).localeCompare(String(b.reviewId)));
+
+    return {
+      schema: 'monday.v3.research_lab_index.v1',
+      asOf: asOfIso,
+      filters: {
+        paradigm: paradigm ?? null,
+        studySlug: studySlug ?? null,
+        includeTerminal: Boolean(includeTerminal),
+      },
+      summary: {
+        totalStudies: studies.length,
+        activeStudies,
+        blockedStudies,
+        awaitingPlanApproval,
+        concludedStudies,
+        stoppedStudies,
+        totalChildBranches,
+        openP0Reviews: filteredQueue.filter((r) => r.priority === 'P0' || r.status === 'hard_blocked').length,
+        openP1Reviews: filteredQueue.filter((r) => r.priority === 'P1' && r.status !== 'hard_blocked').length,
+        openP2Reviews: filteredQueue.filter((r) => r.priority === 'P2' && r.status !== 'hard_blocked').length,
+        activeUnmarkedDirectives: activeDirectives.length,
+      },
+      studies,
+      openReviewQueue: filteredQueue,
+      activeDirectives,
+    };
+  }),
 };
 
 // --- edits.mjs ---
@@ -17310,6 +17624,10 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('corridor')) return 'transfer_corridor_paused';
   if (s.includes('promotion-velocity') || s.includes('coach-lock')) return 'promotion_velocity_lock';
   if (s.includes('activation')) return 'activation_failure';
+  if (s.includes('study-blocked') || s.includes('convergence')) return 'workflow_convergence';
+  if (s.includes('screening')) return 'screening_design_review';
+  if (s.includes('hypothesis')) return 'research_hypothesis_review';
+  if (s.includes('recheck') || s.includes('exploratory')) return 'exploratory_recheck';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
@@ -17461,8 +17779,11 @@ function createEdits({ domainRelations }) {
 
   const editHandlers = {
     CreateStudy({
-      studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
-      problem, targetMetric, targetThreshold,
+      studyId, title, owner, parentStudyRef, studySlug, stageKey, branchRole,
+      paradigm, hypothesisAxis, researchAllocationMode,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
       inputSnapshotResourceIds, trainingRunResourceIds, knownAt,
     }, context) {
@@ -17479,6 +17800,9 @@ function createEdits({ domainRelations }) {
       if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
         throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
       }
+      if (parentStudyRef && parentStudyRef === studyId) {
+        throw new Error(`Fail-closed: Study ${studyId} cannot set parentStudyRef to itself`);
+      }
       const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
@@ -17486,10 +17810,23 @@ function createEdits({ domainRelations }) {
           studyId,
           title,
           owner,
+          ...(parentStudyRef ? { parentStudyRef } : {}),
+          ...(studySlug ? { studySlug } : {}),
+          ...(stageKey ? { stageKey } : {}),
+          ...(branchRole ? { branchRole } : {}),
           paradigm: paradigm.trim(),
           hypothesisAxis: hypothesisAxis.trim(),
           researchAllocationMode: researchAllocationMode.trim(),
           problem,
+          ...(falsifiableHypothesis ? { falsifiableHypothesis } : {}),
+          ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
+          ...(screeningSpecDigest ? { screeningSpecDigest } : {}),
+          ...(budgetCapJson ? { budgetCapJson } : {}),
+          ...(gitBranch ? { gitBranch } : {}),
+          ...(gitCommitSha ? { gitCommitSha } : {}),
+          ...(externalIssueOrPrRef ? { externalIssueOrPrRef } : {}),
+          ...(reportArtifactUri ? { reportArtifactUri } : {}),
+          ...(reportArtifactDigest ? { reportArtifactDigest } : {}),
           targetMetric,
           targetThreshold,
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
@@ -17501,10 +17838,76 @@ function createEdits({ domainRelations }) {
           knownAt: normalizedKnownAt,
           state: 'Proposed',
         });
+        if (parentStudyRef) {
+          const pRef = { type: 'Study', id: parentStudyRef };
+          if (await tryReadEdit(graph, pRef)) {
+            await graph.link({ type: 'StudyParentStudy', from: studyRef, to: pRef });
+          }
+        }
         for (const dId of addressedDirectiveRefs) {
           const dRef = { type: 'LearningDirective', id: dId };
           if (await tryReadEdit(graph, dRef)) {
             await graph.link({ type: 'StudyAddressedDirectives', from: studyRef, to: dRef });
+          }
+        }
+      });
+    },
+
+    UpdateStudyPlan({
+      study, parentStudyRef, studySlug, stageKey, branchRole,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+    }, context) {
+      return context.edit(study, async (graph) => {
+        const current = await graph.read(study);
+        const patch = {};
+        if (parentStudyRef !== undefined) patch.parentStudyRef = parentStudyRef;
+        if (studySlug !== undefined) patch.studySlug = studySlug;
+        if (stageKey !== undefined) patch.stageKey = stageKey;
+        if (branchRole !== undefined) patch.branchRole = branchRole;
+        if (problem !== undefined) patch.problem = problem;
+        if (falsifiableHypothesis !== undefined) patch.falsifiableHypothesis = falsifiableHypothesis;
+        if (acceptanceCriteria !== undefined) patch.acceptanceCriteria = acceptanceCriteria;
+        if (screeningSpecDigest !== undefined) patch.screeningSpecDigest = screeningSpecDigest;
+        if (budgetCapJson !== undefined) patch.budgetCapJson = budgetCapJson;
+        if (gitBranch !== undefined) patch.gitBranch = gitBranch;
+        if (gitCommitSha !== undefined) patch.gitCommitSha = gitCommitSha;
+        if (externalIssueOrPrRef !== undefined) patch.externalIssueOrPrRef = externalIssueOrPrRef;
+        if (reportArtifactUri !== undefined) patch.reportArtifactUri = reportArtifactUri;
+        if (reportArtifactDigest !== undefined) patch.reportArtifactDigest = reportArtifactDigest;
+        if (addressedDirectiveRefs !== undefined) patch.addressedDirectiveRefs = addressedDirectiveRefs;
+        if (periodFrom !== undefined) patch.periodFrom = periodFrom;
+        if (periodTo !== undefined) patch.periodTo = periodTo;
+        if (datasetFamily !== undefined) patch.datasetFamily = datasetFamily;
+        if (Object.keys(patch).length > 0) {
+          await graph.edit(study, current.revision, patch);
+        }
+        if (parentStudyRef !== undefined) {
+          await replaceSingleLinkEdit(
+            graph,
+            'StudyParentStudy',
+            study,
+            'parentStudy',
+            parentStudyRef ? { type: 'Study', id: parentStudyRef } : null,
+          );
+        }
+        if (Array.isArray(addressedDirectiveRefs)) {
+          const existingDirs = await graph.follow(study, 'addressedDirectives');
+          const desiredSet = new Set(addressedDirectiveRefs);
+          for (const item of existingDirs) {
+            if (!desiredSet.has(item.ref.id)) {
+              await graph.unlink({ type: 'StudyAddressedDirectives', from: study, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingDirs.map((item) => item.ref.id));
+          for (const dId of desiredSet) {
+            if (!existingSet.has(dId)) {
+              const dRef = { type: 'LearningDirective', id: dId };
+              if (await tryReadEdit(graph, dRef)) {
+                await graph.link({ type: 'StudyAddressedDirectives', from: study, to: dRef });
+              }
+            }
           }
         }
       });
@@ -18318,7 +18721,14 @@ function createEdits({ domainRelations }) {
       });
     },
 
-    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    async OpenOperationalReview(
+      {
+        reviewId, target, reason, recommendations,
+        priority, triggerCategory: explicitTriggerCategory, studyStage,
+        impactedDecision, verificationCondition, externalRef,
+      },
+      context,
+    ) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
@@ -18353,18 +18763,25 @@ function createEdits({ domainRelations }) {
         const targetTitle = targetDoc.properties?.title ?? target.id;
         const existing = await tryReadEdit(graph, reviewRef);
         if (!existing) {
-          const triggerCategory = inferTriggerCategory(effectiveReviewId, target.type);
+          const triggerCategory = explicitTriggerCategory ?? inferTriggerCategory(effectiveReviewId, target.type);
+          const priorityTag = priority ? `[${priority}] ` : '';
+          const stageValue = studyStage ?? (target.type === 'Study' ? targetDoc.properties?.stageKey : undefined);
           const props = {
             reviewId: effectiveReviewId,
-            title: `【${binding.label}】${targetTitle}`,
+            title: `${priorityTag}【${binding.label}】${targetTitle}`,
             targetType: target.type,
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            severity: priority === 'P0' || HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            ...(priority ? { priority } : {}),
+            ...(stageValue ? { studyStage: stageValue } : {}),
             status: 'pending_review',
             assessment: reason,
+            ...(impactedDecision ? { impactedDecision } : {}),
+            ...(verificationCondition ? { verificationCondition } : {}),
             ...(recommendations ? { recommendations } : {}),
+            ...(externalRef ? { externalRef } : {}),
             openedBy: actor,
             openedAt: new Date().toISOString(),
           };

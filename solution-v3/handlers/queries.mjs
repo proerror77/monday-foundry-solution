@@ -10086,4 +10086,224 @@ export const queries = {
       recentEventCheckpoints: recentEventCheckpoints.slice(0, limit),
     };
   }),
+
+  QueryResearchLabIndex: scenarioSafe(async (
+    { asOf, paradigm, studySlug, includeTerminal = false } = {},
+    { objects },
+  ) => {
+    let asOfIso;
+    if (asOf !== undefined && asOf !== null) {
+      if (typeof asOf !== 'string' || !STRICT_ISO_UTC_RE_KN.test(asOf.trim()) || !Number.isFinite(Date.parse(asOf.trim()))) {
+        throw new Error(`Fail-closed: QueryResearchLabIndex asOf must be a valid ISO-8601 UTC timestamp, got ${JSON.stringify(asOf)}`);
+      }
+      asOfIso = new Date(Date.parse(asOf.trim())).toISOString();
+    } else {
+      asOfIso = new Date().toISOString();
+    }
+    const asOfMs = Date.parse(asOfIso);
+
+    const UNMARKED_SQL_FILTER_LAB_INDEX = {
+      op: 'all',
+      predicates: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'].map((m) => ({
+        op: 'not',
+        predicate: { op: 'contains', property: 'markings', value: m },
+      })),
+    };
+
+    const [allStudies, allStudyReviews, activeDirectivesRaw] = await Promise.all([
+      queryAll(objects, { type: 'Study' }),
+      queryAll(objects, { type: 'OperationalReview', where: { targetType: 'Study' } }),
+      queryAll(objects, {
+        type: 'LearningDirective',
+        where: { status: 'active' },
+        filter: UNMARKED_SQL_FILTER_LAB_INDEX,
+      }),
+    ]);
+
+    const activeDirectives = [];
+    for (const d of activeDirectivesRaw) {
+      const dp = d.properties ?? {};
+      const markings = Array.isArray(dp.markings) ? dp.markings : [];
+      if (markings.length > 0) continue;
+      if (dp.recordedAt) {
+        const recMs = Date.parse(dp.recordedAt);
+        if (Number.isFinite(recMs) && recMs > asOfMs) continue;
+      }
+      activeDirectives.push({
+        directiveId: dp.directiveId ?? d.ref?.id,
+        title: dp.title ?? d.ref?.id,
+        scope: dp.scope ?? null,
+        summary: dp.summary ?? null,
+        recordedAt: dp.recordedAt ?? null,
+      });
+    }
+    activeDirectives.sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
+    const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
+
+    const priorityRank = (priority, status) => {
+      if (priority === 'P0' || status === 'hard_blocked') return 0;
+      if (priority === 'P1') return 1;
+      if (priority === 'P2') return 2;
+      return 3;
+    };
+
+    const openReviewsByStudyId = new Map();
+    const openReviewQueue = [];
+    for (const r of allStudyReviews) {
+      const rp = r.properties ?? {};
+      if (['resolved', 'dismissed'].includes(rp.status)) continue;
+      if (rp.openedAt) {
+        const openedMs = Date.parse(rp.openedAt);
+        if (Number.isFinite(openedMs) && openedMs > asOfMs) continue;
+      }
+      const targetId = rp.targetId ?? rp.studyRef;
+      if (!targetId) continue;
+      const entry = {
+        reviewId: rp.reviewId ?? r.ref?.id,
+        studyId: targetId,
+        title: rp.title ?? r.ref?.id,
+        priority: rp.priority ?? (rp.status === 'hard_blocked' ? 'P0' : 'P2'),
+        status: rp.status,
+        triggerCategory: rp.triggerCategory ?? 'manual',
+        studyStage: rp.studyStage ?? null,
+        impactedDecision: rp.impactedDecision ?? null,
+        verificationCondition: rp.verificationCondition ?? null,
+        externalRef: rp.externalRef ?? null,
+        openedAt: rp.openedAt ?? null,
+      };
+      if (!openReviewsByStudyId.has(targetId)) openReviewsByStudyId.set(targetId, []);
+      openReviewsByStudyId.get(targetId).push(entry);
+      openReviewQueue.push(entry);
+    }
+
+    const childIdsByParent = new Map();
+    const visibleStudiesRaw = [];
+    for (const st of allStudies) {
+      const sp = st.properties ?? {};
+      const id = sp.studyId ?? st.ref?.id;
+      if (!id) continue;
+      if (sp.knownAt) {
+        const kMs = Date.parse(sp.knownAt);
+        if (Number.isFinite(kMs) && kMs > asOfMs) continue;
+      }
+      if (sp.parentStudyRef) {
+        if (!childIdsByParent.has(sp.parentStudyRef)) childIdsByParent.set(sp.parentStudyRef, []);
+        childIdsByParent.get(sp.parentStudyRef).push(id);
+      }
+      visibleStudiesRaw.push({ id, sp });
+    }
+
+    const visibleStudyIds = new Set();
+    const studies = [];
+    let activeStudies = 0;
+    let blockedStudies = 0;
+    let awaitingPlanApproval = 0;
+    let concludedStudies = 0;
+    let stoppedStudies = 0;
+    let totalChildBranches = 0;
+
+    for (const { id, sp } of visibleStudiesRaw) {
+      if (paradigm && sp.paradigm !== paradigm) continue;
+      if (studySlug && sp.studySlug !== studySlug) continue;
+      const isTerminal = ['Concluded', 'Stopped'].includes(sp.state);
+      if (sp.state === 'Concluded') concludedStudies += 1;
+      else if (sp.state === 'Stopped') stoppedStudies += 1;
+      else activeStudies += 1;
+      if (sp.state === 'Blocked') blockedStudies += 1;
+      if (sp.state === 'AwaitingPlanApproval') awaitingPlanApproval += 1;
+      if (sp.parentStudyRef) totalChildBranches += 1;
+
+      if (!includeTerminal && isTerminal) continue;
+      visibleStudyIds.add(id);
+
+      const addressed = Array.isArray(sp.addressedDirectiveRefs) ? sp.addressedDirectiveRefs : [];
+      const addressedSet = new Set(addressed);
+      const missingActiveDirectiveIds = activeDirectiveIds.filter((dId) => !addressedSet.has(dId));
+
+      const reviews = [...(openReviewsByStudyId.get(id) ?? [])].sort(
+        (a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+          || String(a.reviewId).localeCompare(String(b.reviewId)),
+      );
+      const blockedByP0 = reviews.some((r) => r.priority === 'P0' || r.status === 'hard_blocked');
+      let budgetCap = null;
+      if (typeof sp.budgetCapJson === 'string' && sp.budgetCapJson.trim()) {
+        try { budgetCap = JSON.parse(sp.budgetCapJson); } catch { budgetCap = null; }
+      }
+      const canonicalPath = sp.studySlug
+        ? (sp.stageKey ? `${sp.studySlug}/${sp.stageKey}` : sp.studySlug)
+        : id;
+      const childStudyIds = [...(childIdsByParent.get(id) ?? [])].sort();
+
+      studies.push({
+        studyId: id,
+        canonicalPath,
+        studySlug: sp.studySlug ?? null,
+        stageKey: sp.stageKey ?? null,
+        branchRole: sp.branchRole ?? null,
+        parentStudyRef: sp.parentStudyRef ?? null,
+        childStudyIds,
+        title: sp.title ?? id,
+        state: sp.state ?? 'Proposed',
+        owner: sp.owner ?? null,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        researchAllocationMode: sp.researchAllocationMode ?? null,
+        targetMetric: sp.targetMetric ?? null,
+        targetThreshold: sp.targetThreshold ?? null,
+        falsifiableHypothesis: sp.falsifiableHypothesis ?? null,
+        acceptanceCriteria: sp.acceptanceCriteria ?? null,
+        screeningSpecDigest: sp.screeningSpecDigest ?? null,
+        budgetCap,
+        gitBranch: sp.gitBranch ?? null,
+        gitCommitSha: sp.gitCommitSha ?? null,
+        externalIssueOrPrRef: sp.externalIssueOrPrRef ?? null,
+        reportArtifactUri: sp.reportArtifactUri ?? null,
+        reportArtifactDigest: sp.reportArtifactDigest ?? null,
+        addressedDirectiveRefs: addressed,
+        missingActiveDirectiveIds,
+        openReviews: reviews,
+        blockedByP0,
+        readyForExecution: Boolean(
+          !blockedByP0
+          && missingActiveDirectiveIds.length === 0
+          && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0
+          && typeof sp.acceptanceCriteria === 'string' && sp.acceptanceCriteria.trim().length > 0,
+        ),
+      });
+    }
+
+    studies.sort((a, b) => String(a.canonicalPath).localeCompare(String(b.canonicalPath)));
+
+    const filteredQueue = openReviewQueue
+      .filter((r) => visibleStudyIds.has(r.studyId))
+      .sort((a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+        || String(a.studyId).localeCompare(String(b.studyId))
+        || String(a.reviewId).localeCompare(String(b.reviewId)));
+
+    return {
+      schema: 'monday.v3.research_lab_index.v1',
+      asOf: asOfIso,
+      filters: {
+        paradigm: paradigm ?? null,
+        studySlug: studySlug ?? null,
+        includeTerminal: Boolean(includeTerminal),
+      },
+      summary: {
+        totalStudies: studies.length,
+        activeStudies,
+        blockedStudies,
+        awaitingPlanApproval,
+        concludedStudies,
+        stoppedStudies,
+        totalChildBranches,
+        openP0Reviews: filteredQueue.filter((r) => r.priority === 'P0' || r.status === 'hard_blocked').length,
+        openP1Reviews: filteredQueue.filter((r) => r.priority === 'P1' && r.status !== 'hard_blocked').length,
+        openP2Reviews: filteredQueue.filter((r) => r.priority === 'P2' && r.status !== 'hard_blocked').length,
+        activeUnmarkedDirectives: activeDirectives.length,
+      },
+      studies,
+      openReviewQueue: filteredQueue,
+      activeDirectives,
+    };
+  }),
 };
