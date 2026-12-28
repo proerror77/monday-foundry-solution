@@ -4172,8 +4172,13 @@ function hasRestrictedMarkingGuard(props) {
 
 // Recheck the version's source even when evaluation uses a different permitted split.
 // New protected windows apply equally to reads and all subsequent claims.
-function factorWindowsAllowed(version, splits, studies, boundary, reportSplitId) {
+function factorWindowsAllowed(version, splits, studies, boundary, claimMs, reportSplitId) {
   if (!boundary?.ok || !version.splitRef || !version.datasetFamily) return false;
+  if (!Number.isFinite(claimMs) || !isValidStrictIsoUtcGuard(version.knownAt)
+      || !isValidStrictIsoUtcGuard(version.createdAt)) return false;
+  const known = Date.parse(version.knownAt);
+  const created = Date.parse(version.createdAt);
+  if (claimMs < Math.max(known, created)) return false;
   let hours = version.purgeGapHours;
   if (version.horizonMappingJson) {
     const mapping = validateFactorHorizonMappingJson(version.horizonMappingJson);
@@ -4183,7 +4188,14 @@ function factorWindowsAllowed(version, splits, studies, boundary, reportSplitId)
   if (!Number.isFinite(hours) || hours < 0 || (version.productionSchema && !hours)) return false;
   for (const id of new Set([version.splitRef, reportSplitId ?? version.splitRef])) {
     const p = splits.find(row => (row.ref?.id ?? row.properties?.splitId) === id)?.properties;
-    if (!p || p.datasetFamily !== version.datasetFamily || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role)
+    // A later evaluation may use a new split. It can never make the original
+    // version valid retroactively, even when the read is performed months later.
+    const cutoff = id === version.splitRef ? Math.min(known, created) : claimMs;
+    if (!p || p.frozen !== true || !isValidStrictIsoUtcGuard(p.rangeFrom)
+        || !isValidStrictIsoUtcGuard(p.rangeTo) || Date.parse(p.rangeTo) > cutoff
+        || !isValidStrictIsoUtcGuard(p.knownAt) || Date.parse(p.knownAt) > cutoff
+        || (p.createdAt !== undefined && (!isValidStrictIsoUtcGuard(p.createdAt) || Date.parse(p.createdAt) > cutoff))
+        || p.datasetFamily !== version.datasetFamily || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role)
         || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(id)
         || boundary.restrictedRefDigests.has(sha256HexBoundary(id))
         || (version.studyRef && p.studyRef && version.studyRef !== p.studyRef)
@@ -6624,7 +6636,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
     }
     if (!factorWindowsAllowed({
       splitRef: splitRef.trim(), studyRef: effStudyRef, datasetFamily: effFamily, purgeGapHours: horizonVerdict.value.purgeGapHours,
-    }, allSplits, studyFamilyById, boundaryRes)) return false;
+      knownAt: normKnownAt, createdAt: normCreatedAt,
+    }, allSplits, studyFamilyById, boundaryRes, Math.max(knownMs, createdMs))) return false;
 
     const normExprJson = exprVerdict.value === null ? null : canonicalizeJsonStringFactor(exprVerdict.value);
     const normTransformJson = canonicalizeJsonStringFactor(transformVerdict.value);
@@ -6747,7 +6760,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     } = collectVerifiedBoundaryRestrictedDigests(allSplits);
     if (hasCorruptedBoundaryProjection) return false;
     const studyFamilyById = new Map(allStudies.map(st => [st.ref?.id ?? st.properties?.studyId, st.properties?.datasetFamily]));
-    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, resolveDatasetBoundaryProjection(effFamily, allSplits))) return false;
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, resolveDatasetBoundaryProjection(effFamily, allSplits), Date.parse(recordedAt))) return false;
 
     const consumeLeakBlob = [consumerId, modelFamily, armName, artifactUri]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
@@ -6926,7 +6939,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const sid = st.ref?.id ?? st.properties?.studyId;
       if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
     }
-    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, boundaryRes, evalMs, ep.splitRef.trim())) return false;
 
     if (failureDirective) {
       const unmarkedDirs = await queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
@@ -7491,7 +7504,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
+      if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, boundaryRes, reviewedMs, ep.splitRef.trim())) return false;
     }
 
     if (failureDirective?.id) {
@@ -10496,7 +10509,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
-    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary)) {
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, asOfMs)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
@@ -10529,8 +10542,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)
-            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, ev.splitRef)) {
+        if (!repDoc || repDoc.properties?.splitRef !== ev.splitRef || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, evMs, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }
@@ -10573,12 +10586,13 @@ async function collectPitPermittedFactorLineagePoolQuery(
       for (const adm of rawAdmReviews) {
         if (!adm || typeof adm !== 'object') continue;
         const revMs = parseStrictIsoMsKnowledgeQuery(adm.reviewedAt);
-        if (!Number.isFinite(revMs) || revMs > asOfMs) continue;
+        if (!Number.isFinite(revMs) || revMs > asOfMs || revMs < Date.parse(vp.knownAt)
+            || revMs < Date.parse(vp.createdAt)) continue;
         if (!adm.factoryRunId || !permittedFactoryRunById.has(adm.factoryRunId)) continue;
         let repDoc = null;
         if (adm.reportId) {
           repDoc = permittedReportById.get(adm.reportId);
-          if (!repDoc) continue;
+          if (!repDoc || repDoc.properties?.splitRef !== vp.splitRef) continue;
         }
         const isPromotedAdm = adm.outcome === 'approved_for_production'
           || adm.outcome === 'promoted'
@@ -10666,7 +10680,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const recMs = parseStrictIsoMsKnowledgeQuery(c.recordedAt);
-        if (!Number.isFinite(recMs) || recMs > asOfMs) {
+        if (!Number.isFinite(recMs) || recMs > asOfMs || recMs < Date.parse(vp.knownAt)
+            || recMs < Date.parse(vp.createdAt)) {
           containmentAudit.excludedConsumerEntryCount += 1;
           continue;
         }

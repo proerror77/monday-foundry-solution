@@ -2900,7 +2900,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
-    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary)) {
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, asOfMs)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
@@ -2933,8 +2933,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)
-            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, ev.splitRef)) {
+        if (!repDoc || repDoc.properties?.splitRef !== ev.splitRef || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, evMs, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }
@@ -2977,12 +2977,13 @@ async function collectPitPermittedFactorLineagePoolQuery(
       for (const adm of rawAdmReviews) {
         if (!adm || typeof adm !== 'object') continue;
         const revMs = parseStrictIsoMsKnowledgeQuery(adm.reviewedAt);
-        if (!Number.isFinite(revMs) || revMs > asOfMs) continue;
+        if (!Number.isFinite(revMs) || revMs > asOfMs || revMs < Date.parse(vp.knownAt)
+            || revMs < Date.parse(vp.createdAt)) continue;
         if (!adm.factoryRunId || !permittedFactoryRunById.has(adm.factoryRunId)) continue;
         let repDoc = null;
         if (adm.reportId) {
           repDoc = permittedReportById.get(adm.reportId);
-          if (!repDoc) continue;
+          if (!repDoc || repDoc.properties?.splitRef !== vp.splitRef) continue;
         }
         const isPromotedAdm = adm.outcome === 'approved_for_production'
           || adm.outcome === 'promoted'
@@ -3070,7 +3071,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const recMs = parseStrictIsoMsKnowledgeQuery(c.recordedAt);
-        if (!Number.isFinite(recMs) || recMs > asOfMs) {
+        if (!Number.isFinite(recMs) || recMs > asOfMs || recMs < Date.parse(vp.knownAt)
+            || recMs < Date.parse(vp.createdAt)) {
           containmentAudit.excludedConsumerEntryCount += 1;
           continue;
         }

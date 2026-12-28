@@ -9073,6 +9073,27 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
     consumedFeatureNames: rawRet4h.derivedFeatures,
     recordedAt: CONSUME_BASE,
   });
+  const sourceKey = `ValidationSplit:${SPLIT_ID}`;
+  const originalSource = g.records.get(sourceKey);
+  for (const patch of [
+    { frozen: false }, { frozen: undefined }, { knownAt: undefined }, { knownAt: 'invalid' },
+    // Known before the evaluation and query, but too late for either registered version.
+    { knownAt: '2026-09-01T12:00:00.001Z' },
+    { createdAt: '2026-09-01T12:00:00.001Z' },
+  ]) {
+    g.records.set(sourceKey, { ...originalSource, ...patch });
+    assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), false);
+    assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), false);
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+    const view = mockGraph(Object.fromEntries(g.records));
+    const hidden = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorId: fRet4h.factorId }, {
+      ...view.context('research-agent'), principal: researchCtx.principal,
+    });
+    assert.equal(hidden.summary.versionCount, 0);
+  }
+  g.records.set(sourceKey, originalSource);
+  assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+
   const [boundaryKey, revisedBoundary] = makeBoundaryEntry(R28_DATASET_FAMILY, [lateFactorWindow]);
   const oldBoundary = g.records.get(boundaryKey);
   assert.ok(oldBoundary);
@@ -9097,6 +9118,16 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, { ...report, splitRef: otherId });
   assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
   g.records.set(boundaryKey, oldBoundary);
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
+  const other = g.records.get(`ValidationSplit:${otherId}`);
+  for (const patch of [
+    { frozen: false }, { knownAt: undefined }, { knownAt: '2026-09-02T12:00:00.001Z' },
+  ]) {
+    g.records.set(`ValidationSplit:${otherId}`, { ...other, ...patch });
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  }
+  // The report split can become available after registration, up to the evaluation timestamp.
+  g.records.set(`ValidationSplit:${otherId}`, { ...other, knownAt: EVAL_BASE });
   assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
   g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, report);
   g.records.delete(`ValidationSplit:${otherId}`);
@@ -10612,6 +10643,13 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     evaluationReport: { type: 'EvaluationReport', id: 'src:eval:p3-sealed-report-secret' },
   }, opCtx), false, 'Marked SEALED_HOLDOUT report rejected by UNMARKED_SQL_FILTER_GUARD');
 
+  const inputKey = `ValidationSplit:${INNER_DEV_SPLIT_ID}`;
+  const factorySplit = g.records.get(inputKey);
+  for (const patch of [{ frozen: false }, { knownAt: undefined }, { knownAt: T_RUN1_START }]) {
+    g.records.set(inputKey, { ...factorySplit, ...patch });
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false);
+  }
+  g.records.set(inputKey, factorySplit);
   const amended = buildR28BoundaryProjection({
     boundaryId: boundary.validationSplitProperties.splitId, extraProtectedWindows: [lateFactorWindow],
     restrictedRefIds: ['src:split:p3-sealed-holdout-secret', 'src:eval:p3-sealed-report-secret'],
