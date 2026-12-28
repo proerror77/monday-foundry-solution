@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256Canonical } from '../research-pipeline/paper_engine/nba_oag_research_sync.mjs';
+import { createGuards } from '../solution-v3/handlers/guards.mjs';
 import {
   NBA_SHOCK_ALL_DIRECTIVES,
   SHOCK_DISCOVERY_STUDY_ID,
@@ -174,6 +175,32 @@ test('syncShockTapeToMondayV3 emits falsification directive only when >=20 actio
     assert.deepEqual(dry.studyPayload.addressedDirectiveRefs, [...NBA_SHOCK_ALL_DIRECTIVES]);
     assert.equal(dry.falsificationDirective?.directiveId, SHOCK_FALSIFICATION_DIRECTIVE_ID);
     assert.ok(dry.evaluationReportRow?.key.startsWith('src:eval:nba-subsecond-shock:'));
+    assert.ok(!dry.falsificationDirective.falsifiedClaim.includes(dry.evaluationReportRow.key));
+    assert.ok(dry.falsificationDirective.falsifiedClaim.includes(`evidence=${dry.summary.summary_sha256.slice(0, 12)}`));
+
+    // Regression: real MondayV3 CanCreateLearningDirective guard must accept the unmarked
+    // falsification directive when the live Study has no datasetFamily or boundary_projection.
+    const guards = createGuards();
+    const guardObjects = {
+      async query({ type }) {
+        if (type === 'Study') {
+          return { items: [{ ref: { type: 'Study', id: dry.studyPayload.studyId }, properties: dry.studyPayload }] };
+        }
+        if (type === 'EvaluationReport') {
+          return {
+            items: [{
+              ref: { type: 'EvaluationReport', id: dry.evaluationReportRow.key },
+              properties: dry.evaluationReportRow.properties,
+            }],
+          };
+        }
+        return { items: [] };
+      },
+    };
+    assert.equal(
+      await guards.CanCreateLearningDirective(dry.falsificationDirective, { objects: guardObjects }),
+      true,
+    );
 
     // Duplicate +180s markout records for a single parent event must NOT inflate independent n to >=20
     const dupPath = join(dir, 'dup_single_parent.jsonl');
