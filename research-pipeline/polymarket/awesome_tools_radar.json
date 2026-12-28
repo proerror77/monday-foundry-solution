@@ -241,7 +241,7 @@
       "accessModel": "public_dashboard",
       "signalPriority": "high",
       "description": "Dune dashboard analyzing Polymarket calibration accuracy, favorite-longshot bias, and outcome distributions across timeframes and price buckets.",
-      "relevanceToMondayV3": "External sanity-check benchmark for MondayV3 `sii_calibration_study.py` Page & Clemen (2013) FLB empirical verification across time-to-expiry buckets.",
+      "relevanceToMondayV3": "External sanity-check benchmark for MondayV3 `pm-research calibrate` (`polymarket-rs`) Page & Clemen (2013) FLB empirical verification across time-to-expiry buckets.",
       "airgapBoundaryNote": "Read-only public dashboard; never substitute third-party chart summaries for reproducible SII Parquet DuckDB evidence."
     },
     {
@@ -345,7 +345,7 @@
       "accessModel": "public_dashboard",
       "signalPriority": "high",
       "description": "Global analytics directory covering Polymarket traders, markets, positions, and trades.",
-      "relevanceToMondayV3": "External cross-check for SII `users.parquet` wallet profiling and `wallet_reverse_engineer.py` trader cohort validation.",
+      "relevanceToMondayV3": "External cross-check for SII `users.parquet` wallet profiling and `pm-research wallet-audit` (`polymarket-rs`) trader cohort validation.",
       "airgapBoundaryNote": "Hypothesis discovery only — strictly NO blind copy-trading (`gov:dir:pm-maker-adverse-selection-and-no-copy`)."
     },
     {
@@ -371,7 +371,7 @@
       "accessModel": "freemium",
       "signalPriority": "medium",
       "description": "Polymarket wallet analyzer computing P&L, Sharpe ratio, max drawdown, red-flag detection, and category breakdowns via REST API and MCP.",
-      "relevanceToMondayV3": "Reference metric set for trader behavioral profiling and red-flag detection in `wallet_reverse_engineer.py`.",
+      "relevanceToMondayV3": "Reference metric set for trader behavioral profiling and red-flag detection in `pm-research wallet-audit` (`polymarket-rs`).",
       "airgapBoundaryNote": "Read-only profiling benchmark; blind wallet copy-trading is explicitly forbidden under MondayV3 directives."
     },
     {
