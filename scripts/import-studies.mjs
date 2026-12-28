@@ -40,14 +40,16 @@ export async function importStudies(client, record = evidence) {
   const relate = async (action, input, [from, link, to]) => {
     if (!(await client.linked(from, link, to.type)).some(item => item.ref.id === to.id)) await client.apply(action, input);
   };
-  const market = ref('Market', record.market.id);
+  const markets = new Map();
+  for (const m of [record.market, ...(record.markets ?? [])]) if (m && !markets.has(m.id)) markets.set(m.id, m);
 
-  await create('RegisterMarket', 'Market', record.market);
+  for (const m of markets.values()) await create('RegisterMarket', 'Market', m);
   for (const costModel of record.costModels) await create('RegisterCostModel', 'CostModel', costModel);
   for (const hypothesis of record.hypotheses) await create('RegisterHypothesis', 'Hypothesis', hypothesis);
 
   for (const s of record.studies) {
     const study = ref('Study', s.id);
+    const market = ref('Market', s.market ?? record.market.id);
     await create('RegisterStudy', 'Study', { ...pick(s, 'id', 'title', 'question', 'boundary', 'pullRequest', 'commitSha'), state: 'reported' }, ['state']);
     for (const id of s.tests) await relate('LinkStudyHypothesis', { study, hypothesis: ref('Hypothesis', id) }, [study, 'hypotheses', ref('Hypothesis', id)]);
     for (const dataset of s.datasets) {

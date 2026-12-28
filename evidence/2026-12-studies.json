@@ -1,14 +1,20 @@
 {
   "source": "proerror77/monday",
   "market": { "id": "binance-usdm", "title": "Binance USD-M perpetuals", "venue": "binance", "product": "usdm" },
+  "markets": [
+    { "id": "bybit-linear", "title": "Bybit linear USDT perpetuals", "venue": "bybit", "product": "linear" }
+  ],
   "costModels": [
     { "id": "taker-20bps", "title": "20 bps taker round trip", "roundTripBps": 20, "includesFunding": false },
-    { "id": "maker-10bps", "title": "10 bps passive maker round trip", "roundTripBps": 10, "includesFunding": false }
+    { "id": "maker-10bps", "title": "10 bps passive maker round trip", "roundTripBps": 10, "includesFunding": false },
+    { "id": "bybit-allin-6bps", "title": "6 bps round-trip fee + slippage (4 bps RT fee + 2 bps RT slippage per rules e22037f1; MTM PnL accrues realized funding per runner 43e7d35f)", "roundTripBps": 6, "includesFunding": true }
   ],
   "hypotheses": [
     { "id": "oi-breakout-continuation-maker", "title": "Multi-horizon OI breakout continues under passive maker entry", "family": "open-interest", "statement": "After a 15m/30m breakout with multi-horizon coin-denominated OI expansion, a passive maker entry has positive net edge." },
     { "id": "long-liquidation-cascade-short", "title": "Long-liquidation cascade keeps falling (B19)", "family": "open-interest", "statement": "A 1h downside breakdown with a sharp 15m coin-OI contraction (Z_OI_15m <= -2.0) keeps falling over the next 2h after 20 bps cost." },
-    { "id": "oi-volatility-sequence-edge", "title": "Causal OI x volatility sequences carry net edge", "family": "open-interest", "statement": "A causal sequence model over OI and volatility has positive net edge at 2h/4h on altcoin perpetuals after 20 bps cost." }
+    { "id": "oi-volatility-sequence-edge", "title": "Causal OI x volatility sequences carry net edge", "family": "open-interest", "statement": "A causal sequence model over OI and volatility has positive net edge at 2h/4h on altcoin perpetuals after 20 bps cost." },
+    { "id": "r28-xs-factor-factory-edge", "title": "R28 cross-sectional Bybit 1h candidate factors carry standalone net edge", "family": "r28-xs-perp", "statement": "Causal, deduplicated candidate factors from the budgeted R28 automated factor factory achieve standalone net return > 0 bps, Sharpe >= 1.5, DSR >= 0.95, and BH-FDR q <= 0.10 after 6 bps all-in costs on non-sealed Bybit 1h inner_dev." },
+    { "id": "r28-baseline-model-edge", "title": "R28 26-factor baseline models carry net edge on Bybit 1h perpetuals", "family": "r28-xs-perp", "statement": "Reference cross-sectional Ridge (tab_52) and 3-seed temporal TCN (cs_z_26) models over the 26 baseline R28 factors achieve positive net return after 6 bps all-in costs on non-sealed Bybit 1h inner_dev." }
   ],
   "studies": [
     {
@@ -61,6 +67,49 @@
         { "id": "oi-vol-sequence-wf-transformer", "title": "Gated transformer long, walk-forward", "statement": "CausalGatedTransformer long 2h sniper reached +18.1 bps (PF 1.37, N = 61, 54.1% win rate) in September and October walk-forward.", "verdict": "supports", "netBps": 18.1, "sampleCount": 61, "markings": ["FOLD_VALIDATION"], "exposure": "oi-vol-sequence-wf", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
         { "id": "oi-vol-sequence-nov-transformer", "title": "Gated transformer long, November", "statement": "gated_transformer_long returned -46.8 bps (selected, N = 211) in November.", "verdict": "contradicts", "netBps": -46.8, "sampleCount": 211, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
         { "id": "oi-vol-sequence-nov-b19", "title": "B19 rule, November, corrected timestamps", "statement": "R3_Rule_B19_ShortCascade_2h returned -9.3 bps (264 trades) in November with create_time + 5m availability.", "verdict": "contradicts", "netBps": -9.3, "sampleCount": 264, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "long-liquidation-cascade-short", "costModel": "taker-20bps" }
+      ]
+    },
+    {
+      "id": "r28-item212-nonsealed-factor-factory",
+      "market": "bybit-linear",
+      "title": "R28 non-sealed Bybit 1h factor assets, negative model baselines, and budgeted automated factor factory study (MondayV3 P2-P3)",
+      "question": "Do budgeted causal, deduplicated R28 cross-sectional Bybit 1h candidate factors or 26-factor baseline models achieve standalone positive net return after 6 bps all-in costs on non-sealed inner_dev (bars 1464..2159, 0 sealed holdout reads, N_cumulative 32 -> 37 -> 38, MondayV3 4f1df458 mainline equivalence)?",
+      "boundary": "out_of_boundary_diagnostic",
+      "pullRequest": "#1624",
+      "commitSha": "06098ff278c4d496724ad9b92deb0df85ae315d0",
+      "exposedSince": "2026-12-28T01:58:32Z",
+      "basis": "merged_report",
+      "tests": ["r28-xs-factor-factory-edge", "r28-baseline-model-edge"],
+      "buildsOn": [],
+      "datasets": [
+        {
+          "id": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "title": "Bybit linear USDT perpetual 1h non-sealed export (June-August 2026)",
+          "universe": "36 Bybit linear USDT perpetuals (BTCUSDT index 0 + 35 altcoins), source-isolated non-sealed 1h bars (N = 2,184 bars, 78,624 symbol-hours, close-time availableAt <= 2026-08-31T00:00:00Z, 24.0h purge before 2026-09-01T00:00:00Z, 0 sealed holdout reads)",
+          "firstDay": "2026-06-01",
+          "lastDay": "2026-08-30"
+        }
+      ],
+      "evidence": [
+        { "id": "7ed69c4f0b4cb13035aec217c1d490a7bffd869849d08e1c26a273f0876bfcbe", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-27-r28-item212-nonsealed-factor-factory-study.md@06098ff278c4d496724ad9b92deb0df85ae315d0", "committed": true },
+        { "id": "e4cdc32243733f35988cd4f5fc6d503b53a49333cc8c157e17350dc212d05abe", "title": "export_manifest.json", "kind": "manifest", "location": "archive:r28-item212/export_manifest.json", "committed": false },
+        { "id": "e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892", "title": "p3-r28-factory-rules.v1.json (canonical frozenRulesDigest, MondayV3 4f1df458 mainline equivalence)", "kind": "manifest", "location": "proerror77/monday-foundry-solution:research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json@4f1df45823298b75307778c7c8a40d5fb95a190a", "committed": false },
+        { "id": "eefd64807f77a255fcd719ef06c263c0e2e8b5e94da0501704971a3d07a1bc94", "title": "p3-r28-factor-factory-proof.json", "kind": "verification", "location": "archive:r28-item212/p3-r28-factor-factory-proof.json", "committed": false },
+        { "id": "93807f9ec07a4b920d23df3db90d15b3b24de3190a0d67357f3f966d5602ecc5", "title": "arm0_zerofit_xs_ridge model bundle", "kind": "model_bundle", "location": "archive:r28-item212/arm0_zerofit_xs_ridge", "committed": false },
+        { "id": "6c5a2ceb55d6be4db06fb1f0e9b8c987a6e4433af13f13fbcbb8367afed4d76b", "title": "arm2_temporal_tcn_3seed model bundle", "kind": "model_bundle", "location": "archive:r28-item212/arm2_temporal_tcn_3seed", "committed": false }
+      ],
+      "exposures": [
+        { "id": "r28-item212-train", "title": "June-July train: bars 168..1415, max +24h label bar open 2026-07-30 (availableAt 2026-07-31T00:00Z)", "role": "development", "firstDay": "2026-06-08", "lastDay": "2026-07-30" },
+        { "id": "r28-item212-inner-dev", "title": "August non-sealed inner_dev: bars 1464..2159, max +24h label bar open 2026-08-30 (availableAt 2026-08-31T00:00Z), 0 sealed holdout reads", "role": "development", "firstDay": "2026-08-01", "lastDay": "2026-08-30" }
+      ],
+      "findings": [
+        { "id": "r28-item212-fund-vel-24h-72h", "title": "r28_p3_fund_vel_24h_vs_72h on non-sealed inner_dev", "statement": "r28_p3_fund_vel_24h_vs_72h (rust_factor_ast) returned -257.7 bps cumulative 29-day inner_dev portfolio net return (-180.6 bps gross, 51.5 bps fee, 25.6 bps slippage, Sharpe -3.863, MaxDD 3.678%, DSR 0.000476, BH q = 1.0000 at N_cumulative = 37; train-orthogonalized incremental +152.9 bps cumulative net, R^2 = 0.734646) across non-sealed inner_dev bars 1464..2159 (N = 696 hourly bars, N = 87 8h rebalances, 2026-08-01..2026-08-29 open, 0 sealed holdout reads); 0/5 net positive, 0/5 promoted, retained as falsified_retained (nonpositive_gross).", "verdict": "contradicts", "netBps": -257.7, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-xs-factor-factory-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-oi-accel-12h-72h", "title": "r28_p3_oi_accel_12h_72h on non-sealed inner_dev", "statement": "r28_p3_oi_accel_12h_72h (rust_factor_ast) was the only candidate with positive standalone gross return (+71.2 bps cumulative), returning -20.9 bps cumulative 29-day inner_dev portfolio net return (61.5 bps venue fee + 30.6 bps slippage = 92.1 bps total cost, Sharpe -0.333, MaxDD 1.286%, DSR 0.012065, BH q = 1.0000 at N_cumulative = 37; train-orthogonalized incremental -264.3 bps cumulative net) across non-sealed inner_dev bars 1464..2159 (N = 696 hourly bars, N = 87 8h rebalances, 2026-08-01..2026-08-29 open, 0 sealed holdout reads). Under the 6 bps fee-rate assumption, holding gross return constant at +71.2 bps, cumulative sample-window cost would have to decline from 92.1 bps to 71.2 bps to break even (a cumulative cost reduction of 20.9 bps, approximately 22.7%, without inferring any turnover reduction figure); 0/5 net positive, 0/5 promoted, retained as falsified_retained (costs_erased_gross).", "verdict": "contradicts", "netBps": -20.9, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-xs-factor-factory-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-prem-minus-fund-carry-24h", "title": "r28_p3_prem_minus_fund_carry_24h on non-sealed inner_dev", "statement": "r28_p3_prem_minus_fund_carry_24h (rust_factor_ast) returned -277.2 bps cumulative 29-day inner_dev portfolio net return (-237.5 bps gross, 26.9 bps fee, 12.8 bps slippage, Sharpe -2.761, MaxDD 3.622%, DSR 0.000625, BH q = 1.0000 at N_cumulative = 37; train-orthogonalized incremental -169.2 bps cumulative net) across non-sealed inner_dev bars 1464..2159 (N = 696 hourly bars, N = 87 8h rebalances, 2026-08-01..2026-08-29 open, 0 sealed holdout reads); 0/5 net positive, 0/5 promoted, retained as falsified_retained (nonpositive_gross).", "verdict": "contradicts", "netBps": -277.2, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-xs-factor-factory-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-vol-scaled-oi-ret-12h", "title": "r28_p3_vol_scaled_oi_x_ret_12h on non-sealed inner_dev", "statement": "r28_p3_vol_scaled_oi_x_ret_12h (python_panel_transform) returned -458.7 bps cumulative 29-day inner_dev portfolio net return (-375.9 bps gross, 55.3 bps fee, 27.5 bps slippage, Sharpe -10.362, MaxDD 5.076%, DSR 0.000000, BH q = 1.0000 at N_cumulative = 37; train-orthogonalized incremental -450.1 bps cumulative net) across non-sealed inner_dev bars 1464..2159 (N = 696 hourly bars, N = 87 8h rebalances, 2026-08-01..2026-08-29 open, 0 sealed holdout reads); 0/5 net positive, 0/5 promoted, retained as falsified_retained (nonpositive_gross).", "verdict": "contradicts", "netBps": -458.7, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-xs-factor-factory-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-tv-weighted-ret-asym-24h", "title": "r28_p3_tv_weighted_ret_asym_24h on non-sealed inner_dev", "statement": "r28_p3_tv_weighted_ret_asym_24h (python_panel_transform) returned -171.3 bps cumulative 29-day inner_dev portfolio net return (-88.1 bps gross, 49.5 bps fee, 33.7 bps slippage, Sharpe -2.029, MaxDD 3.813%, DSR 0.002872, BH q = 1.0000 at N_cumulative = 37; train-orthogonalized incremental +163.3 bps cumulative net, R^2 = 0.515077) across non-sealed inner_dev bars 1464..2159 (N = 696 hourly bars, N = 87 8h rebalances, 2026-08-01..2026-08-29 open, 0 sealed holdout reads; tight-budget exhaustion run advanced N_cumulative 32 -> 37 -> 38); 0/5 net positive, 0/5 promoted, retained as falsified_retained (nonpositive_gross).", "verdict": "contradicts", "netBps": -171.3, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-xs-factor-factory-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-arm0-zerofit-xs-ridge", "title": "Preserved negative baseline arm0_zerofit_xs_ridge on non-sealed inner_dev", "statement": "Preserved P2 negative model baseline arm0_zerofit_xs_ridge (tab_52, 52 features, N_prior = 32) returned -860.7 bps cumulative 29-day inner_dev portfolio net return (-799.1 bps gross, 41.1 bps venue fee, 20.5 bps slippage, 61.6 bps total cost, Sharpe -8.690, RankIC 24h -0.03195) across non-sealed inner_dev bars 1464..2159 (N = 87 8h rebalances, 0 sealed holdout reads).", "verdict": "contradicts", "netBps": -860.7, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-baseline-model-edge", "costModel": "bybit-allin-6bps" },
+        { "id": "r28-item212-arm2-temporal-tcn-3seed", "title": "Preserved negative baseline arm2_temporal_tcn_3seed on non-sealed inner_dev", "statement": "Preserved P2 negative model baseline arm2_temporal_tcn_3seed (cs_z_26, 26x48h, N_prior = 32) returned -548.7 bps cumulative 29-day inner_dev portfolio net return (-487.1 bps gross, 43.6 bps venue fee, 18.0 bps slippage, 61.6 bps total cost, Sharpe -4.345, RankIC 24h +0.01428) across non-sealed inner_dev bars 1464..2159 (N = 87 8h rebalances, 0 sealed holdout reads).", "verdict": "contradicts", "netBps": -548.7, "sampleCount": 87, "markings": [], "exposure": "r28-item212-inner-dev", "hypothesis": "r28-baseline-model-edge", "costModel": "bybit-allin-6bps" }
       ]
     }
   ]
