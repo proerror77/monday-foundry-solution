@@ -51,7 +51,6 @@ import {
   buildR28BoundaryProjection,
   buildR28FactorPayload,
   buildR28FactorVersionPayload,
-  loadR28FactorInventory,
 } from './r28-factor-adapter.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -381,10 +380,6 @@ export async function runIsolatedP3FactorFactoryContractProof({
   strategyDeploy = null,
 }) {
   const rules = loadAndVerifyFrozenP3Rules();
-  const inv = loadR28FactorInventory();
-  const rawPremDiff = inv.rawFactors.find((x) => x.canonicalSlug === 'r28_prem_diff_24h');
-  const rawFundCum24 = inv.rawFactors.find((x) => x.canonicalSlug === 'r28_fund_cum_24h');
-
   const baseMs = Math.max(Date.now(), Date.parse('2026-12-26T05:00:00.000Z'));
   const tIso = (offsetMs) => new Date(baseMs + offsetMs).toISOString();
 
@@ -452,72 +447,49 @@ export async function runIsolatedP3FactorFactoryContractProof({
     knownAt: tIso(300),
   });
 
-  // Register 2 synthetic candidate Factors & FactorVersions (1 clearing gates -> pending_independent_review, 1 failing -> falsified_retained)
-  const fPass = {
-    ...buildR28FactorPayload(rawPremDiff, {
-      factorId: 'gov:factor:r28_xs_perp:p3_e2e_synth_cand_pending',
-      knownAt: tIso(400),
-    }),
+  // Build each synthetic definition and version from the same column and window declarations.
+  // These test-only formulas are not the audited 24h R28 inventory entries.
+  function syntheticCandidate(raw, artifact, matrixDigit) {
+    const factor = buildR28FactorPayload(raw, { hypothesis: raw.hypothesis, knownAt: tIso(400) });
+    const version = buildR28FactorVersionPayload({
+      ...raw,
+      derivedFeatures: [`cs_${raw.canonicalSlug}`, `ts_${raw.canonicalSlug}`],
+    }, {
+      factorId: factor.factorId,
+      splitRef: INNER_DEV_SPLIT_ID,
+      studyRef: STUDY_ID,
+      expressionAstOverride: {
+        kind: 'python_panel_transform', inputs: raw.inputs, formula: raw.formula, variable: raw.variable,
+      },
+      codeCommitSha: '7bc21e0b3766dfabad87dff95f0656f561433ba7',
+      codeDigest: 'a'.repeat(64),
+      featureMatrixRef: `foundry://artifacts/r28/p3-e2e/${artifact}.npz`,
+      featureMatrixDigest: matrixDigit.repeat(64),
+      knownAt: tIso(500),
+    });
+    return { factor, version };
+  }
+  const { factor: fPass, version: fvPass } = syntheticCandidate({
     canonicalSlug: 'p3_e2e_synth_cand_pending',
-    definitionSpecJson: canonicalJsonBoundary({
-      inputs: ['premium'],
-      formula: 'clip((prem_bps - rolling_mean(prem_bps, 48)) / max(rolling_std(prem_bps, 48), 1.0), -6.0, 6.0)',
-      lookbackHours: 48,
-      variable: 'p3_e2e_prem_z48',
-      unit: 'dimensionless',
-    }),
-    canonicalDefinitionDigest: undefined,
-    createdAt: tIso(400),
-  };
-  const fFail = {
-    ...buildR28FactorPayload(rawFundCum24, {
-      factorId: 'gov:factor:r28_xs_perp:p3_e2e_synth_cand_falsified',
-      knownAt: tIso(400),
-    }),
+    category: 'basis_premium',
+    inputs: ['premium'],
+    formula: 'clip((prem_bps - rolling_mean(prem_bps, 48)) / max(rolling_std(prem_bps, 48), 1.0), -6.0, 6.0)',
+    lookbackHours: 48,
+    variable: 'p3_e2e_prem_z48',
+    hypothesis: 'In this synthetic test, premium deviations from the 48h mean predict basis reversion.',
+  }, 'cand_pending', 'b');
+  const { factor: fFail, version: fvFail } = syntheticCandidate({
     canonicalSlug: 'p3_e2e_synth_cand_falsified',
-    definitionSpecJson: canonicalJsonBoundary({
-      inputs: ['funding_bar'],
-      formula: 'clip(rolling_mean(funding_bar * 1e4, 16) - rolling_mean(funding_bar * 1e4, 64), -50.0, 50.0)',
-      lookbackHours: 64,
-      variable: 'p3_e2e_fund_vel_16_64',
-      unit: 'bps',
-    }),
-    canonicalDefinitionDigest: undefined,
-    createdAt: tIso(400),
-  };
+    category: 'funding_carry',
+    inputs: ['funding_bar'],
+    formula: 'clip(rolling_mean(funding_bar * 1e4, 16) - rolling_mean(funding_bar * 1e4, 64), -50.0, 50.0)',
+    lookbackHours: 64,
+    variable: 'p3_e2e_fund_vel_16_64',
+    hypothesis: 'In this synthetic test, the difference between 16h and 64h funding means predicts carry returns.',
+    clipBps: [-50, 50],
+  }, 'cand_falsified', 'c');
   await research.apply('RegisterFactor', fPass);
   await research.apply('RegisterFactor', fFail);
-
-  const fvPass = {
-    ...buildR28FactorVersionPayload(rawPremDiff, {
-      factorId: fPass.factorId,
-      factorVersionId: 'gov:factor-version:p3_e2e_synth_cand_pending:1.0.0',
-      version: '1.0.0',
-      splitRef: INNER_DEV_SPLIT_ID,
-      studyRef: STUDY_ID,
-      codeCommitSha: '7bc21e0b3766dfabad87dff95f0656f561433ba7',
-      codeDigest: 'a'.repeat(64),
-      featureMatrixRef: 'foundry://artifacts/r28/p3-e2e/cand_pending.npz',
-      featureMatrixDigest: 'b'.repeat(64),
-      knownAt: tIso(500),
-    }),
-    createdAt: tIso(500),
-  };
-  const fvFail = {
-    ...buildR28FactorVersionPayload(rawFundCum24, {
-      factorId: fFail.factorId,
-      factorVersionId: 'gov:factor-version:p3_e2e_synth_cand_falsified:1.0.0',
-      version: '1.0.0',
-      splitRef: INNER_DEV_SPLIT_ID,
-      studyRef: STUDY_ID,
-      codeCommitSha: '7bc21e0b3766dfabad87dff95f0656f561433ba7',
-      codeDigest: 'a'.repeat(64),
-      featureMatrixRef: 'foundry://artifacts/r28/p3-e2e/cand_falsified.npz',
-      featureMatrixDigest: 'c'.repeat(64),
-      knownAt: tIso(500),
-    }),
-    createdAt: tIso(500),
-  };
   await research.apply('RegisterFactorVersion', fvPass);
   await research.apply('RegisterFactorVersion', fvFail);
 

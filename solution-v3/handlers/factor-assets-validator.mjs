@@ -7,6 +7,8 @@
 //   - Reference-digest-only storage (`矩阵和模型仅存引用摘要`): rejects raw numeric matrices, serialized
 //     model weights, base64 tensors, or oversized inline blobs.
 //   - Deterministic canonical JSON SHA-256 digests (`canonicalDefinitionDigest`, `immutabilityDigest`).
+import r28ProductionProfile from '../../research-pipeline/v3-rsi/r28-production-contract.v1.json' with { type: 'json' };
+import { buildRustFactorAstForR28Slug } from './r28-factor-ast.mjs';
 import { validateFactorAst } from './factor-ast-validator.mjs';
 import { canonicalJsonBoundary, sha256HexBoundary } from './protected-window-boundary.mjs';
 
@@ -511,6 +513,117 @@ export function validateFactorHorizonMappingJson(raw) {
     }
   }
   return { ok: true, code: 'ok', error: null, value: obj };
+}
+
+// Keep the declaration inside the canonical horizon mapping so formula, implementation,
+// label, input columns and clocks share the same immutable, cross-language identity.
+export function r28ProductionContract(names, transform) {
+  return {
+    ...r28ProductionProfile.contract,
+    inputs: names.map(name => ({ name, dtype: 'float64', unit: r28ProductionProfile.columns[name] })),
+    availability: transform.sourceShardMaxAvailableAtUtc ? 'bar_close' : 'unknown',
+  };
+}
+
+function validProductionContract(mapping, transform, definition, datasetFamily, knownAt) {
+  const c = mapping.productionContract;
+  const exact = (o, keys) => isPlainObjectFactor(o) && Object.keys(o).length === keys.length
+    && keys.every(k => Object.hasOwn(o, k));
+  const equal = (a, b) => canonicalJsonBoundary(a) === canonicalJsonBoundary(b);
+  const token = s => typeof s === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(s);
+  const column = s => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}(?:\[[A-Z0-9]{1,32}\])?$/.test(s);
+  const precision = s => ['float32', 'float64'].includes(s);
+  const keys = ['schema', 'inputs', 'eventClock', 'availability', 'nullPolicy', 'outputPrecision', 'outputUnit', 'label'];
+  if (c?.parityEvidence !== undefined) keys.push('parityEvidence');
+  if (!exact(c, keys) || c.schema !== 'monday.feature_production.v1'
+      || c.eventClock !== 'bar_open_utc' || !['unknown', 'bar_close'].includes(c.availability)
+      || !token(c.nullPolicy) || !precision(c.outputPrecision) || !token(c.outputUnit)
+      || !Array.isArray(c.inputs) || !c.inputs.length || c.inputs.length > 32
+      || !c.inputs.every(i => exact(i, ['name', 'dtype', 'unit']) && column(i.name) && precision(i.dtype) && token(i.unit))
+      || new Set(c.inputs.map(i => i.name)).size !== c.inputs.length
+      || !Array.isArray(definition.inputs) || !equal(c.inputs.map(i => i.name), definition.inputs)
+      || !exact(c.label, ['inputs', 'method', 'execution', 'costBasis', 'unit'])
+      || ![c.label.method, c.label.execution, c.label.costBasis, c.label.unit].every(token)
+      || !Array.isArray(c.label.inputs) || !c.label.inputs.length || c.label.inputs.length > 32
+      || !c.label.inputs.every(column) || !Number.isFinite(mapping.purgeGapHours)
+      || new Set(mapping.targetHorizons).size !== mapping.targetHorizons.length
+      || ![mapping.lookbackHours].flat().includes(definition.lookbackHours)
+      || !Number.isFinite(definition.lookbackHours)) return false;
+  // An attached comparison is a reference only. The producer cannot certify parity.
+  if (Object.hasOwn(c, 'parityEvidence') && (!exact(c.parityEvidence, ['rustBuildSha256', 'comparisonSha256'])
+      || !Object.values(c.parityEvidence).every(v => typeof v === 'string' && FACTOR_SHA256_RE.test(v)))) return false;
+  if (datasetFamily === R28_DATASET_FAMILY_CONTRACT) {
+    const { parityEvidence, ...profile } = c;
+    if (mapping.barInterval !== '1h' || !equal(mapping.targetHorizons, ['4h', '12h', '24h'])
+        || !equal(profile, r28ProductionContract(definition.inputs, transform))) return false;
+  }
+  const { sourceShardMaxOpenUtc: opened, sourceShardMaxAvailableAtUtc: available } = transform;
+  if (c.availability === 'unknown') return opened === undefined && available === undefined;
+  const utc = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(s)
+    && Number.isFinite(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === (s.includes('.') ? s : s.replace('Z', '.000Z'));
+  return utc(opened) && utc(available) && Date.parse(available) <= Date.parse(knownAt)
+    && Date.parse(available) - Date.parse(opened) === parseHorizonHoursToken(mapping.barInterval) * 3600000
+    && typeof transform.sourceShardSha256 === 'string' && FACTOR_SHA256_RE.test(transform.sourceShardSha256);
+}
+
+export function factorProductionFields(mapping) {
+  const c = mapping.productionContract;
+  return {
+    productionSchema: c.schema,
+    eventClock: c.eventClock,
+    nullPolicy: c.nullPolicy,
+    inputColumns: c.inputs.map(i => i.name),
+    availabilityBasis: c.availability,
+    outputPrecision: c.outputPrecision,
+    labelHorizons: mapping.targetHorizons,
+    labelCostBasis: c.label.costBasis,
+    labelExecution: c.label.execution,
+    purgeGapHours: mapping.purgeGapHours,
+    ...(c.parityEvidence ? { parityEvidenceDigest: c.parityEvidence.comparisonSha256 } : {}),
+  };
+}
+
+function factorExpressionMatches(definition, mapping, family, slug, kind, expression) {
+  if (!expression) return false;
+  const expected = family === R28_DATASET_FAMILY_CONTRACT ? buildRustFactorAstForR28Slug(slug) : null;
+  if (expected && (kind !== 'rust_factor_ast'
+      || canonicalJsonBoundary(expression) !== canonicalJsonBoundary(expected))) return false;
+  if (kind === 'python_panel_transform') {
+    if (JSON.stringify(expression.inputs) !== JSON.stringify(definition.inputs)) return false;
+    if (expression.lookbackHours !== undefined) {
+      const windows = [expression.lookbackHours].flat();
+      return expression.descriptorKind === kind && typeof expression.operator === 'string'
+        && windows.every(w => Number.isFinite(w) && w > 0) && Math.max(...windows) === definition.lookbackHours;
+    }
+    return expression.kind === kind && expression.variable === definition.variable
+      && expression.formula === definition.formula;
+  }
+  // Syntax, arity and depth have already passed validateFactorAst. Derive the
+  // source set and longest rolling dependency path from the actual expression.
+  const fields = new Set();
+  function history(node) {
+    if (node.Terminal) {
+      if (node.Terminal.Field) fields.add(node.Terminal.Field);
+      return 0;
+    }
+    const { operator, args } = node.Call;
+    if (['Delta', 'Mean', 'ZScore', 'Std'].includes(operator)) {
+      const raw = args[1]?.Terminal?.Constant;
+      if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || Number(raw) > 10000) return NaN;
+      return history(args[0]) + Number(raw);
+    }
+    return Math.max(...args.map(history));
+  }
+  const hours = Math.max(1, history(expression)) * parseHorizonHoursToken(mapping.barInterval);
+  return hours === definition.lookbackHours && fields.size === definition.inputs.length
+    && definition.inputs.every(name => fields.has(name));
+}
+
+export function validateFactorProduction(mapping, transform, factor, family, knownAt, paramsDigest, kind, expression) {
+  const definition = validateFactorDefinitionSpecJson(factor.definitionSpecJson);
+  return definition.ok && validProductionContract(mapping, transform, definition.value, family, knownAt)
+    && factorExpressionMatches(definition.value, mapping, family, factor.canonicalSlug, kind, expression)
+    && paramsDigest === sha256HexBoundary(canonicalJsonBoundary({ transformConfig: transform, horizonMapping: mapping }));
 }
 
 export function computeCanonicalFactorDefinitionDigest({ family, factorCategory, definitionSpec }) {

@@ -25,6 +25,13 @@ function makeBoundaryEntry(datasetFamily, protectedWindows = [], opts = {}) {
   return [`ValidationSplit:${built.validationSplitProperties.splitId}`, built.validationSplitProperties];
 }
 
+// A new interval 12 hours after the split is safe at the generic 8h floor,
+// but invalid for the 24h label isolation required by R28.
+const lateFactorWindow = {
+  windowId: 'src:split:new-protected-funding', role: 'sealed_holdout',
+  rangeFrom: '2026-08-31T12:00:00.000Z', rangeTo: '2026-09-01T00:00:00.000Z', purgeGapSeconds: 28800,
+};
+
 const model = new Ontology(document);
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -8930,10 +8937,76 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(await guards.CanRegisterFactor({ ...fRet4h, factorId: 'gov:factor:r28_xs_perp:alias_dup' }, researchCtx), false, 'Duplicate definition under different factorId rejected');
 
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+  const { computeFactorVersionImmutabilityDigest } = await import('../handlers/factor-assets-validator.mjs');
+  for (const [before, after] of [['"close"', '"open_interest"'], ['"Constant":"4"', '"Constant":"161"']]) {
+    const changed = { ...fvRet4hV1, expressionAstJson: fvRet4hV1.expressionAstJson.replaceAll(before, after) };
+    assert.notEqual(changed.expressionAstJson, fvRet4hV1.expressionAstJson);
+    changed.immutabilityDigest = computeFactorVersionImmutabilityDigest(changed);
+    assert.equal(await guards.CanRegisterFactorVersion(changed, researchCtx), false);
+    delete changed.immutabilityDigest;
+    assert.equal(await guards.CanRegisterFactorVersion(changed, researchCtx), false);
+  }
+  // Recompute the outer hashes to test semantic validation independently of tamper detection.
+  const withContract = (change, v = fvRet4hV1) => {
+    const horizonMapping = JSON.parse(v.horizonMappingJson);
+    const transformConfig = JSON.parse(v.transformConfigJson);
+    change(horizonMapping.productionContract, horizonMapping, transformConfig);
+    return {
+      ...v, horizonMappingJson: JSON.stringify(horizonMapping), transformConfigJson: JSON.stringify(transformConfig),
+      paramsDigest: sha256Canonical({ horizonMapping, transformConfig }), immutabilityDigest: undefined,
+    };
+  };
+  const clocked = withContract((c, h, t) => {
+    c.availability = 'bar_close';
+    t.sourceShardMaxOpenUtc = '2026-08-30T23:00:00Z';
+    t.sourceShardMaxAvailableAtUtc = '2026-08-31T00:00:00Z';
+    t.sourceShardSha256 = SHA_A;
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(clocked, researchCtx), true);
+  for (const change of [
+    (_, h) => delete h.productionContract,
+    c => { c.inputs[0].name = 'open_interest'; },
+    c => { c.inputs[0].unit = 'ratio'; },
+    c => { c.inputs[0].dtype = 'float32'; },
+    c => { c.inputs.push(c.inputs[0]); },
+    c => { c.label.costBasis = 'after_all_costs'; },
+    c => { c.outputPrecision = 'float64'; },
+    c => { c.parityEvidence = { verified: true }; },
+    (_, h) => { h.purgeGapHours = 12; },
+    (_, h) => { h.purgeGapHours = 24 * 120; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-08-31T00:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-08-31T01:00:00Z';
+    },
+    (_, h) => { h.lookbackHours = [1]; },
+    (_, h) => { h.targetHorizons = ['4h']; },
+    (_, h, t) => { t.sourceShardMaxAvailableAtUtc = t.sourceShardMaxOpenUtc; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-09-01T12:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-09-01T13:00:00Z';
+    },
+  ]) {
+    assert.equal(await guards.CanRegisterFactorVersion(withContract(change, clocked), researchCtx), false, String(change));
+  }
+  const withEvidence = withContract(c => {
+    c.parityEvidence = { rustBuildSha256: SHA_A, comparisonSha256: SHA_B };
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), true);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, paramsDigest: fvRet4hV1.paramsDigest }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, immutabilityDigest: fvRet4hV1.immutabilityDigest }, researchCtx), false);
   await edits.RegisterFactorVersion(fvRet4hV1, researchCtx);
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true, 'Exact immutable replay is idempotent');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, featureMatrixDigest: 'd'.repeat(64), immutabilityDigest: undefined }, researchCtx), false, 'Mutating immutable FactorVersion rejected');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, factorVersionId: 'gov:factor-version:r28_ret_4h:alias_dup' }, researchCtx), false, 'Duplicate immutabilityDigest under different factorVersionId rejected');
+
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), false);
+  const versionProps = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`).properties;
+  assert.deepEqual(versionProps.inputColumns, ['close']);
+  assert.deepEqual(versionProps.labelHorizons, ['4h', '12h', '24h']);
+  assert.equal(versionProps.outputPrecision, 'float32');
+  assert.equal(versionProps.availabilityBasis, 'unknown');
+  assert.equal(versionProps.labelCostBasis, 'funding_only_before_fees_and_slippage');
+  assert.equal(versionProps.purgeGapHours, 24);
 
   // Register falsified version candidate + governed evaluation + failure retention
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hFail, researchCtx), true);
@@ -9000,6 +9073,64 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
     consumedFeatureNames: rawRet4h.derivedFeatures,
     recordedAt: CONSUME_BASE,
   });
+  const sourceKey = `ValidationSplit:${SPLIT_ID}`;
+  const originalSource = g.records.get(sourceKey);
+  for (const patch of [
+    { frozen: false }, { frozen: undefined }, { knownAt: undefined }, { knownAt: 'invalid' },
+    // Known before the evaluation and query, but too late for either registered version.
+    { knownAt: '2026-09-01T12:00:00.001Z' },
+    { createdAt: '2026-09-01T12:00:00.001Z' },
+  ]) {
+    g.records.set(sourceKey, { ...originalSource, ...patch });
+    assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), false);
+    assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), false);
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+    const view = mockGraph(Object.fromEntries(g.records));
+    const hidden = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorId: fRet4h.factorId }, {
+      ...view.context('research-agent'), principal: researchCtx.principal,
+    });
+    assert.equal(hidden.summary.versionCount, 0);
+  }
+  g.records.set(sourceKey, originalSource);
+  assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+
+  const [boundaryKey, revisedBoundary] = makeBoundaryEntry(R28_DATASET_FAMILY, [lateFactorWindow]);
+  const oldBoundary = g.records.get(boundaryKey);
+  assert.ok(oldBoundary);
+  g.records.set(boundaryKey, revisedBoundary);
+  assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), false);
+  assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), false);
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  // Keep the read-side query separate from the write-only MAC scan counter below.
+  const readView = mockGraph(Object.fromEntries(g.records));
+  const unavailable = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorId: fRet4h.factorId }, {
+    ...readView.context('research-agent'), principal: researchCtx.principal,
+  });
+  assert.equal(unavailable.summary.versionCount, 0);
+
+  // Changing the report to another clean split must not evade the original source split check.
+  const report = g.records.get(`EvaluationReport:${EVAL_SUP_ID}`);
+  const otherId = 'gov:split:p2-alternate-training';
+  g.records.set(`ValidationSplit:${otherId}`, {
+    ...g.records.get(`ValidationSplit:${SPLIT_ID}`), splitId: otherId, role: 'train',
+    rangeFrom: '2026-07-01T00:00:00.000Z', rangeTo: '2026-07-08T00:00:00.000Z',
+  });
+  g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, { ...report, splitRef: otherId });
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  g.records.set(boundaryKey, oldBoundary);
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
+  const other = g.records.get(`ValidationSplit:${otherId}`);
+  for (const patch of [
+    { frozen: false }, { knownAt: undefined }, { knownAt: '2026-09-02T12:00:00.001Z' },
+  ]) {
+    g.records.set(`ValidationSplit:${otherId}`, { ...other, ...patch });
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  }
+  // The report split can become available after registration, up to the evaluation timestamp.
+  g.records.set(`ValidationSplit:${otherId}`, { ...other, knownAt: EVAL_BASE });
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
+  g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, report);
+  g.records.delete(`ValidationSplit:${otherId}`);
   assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), true);
   assert.equal(await guards.CanRecordModelFactorConsumption(cXstfm, researchCtx), true);
   assert.equal(await guards.CanRecordModelFactorConsumption({ ...cLgbm, consumerId: 'res:model:bad-weights', artifactUri: `data:application/octet-stream;base64,${'A'.repeat(256)}` }, researchCtx), false);
@@ -9022,6 +9153,19 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(revLgbm.direction, 'reverse');
   assert.equal(revLgbm.consumers.length, 1);
   assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].factorVersionId, fvRet4hV1.factorVersionId);
+
+  assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].rustParity, 'unknown');
+  assert.equal(fwdResBase.factors[0].versions[0].productionContractStatus, 'declared');
+  const original = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`);
+  const historical = structuredClone(original.properties);
+  delete historical.productionSchema;
+  const oldMapping = JSON.parse(historical.horizonMappingJson);
+  delete oldMapping.productionContract;
+  historical.horizonMappingJson = JSON.stringify(oldMapping);
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, { ...original, properties: historical });
+  const prior = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorVersionId: fvRet4hV1.factorVersionId }, researchCtx);
+  assert.equal(prior.factors[0].versions[0].productionContractStatus, 'unknown');
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, original);
 
   // Inject future Factor + future consumer on existing v1 -> baseline query remains bit-for-bit identical!
   const fFutureOi = buildR28FactorPayload(rawOiXRet, { knownAt: '2026-09-15T00:00:00.000Z' });
@@ -9831,7 +9975,7 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   const makeSeedRecords = () => ({
     [boundaryKey]: boundaryProps,
     [`ValidationSplit:${SPLIT_ID}`]: {
-      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM,
+      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM, frozen: true,
       rangeFrom: '2026-08-01T00:00:00.000Z', rangeTo: '2026-08-29T00:00:00.000Z',
       knownAt: T_KNOWN, createdAt: T_KNOWN,
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
@@ -10133,6 +10277,34 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   assert.deepEqual(latestAB.latestEdgeIds, ['gov:factor-version:pr151_latest_samets:1.0.0-b']);
   assert.deepEqual(latestAB.latestEdgeIds, latestBA.latestEdgeIds, 'Same-timestamp [vA,vB] vs [vB,vA] must converge to identical FactorLatestVersion edge');
   assert.equal(latestAB.queryJson, latestBA.queryJson, 'Same-timestamp [vA,vB] vs [vB,vA] QueryFactorAssets JSON must be bit-for-bit identical');
+});
+
+test('P3 isolated driver submits two internally consistent FactorVersion contracts', async () => {
+  const { runIsolatedP3FactorFactoryContractProof } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
+  const g = mockGraph();
+  const versions = [];
+  const registered = new Error('stop before evaluation ingestion');
+  const client = role => ({
+    async apply(action, input) {
+      const ctx = { ...g.context(role), principal: { role, owner: role } };
+      if (action === 'RegisterFactor' || action === 'RegisterFactorVersion') {
+        assert.equal(await guards['Can' + action](input, ctx), true, input.factorVersionId ?? input.factorId);
+      }
+      await edits[action](input, ctx);
+      if (action === 'RegisterFactorVersion') {
+        versions.push(g.records.get(`FactorVersion:${input.factorVersionId}`).properties);
+        if (versions.length === 2) throw registered;
+      }
+    },
+  });
+  await assert.rejects(runIsolatedP3FactorFactoryContractProof({
+    evaluator: client('independent-evaluator'), research: client('research-agent'),
+  }), error => {
+    if (error !== registered) throw error;
+    return true;
+  });
+  assert.deepEqual(versions.map(v => v.inputColumns), [['premium'], ['funding_bar']]);
+  assert.deepEqual(versions.map(v => JSON.parse(v.horizonMappingJson).lookbackHours[0]), [48, 64]);
 });
 
 test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCandidateAdmission, hard no-auto-promotion, budget caps, monotonic denominator, PIT asOf, and UNMARKED_SQL_FILTER_GUARD zero-taint', async () => {
@@ -10499,6 +10671,21 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     evaluationReport: { type: 'EvaluationReport', id: 'src:eval:p3-sealed-report-secret' },
   }, opCtx), false, 'Marked SEALED_HOLDOUT report rejected by UNMARKED_SQL_FILTER_GUARD');
 
+  const inputKey = `ValidationSplit:${INNER_DEV_SPLIT_ID}`;
+  const factorySplit = g.records.get(inputKey);
+  for (const patch of [{ frozen: false }, { knownAt: undefined }, { knownAt: T_RUN1_START }]) {
+    g.records.set(inputKey, { ...factorySplit, ...patch });
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false);
+  }
+  g.records.set(inputKey, factorySplit);
+  const amended = buildR28BoundaryProjection({
+    boundaryId: boundary.validationSplitProperties.splitId, extraProtectedWindows: [lateFactorWindow],
+    restrictedRefIds: ['src:split:p3-sealed-holdout-secret', 'src:eval:p3-sealed-report-secret'],
+  });
+  const boundaryKey = `ValidationSplit:${boundary.validationSplitProperties.splitId}`;
+  g.records.set(boundaryKey, amended.validationSplitProperties);
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false);
+  g.records.set(boundaryKey, boundary.validationSplitProperties);
   assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), true);
   await edits.ReviewFactorCandidateAdmission(reviewPassInput, evalCtx);
   assert.equal(g.records.get(`FactorVersion:${fvCandPass.factorVersionId}`).properties.lifecycleState, 'pending_independent_review');

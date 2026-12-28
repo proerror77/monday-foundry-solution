@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the MondayV3 installation the engine loads: the definition, its digest, the exact bundled handler bytes,
 // roles, Automate rules, and operations specs into `solution-v3/package/`. `--check` fails when any artifact is stale.
+import r28ProductionProfile from '../research-pipeline/v3-rsi/r28-production-contract.v1.json' with { type: 'json' };
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,7 @@ export function bundleV3Implementation() {
 
   const factorAstSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-ast-validator.mjs', import.meta.url), 'utf8'));
   const boundarySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/protected-window-boundary.mjs', import.meta.url), 'utf8'));
+  const r28AstSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/r28-factor-ast.mjs', import.meta.url), 'utf8'));
   const factorAssetsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-assets-validator.mjs', import.meta.url), 'utf8'));
   const replaySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/cex-replay.mjs', import.meta.url), 'utf8'));
   const guardsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/guards.mjs', import.meta.url), 'utf8'));
@@ -61,7 +63,10 @@ export function bundleV3Implementation() {
     '// --- protected-window-boundary.mjs ---',
     boundarySrc,
     '',
+    '// --- r28-factor-ast.mjs ---',
+    r28AstSrc,
     '// --- factor-assets-validator.mjs ---',
+    `const r28ProductionProfile = ${JSON.stringify(r28ProductionProfile)};`,
     factorAssetsSrc,
     '',
     '// --- cex-replay.mjs ---',

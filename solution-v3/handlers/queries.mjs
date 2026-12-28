@@ -1,7 +1,7 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
-import { inspectCexReplay, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
+import { factorWindowsAllowed, inspectCexReplay, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -2756,7 +2756,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedSplitCount += 1;
       continue;
     }
-    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo });
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, boundary: famBoundary });
   }
 
   const permittedDirectiveById = new Map();
@@ -2900,6 +2900,10 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, asOfMs)) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
     if (vp.studyRef && !permittedStudyById.has(vp.studyRef)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
@@ -2929,7 +2933,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
+        if (!repDoc || repDoc.properties?.splitRef !== ev.splitRef || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, evMs, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }
@@ -2972,12 +2977,13 @@ async function collectPitPermittedFactorLineagePoolQuery(
       for (const adm of rawAdmReviews) {
         if (!adm || typeof adm !== 'object') continue;
         const revMs = parseStrictIsoMsKnowledgeQuery(adm.reviewedAt);
-        if (!Number.isFinite(revMs) || revMs > asOfMs) continue;
+        if (!Number.isFinite(revMs) || revMs > asOfMs || revMs < Date.parse(vp.knownAt)
+            || revMs < Date.parse(vp.createdAt)) continue;
         if (!adm.factoryRunId || !permittedFactoryRunById.has(adm.factoryRunId)) continue;
         let repDoc = null;
         if (adm.reportId) {
           repDoc = permittedReportById.get(adm.reportId);
-          if (!repDoc) continue;
+          if (!repDoc || repDoc.properties?.splitRef !== vp.splitRef) continue;
         }
         const isPromotedAdm = adm.outcome === 'approved_for_production'
           || adm.outcome === 'promoted'
@@ -3065,7 +3071,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const recMs = parseStrictIsoMsKnowledgeQuery(c.recordedAt);
-        if (!Number.isFinite(recMs) || recMs > asOfMs) {
+        if (!Number.isFinite(recMs) || recMs > asOfMs || recMs < Date.parse(vp.knownAt)
+            || recMs < Date.parse(vp.createdAt)) {
           containmentAudit.excludedConsumerEntryCount += 1;
           continue;
         }
@@ -3104,6 +3111,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
       || String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
       || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
 
+    const horizonMapping = safeParseJsonFactorQuery(vp.horizonMappingJson, null);
+    const productionContract = vp.productionSchema ? horizonMapping?.productionContract : null;
     parent.versions.push({
       factorVersionId: vid,
       factorRef: vp.factorRef,
@@ -3114,7 +3123,9 @@ async function collectPitPermittedFactorLineagePoolQuery(
       expressionKind: vp.expressionKind,
       expressionAst: vp.expressionAstJson ? safeParseJsonFactorQuery(vp.expressionAstJson, null) : null,
       transformConfig: safeParseJsonFactorQuery(vp.transformConfigJson, null),
-      horizonMapping: safeParseJsonFactorQuery(vp.horizonMappingJson, null),
+      horizonMapping,
+      productionContractStatus: productionContract ? 'declared' : 'unknown',
+      rustParity: productionContract?.parityEvidence ? 'evidence_attached' : 'unknown',
       datasetFamily: vp.datasetFamily,
       splitRef: vp.splitRef,
       splitRole: splitMeta.role,
@@ -9373,6 +9384,8 @@ export const queries = {
             expressionKind: v.expressionKind,
             transformConfig: v.transformConfig,
             horizonMapping: v.horizonMapping,
+            productionContractStatus: v.productionContractStatus,
+            rustParity: v.rustParity,
             codeRepo: v.codeRepo,
             codeCommitSha: v.codeCommitSha,
             codePath: v.codePath,

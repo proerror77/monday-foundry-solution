@@ -181,6 +181,16 @@ class TestP3R28FactorFactory(unittest.TestCase):
                 output_dir=td_path / "out_full",
                 allow_synthetic_test_shard=True,
             )
+            self.assertTrue(res["evaluatedCandidatesDetail"])
+            for candidate in res["evaluatedCandidatesDetail"]:
+                mapping = candidate["horizonMapping"]
+                contract = mapping["productionContract"]
+                self.assertEqual([i["name"] for i in contract["inputs"]], candidate["definitionSpec"]["inputs"])
+                self.assertEqual(contract["availability"], "bar_close")
+                self.assertEqual(contract["outputPrecision"], "float32")
+                self.assertEqual(contract["label"]["costBasis"], "funding_only_before_fees_and_slippage")
+                self.assertEqual(mapping["targetHorizons"], ["4h", "12h", "24h"])
+                self.assertEqual(mapping["purgeGapHours"], 24)
             fc = res["funnelCounts"]
             mt = res["multipleTestingLedger"]
             self.assertEqual(res["stopReason"], "completed_queue")

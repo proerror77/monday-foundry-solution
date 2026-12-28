@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.15.0",
-  "digest": "619c08418130ab6b366489e7affa4f3e23002580264781f327d755494bc1eb62",
+  "version": "3.16.0",
+  "digest": "a03a1773c5bc6b53b05d90bc3627aa14edb55a11dc0538882ed5bf4c3eb8c4cd",
   "document": {
     "id": "MondayV3",
-    "version": "3.15.0",
+    "version": "3.16.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -12399,8 +12399,162 @@
               "group": "表达式与配置分离"
             }
           },
+          "productionSchema": {
+            "description": "特征生产契约版本，历史空值表示未知",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "生产契约版本",
+              "group": "生产契约"
+            }
+          },
+          "eventClock": {
+            "description": "输入时间戳的业务语义",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bar_open_utc"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "事件时钟",
+              "group": "生产契约"
+            }
+          },
+          "nullPolicy": {
+            "description": "计算中缺失与非有限值的处理方式",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "缺失值处理",
+              "group": "生产契约"
+            }
+          },
+          "inputColumns": {
+            "description": "按逻辑定义顺序列出的因子输入，单位与精度见生产契约",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false,
+            "renderHints": {
+              "label": "输入列",
+              "group": "生产契约"
+            }
+          },
+          "availabilityBasis": {
+            "description": "行情可用时间依据，未知时不得推定逐行采集时间",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bar_close",
+                "unknown"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "可用时点依据",
+              "group": "生产契约"
+            }
+          },
+          "outputPrecision": {
+            "description": "特征矩阵元素精度",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "float32",
+                "float64"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "输出精度",
+              "group": "生产契约"
+            }
+          },
+          "labelHorizons": {
+            "description": "标签前瞻周期",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false,
+            "renderHints": {
+              "label": "标签周期",
+              "group": "生产契约"
+            }
+          },
+          "labelCostBasis": {
+            "description": "标签已包含的摩擦成本范围",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "标签成本口径",
+              "group": "生产契约"
+            }
+          },
+          "labelExecution": {
+            "description": "标签价格采样约定，不代表可成交价格",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "标签参考价格",
+              "group": "生产契约"
+            }
+          },
+          "purgeGapHours": {
+            "description": "标签隔离间隔小时数",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "隔离间隔（小时）",
+              "group": "生产契约"
+            }
+          },
+          "parityEvidenceDigest": {
+            "description": "离线实现与 Rust 对照报告摘要，登记本身不证明一致",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "一致性证据摘要",
+              "group": "生产契约"
+            }
+          },
           "horizonMappingJson": {
-            "description": "Bar 周期、回望窗口、目标前瞻周期与 Purge 间隔映射 JSON",
+            "description": "Bar 周期、回望窗口、标签周期与隔离间隔，含版本化 productionContract（输入列与单位、时钟、缺失值、输出精度、标签、可选 Rust 对照证据）",
             "schema": {
               "type": "string",
               "minLength": 2,
@@ -19911,7 +20065,7 @@
       },
       {
         "apiName": "QueryFactorAssets",
-        "description": "MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、支持与证伪留痕（falsified_retained）评估及跨模型消费者",
+        "description": "MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、特征生产契约与 Rust 对照证据状态、支持与证伪留痕（falsified_retained）评估及跨模型消费者",
         "parameters": {
           "type": "object",
           "additionalProperties": false,

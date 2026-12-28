@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync,
-  mkdtempSync, readFileSync, rmSync, writeFileSync,
+  mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -96,7 +96,8 @@ function verified(record, dir, requestJson, request, binding) {
   return { studyId: record.studyId, status: record.status, requestSha256, receiptSha256 };
 }
 
-export async function runCexReplay({ client, studyId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000 }) {
+export async function runCexReplay({ client, studyId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000, dryRun = false }) {
+  check(typeof dryRun === 'boolean', 'invalid dry-run option');
   const inspect = () => client.call('InspectCexReplay', { studyId });
   const initial = await inspect();
   check(initial.studyId === studyId && typeof studyId === 'string' && studyId.length > 0, 'wrong study');
@@ -124,10 +125,26 @@ export async function runCexReplay({ client, studyId, engine, engineSha256, tape
     chmodSync(binary, 0o500);
     await stageFile(tape, wire, request.tapeSha256, 64 * 1024 ** 2);
     chmodSync(wire, 0o400);
-    const current = await inspect();
-    check(current.studyId === studyId && current.status === 'ready' && current.state === 'Executing'
-      && current.requestJson === requestJson && current.requestSha256 === requestSha256
-      && current.engineSha256 === engineSha256, 'replay authorization changed');
+    const recheck = async () => {
+      const current = await inspect();
+      check(current.studyId === studyId && current.status === 'ready' && current.state === 'Executing'
+        && current.requestJson === requestJson && current.requestSha256 === requestSha256
+        && current.engineSha256 === engineSha256, 'replay authorization changed');
+    };
+    await recheck();
+    if (dryRun) {
+      // The same atomic reservation excludes real runs, retries and interrupted attempts.
+      // Only write inside our disposable stage. Never remove an existing reservation.
+      mkdirSync(dir, { mode: 0o700 });
+      try {
+        writeOnce(join(stage, 'request.json'), requestJson);
+        const preview = execute(binary, wire, stage, request, binding, timeoutMs);
+        await recheck();
+        return { studyId, status: 'preview', requestSha256, preview };
+      } finally {
+        rmdirSync(dir);
+      }
+    }
     if (existsSync(dir)) {
       // A partial directory may belong to an active or interrupted worker. Never rerun it blindly.
       result = loadResult(dir, requestJson, request, binding);
@@ -149,7 +166,10 @@ export async function runCexReplay({ client, studyId, engine, engineSha256, tape
 
 async function main() {
   const names = ['study-id', 'engine', 'engine-sha256', 'tape', 'evidence-dir', 'foundry-url', 'token-file'];
-  const { values } = parseArgs({ options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
+  const { values } = parseArgs({ options: {
+    ...Object.fromEntries(names.map(k => [k, { type: 'string' }])),
+    'dry-run': { type: 'boolean', default: false },
+  } });
   check(names.every(k => values[k]?.trim()), 'missing required arguments');
   const url = new URL(values['foundry-url']);
   check(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)),
@@ -163,10 +183,10 @@ async function main() {
   });
   const result = await runCexReplay({
     client, studyId: values['study-id'], engine: values.engine, engineSha256: values['engine-sha256'],
-    tape: values.tape, evidenceDir: values['evidence-dir'],
+    tape: values.tape, evidenceDir: values['evidence-dir'], dryRun: values['dry-run'],
   });
   console.log(JSON.stringify(result));
-  if (result.status !== 'completed') process.exitCode = 1;
+  if ((result.preview?.state ?? result.status) !== 'completed') process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

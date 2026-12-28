@@ -641,7 +641,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'QueryFactorAssets',
-    description: 'MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、支持与证伪留痕（falsified_retained）评估及跨模型消费者',
+    description: 'MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、特征生产契约与 Rust 对照证据状态、支持与证伪留痕（falsified_retained）评估及跨模型消费者',
     parameters: {
       type: 'object',
       additionalProperties: false,
