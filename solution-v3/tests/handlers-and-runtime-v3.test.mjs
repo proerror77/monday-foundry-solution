@@ -4494,11 +4494,28 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
   assert.equal(review.reason, 'assessment_conflict');
   await assertExcluded(disputed);
   assert.equal(stored.outcome.assessment, 'refuted');
-  stored.outcome.reviewedAt = new Date(Date.parse(gLoopAsOf) + 60_000).toISOString();
+  stored.outcome.reviewedAt = '2099-01-01T00:00:00.000Z';
   const beforeReview = await queries.ListEligibleResearchFeedback(queryParams, disputed);
   assert.deepEqual(beforeReview.recalledEvaluationReportIds, [reportId]);
   assert.deepEqual(beforeReview.recalledDecisionLogIds, []);
   assert.equal((await queries.InspectResearchDecision({ decisionId }, disputed)).recordedAssessment, undefined);
+
+  // An omitted cutoff means now. Neither future outcome may score or suppress the clean report.
+  const research = disputed.context('research-agent');
+  const parity = async params => {
+    const { asOf: feedbackAt, ...feedback } = await queries.ListEligibleResearchFeedback(params, research);
+    const { asOf: recommendationAt, ...recommendation } = await queries.RecommendNextResearchAxis(params, research);
+    return { feedback, recommendation };
+  };
+  const current = { paradigm: 'cross_arb_carry' };
+  const explicit = await parity({ ...current, asOf: new Date().toISOString() });
+  assert.deepEqual(explicit.feedback.recalledEvaluationReportIds, [reportId]);
+  assert.deepEqual(explicit.feedback.recalledDecisionLogIds, []);
+  assert.deepEqual(explicit.recommendation.recalledFeedbackIds, []);
+  for (const assessment of ['supported', 'refuted']) {
+    stored.outcome.assessment = assessment;
+    assert.deepEqual(await parity(current), explicit);
+  }
 
   // === 5. Pre-Recall & Pre-Statistics Containment Gate + Mandatory Negative Invariance Proof ===
   const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });

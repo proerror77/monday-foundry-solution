@@ -7729,7 +7729,7 @@ function isStrictlyFutureSplitAtAsOfQuery(props, asOfMs) {
   return Number.isFinite(maxCreationMs) && maxCreationMs > asOfMs;
 }
 
-function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
+function evaluateDecisionPreOutcomePitQuery(dp, asOfMs) {
   const preOutcomeFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
   let maxMs = Number.NEGATIVE_INFINITY;
   let sawAny = false;
@@ -7743,9 +7743,6 @@ function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
     sawAny = true;
     if (ms > maxMs) maxMs = ms;
   }
-  if (!hasPitAsOf) {
-    return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
-  }
   if (!sawAny) {
     return { ok: false, reason: 'missing_pre_outcome_timestamp', existedAtAsOf: false };
   }
@@ -7755,7 +7752,7 @@ function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
   return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
 }
 
-function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
+function evaluateDecisionVerificationTimestampQuery(dp, asOfMs) {
   const verifyFields = ['outcome.reviewedAt', 'verifiedAt'];
   let maxMs = Number.NEGATIVE_INFINITY;
   let sawAny = false;
@@ -7768,9 +7765,6 @@ function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
     }
     sawAny = true;
     if (ms > maxMs) maxMs = ms;
-  }
-  if (!hasPitAsOf) {
-    return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
   }
   if (!sawAny) {
     return { status: 'invalid', reason: 'missing_verification_timestamp' };
@@ -7830,7 +7824,9 @@ async function collectPermittedResearchFeedbackQuery(
   objects,
   { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, wallNowMs = Date.now() } = {},
 ) {
-  const hasPitAsOf = asOfMs !== null && Number.isFinite(asOfMs);
+  // Capture the same cutoff as the boundary check, before any asynchronous read.
+  asOfMs ??= wallNowMs;
+  if (!Number.isFinite(asOfMs)) throw new Error('Invalid research feedback cutoff');
   const [allStudies, allSplits, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
     queryAllQuery(objects, { type: 'Study' }),
     queryAllQuery(objects, { type: 'ValidationSplit' }),
@@ -7854,7 +7850,7 @@ async function collectPermittedResearchFeedbackQuery(
   const boundaryState = evaluateWallClockBoundaryStateQuery(allSplits, {
     datasetFamily,
     wallNowMs,
-    requireActiveWhenUnscoped: hasPitAsOf,
+    requireActiveWhenUnscoped: true,
   });
   const {
     boundaryRestrictedDigests,
@@ -7880,7 +7876,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
   }
 
-  // Stage 1A: Pre-filter permitted ValidationSplits (wall-clock boundary + optional strict PIT <= asOfMs)
+  // Stage 1A: Pre-filter permitted ValidationSplits (wall-clock boundary + strict PIT <= asOfMs)
   const permittedSplitById = new Map();
   for (const sp of allSplits) {
     const sid = sp.ref?.id ?? sp.properties?.splitId;
@@ -7888,10 +7884,8 @@ async function collectPermittedResearchFeedbackQuery(
     const p = sp.properties ?? {};
     if (p.role === 'boundary_projection') continue;
     if (globalBoundaryUnavailable) continue;
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
-      if (!pit.ok) continue;
-    }
+    const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
+    if (!pit.ok) continue;
     const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
     if (!verdict.permitted) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
@@ -7931,12 +7925,10 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedStudies.push({ studyId: sid, reason: 'sealed_or_contaminated_study_text' });
       continue;
     }
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
-      if (!pit.ok) {
-        rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
-        continue;
-      }
+    const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
+    if (!pit.ok) {
+      rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
+      continue;
     }
     if (!p.hypothesisAxis || !CANONICAL_HYPOTHESIS_AXES_QUERY.includes(p.hypothesisAxis)) {
       rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_hypothesis_axis' });
@@ -7957,7 +7949,7 @@ async function collectPermittedResearchFeedbackQuery(
     // splits whose rangeTo > asOfMs or whose timestamps are missing/malformed stay in relevantSplits and fail closed!
     const relevantSplits = stSplits.filter((sp) => {
       if (hasRestrictedMarkingQuery(sp.properties)) return false;
-      if (hasPitAsOf && isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)) return false;
+      if (isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)) return false;
       return true;
     });
     if (relevantSplits.length > 0) {
@@ -8054,12 +8046,10 @@ async function collectPermittedResearchFeedbackQuery(
     const parentStudy = studyById.get(ep.studyRef);
     if (paradigm && parentStudy && parentStudy.properties?.paradigm !== paradigm) continue;
     if (datasetFamily && parentStudy && parentStudy.properties?.datasetFamily !== datasetFamily) continue;
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
-      if (!pit.ok) {
-        rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
-        continue;
-      }
+    const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
+    if (!pit.ok) {
+      rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
+      continue;
     }
     if (!eligibleStudyById.has(ep.studyRef)) {
       rejectedReports.push({ reportId: eid, reason: 'study_not_eligible_or_missing_metadata' });
@@ -8151,12 +8141,10 @@ async function collectPermittedResearchFeedbackQuery(
         taintRestricted = true;
         break;
       }
-      if (hasPitAsOf) {
-        const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
-        if (!ancPit.ok || !ancProps.splitRef || !permittedSplitById.has(ancProps.splitRef)) {
-          rejectionReason = 'restatement_ancestor_not_known_at_as_of';
-          break;
-        }
+      const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
+      if (!ancPit.ok || !ancProps.splitRef || !permittedSplitById.has(ancProps.splitRef)) {
+        rejectionReason = 'restatement_ancestor_not_known_at_as_of';
+        break;
       }
       if (
         !ancProps.studyRef || ep.studyRef !== ancProps.studyRef
@@ -8195,15 +8183,13 @@ async function collectPermittedResearchFeedbackQuery(
     eligibleReportById.set(cand.reportId, cand);
   }
 
-  // Index DecisionObservations (respecting strict PIT asOfMs when present!)
+  // Index DecisionObservations (strict PIT <= asOfMs)
   const obsById = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
-    if (hasPitAsOf) {
-      const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', obs.properties ?? {}, asOfMs);
-      if (!obsPit.ok) continue;
-    }
+    const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', obs.properties ?? {}, asOfMs);
+    if (!obsPit.ok) continue;
     obsById.set(oid, obs);
   }
 
@@ -8299,7 +8285,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
     // Pre-outcome PIT existence check (`approvedAt`, `decidedAt`, `knownAt`, `createdAt`):
     // Invalid/missing/future-created decisions are rejected BEFORE touching `pendingResearchStudyIds`!
-    const prePit = evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf);
+    const prePit = evaluateDecisionPreOutcomePitQuery(dp, asOfMs);
     if (!prePit.ok) {
       rejectedDecisions.push({ decisionId: did, reason: `pit:${prePit.reason}` });
       continue;
@@ -8317,7 +8303,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
 
     // `dp.state === 'verified'`: validate verification timestamps strictly BEFORE touching `pendingResearchStudyIds` or `outcome`!
-    const verTs = evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf);
+    const verTs = evaluateDecisionVerificationTimestampQuery(dp, asOfMs);
     if (verTs.status === 'invalid') {
       // Missing or unparseable verification timestamp -> fail closed completely (NEVER suppress standalone reports!)
       rejectedDecisions.push({ decisionId: did, reason: `pit:${verTs.reason}` });
@@ -8512,13 +8498,11 @@ async function collectPermittedResearchFeedbackQuery(
       quarantinedDirectiveReasons[id] = `cited_study_boundary_projection_unavailable:${citedBrokenBoundaryStudy}`;
       continue;
     }
-    if (hasPitAsOf) {
-      const dirPit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
-      if (!dirPit.ok) {
-        quarantinedDirectiveIds.push(id);
-        quarantinedDirectiveReasons[id] = `pit:${dirPit.reason}`;
-        continue;
-      }
+    const dirPit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
+    if (!dirPit.ok) {
+      quarantinedDirectiveIds.push(id);
+      quarantinedDirectiveReasons[id] = `pit:${dirPit.reason}`;
+      continue;
     }
     if (scope && typeof p.scope === 'string' && !p.scope.toLowerCase().includes(scope.toLowerCase())) {
       continue;
@@ -10549,12 +10533,12 @@ function evidenceReader(objects) {
   };
 }
 
-function currentResearchFeedback(objects) {
-  const now = Date.now();
+function currentResearchFeedback(objects, now = Date.now()) {
   return collectPermittedResearchFeedbackQuery(objects, { asOfMs: now, wallNowMs: now });
 }
 
 async function inspectResearchDecision({ decisionId }, context) {
+  const now = Date.now();
   const objects = evidenceReader(context.objects);
   const decision = await tryReadQuery(objects, { type: 'DecisionLog', id: decisionId });
   const d = decision?.properties;
@@ -10574,17 +10558,17 @@ async function inspectResearchDecision({ decisionId }, context) {
   // Discard text, identifiers, and metrics from the internal evaluation.
   const verdict = await queries.EvaluateResearchDecisionOutcome({ decision, observation }, { objects });
   if (!verdict.verified) return { ...base, assessment: verdict.assessment, reason: verdict.code };
-  const observed = resolvePitTimestampKnowledgeQuery('DecisionObservation', o, Date.now());
+  const observed = resolvePitTimestampKnowledgeQuery('DecisionObservation', o, now);
   if (!observed.ok) return { ...base, reason: 'pit_observation:' + observed.reason };
-  const feedback = await currentResearchFeedback(objects);
+  const feedback = await currentResearchFeedback(objects, now);
   const report = await evaluateReportPurpose(o.evaluationReportRef, objects, feedback);
   if (!report.feedbackEligible && report.reason !== 'assessment_conflict') return { ...base, reason: report.reason };
   const eligible = feedback.eligibleDecisions.some(entry =>
     entry.decisionId === decisionId && entry.observationId === d.observationRef);
   return {
     ...base, currentVerified: true, assessment: verdict.assessment, feedbackEligible: eligible,
-    ...(['supported', 'refuted', 'insufficient'].includes(d.outcome?.assessment)
-      && evaluateDecisionVerificationTimestampQuery(d, Date.now(), true).status === 'verified_at_as_of'
+    ...(evaluateDecisionVerificationTimestampQuery(d, now).status === 'verified_at_as_of'
+      && ['supported', 'refuted', 'insufficient'].includes(d.outcome?.assessment)
       ? { recordedAssessment: d.outcome.assessment } : {}),
     reason: eligible ? 'eligible' : feedback.rejectedDecisions.find(r => r.decisionId === decisionId)?.reason ?? 'not_recalled',
   };
@@ -14227,13 +14211,13 @@ const queries = {
       includeContainmentAudit = false,
     } = input ?? {};
 
-    // Fail closed on malformed `asOf` when explicitly provided; preserve P0 backward compatibility when omitted.
+    // Reject malformed cutoffs. The collector uses the current time for omitted cutoffs.
     const { hasAsOf, asOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'RecommendNextResearchAxis');
     const allowAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
 
     // Unified pre-recall, pre-supersession & pre-statistics containment allowlist:
     //   - Validates dynamic boundary projections strictly against wall clock (`Date.now()`), NEVER historical `asOf`!
-    //   - When `asOf` is explicitly provided, enforces exhaustive PIT timestamps <= asOfMs across ALL 7 entity types!
+    //   - Check PIT timestamps against the requested cutoff or the captured wall clock.
     const collected = await collectPermittedResearchFeedbackQuery(objects, {
       paradigm,
       datasetFamily,
