@@ -450,7 +450,7 @@ export async function runIsolatedP3FactorFactoryContractProof({
   // Build each synthetic definition and version from the same column and window declarations.
   // These test-only formulas are not the audited 24h R28 inventory entries.
   function syntheticCandidate(raw, artifact, matrixDigit) {
-    const factor = buildR28FactorPayload(raw, { knownAt: tIso(400) });
+    const factor = buildR28FactorPayload(raw, { hypothesis: raw.hypothesis, knownAt: tIso(400) });
     const version = buildR28FactorVersionPayload({
       ...raw,
       derivedFeatures: [`cs_${raw.canonicalSlug}`, `ts_${raw.canonicalSlug}`],
@@ -476,6 +476,7 @@ export async function runIsolatedP3FactorFactoryContractProof({
     formula: 'clip((prem_bps - rolling_mean(prem_bps, 48)) / max(rolling_std(prem_bps, 48), 1.0), -6.0, 6.0)',
     lookbackHours: 48,
     variable: 'p3_e2e_prem_z48',
+    hypothesis: 'In this synthetic test, premium deviations from the 48h mean predict basis reversion.',
   }, 'cand_pending', 'b');
   const { factor: fFail, version: fvFail } = syntheticCandidate({
     canonicalSlug: 'p3_e2e_synth_cand_falsified',
@@ -484,6 +485,7 @@ export async function runIsolatedP3FactorFactoryContractProof({
     formula: 'clip(rolling_mean(funding_bar * 1e4, 16) - rolling_mean(funding_bar * 1e4, 64), -50.0, 50.0)',
     lookbackHours: 64,
     variable: 'p3_e2e_fund_vel_16_64',
+    hypothesis: 'In this synthetic test, the difference between 16h and 64h funding means predicts carry returns.',
     clipBps: [-50, 50],
   }, 'cand_falsified', 'c');
   await research.apply('RegisterFactor', fPass);
