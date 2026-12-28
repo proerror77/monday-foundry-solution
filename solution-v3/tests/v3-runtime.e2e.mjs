@@ -997,6 +997,51 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
   }
 });
 
+// Run before the isolation suites tear down the shared Compose project.
+test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
+  const f = syntheticReplay('binance_usdm');
+  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
+  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
+  const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
+  await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
+  await research.apply('CreateStudy', f.studyPayload);
+  await research.apply('RegisterValidationSplit', f.split);
+  await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
+  await research.apply('RequestCexReplay', f.request);
+  assert.equal((await inspect()).status, 'pending');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await advance(research, 'Planning');
+  await advance(research, 'AwaitingPlanApproval');
+  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
+  await advance(evaluator, 'Executing');
+  const ready = await inspect();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.requestJson, f.request.requestJson);
+  assert.equal(ready.requestSha256, f.result.requestSha256);
+  const reviewId = 'gov:review:synthetic-cex-pickup';
+  await evaluator.apply('OpenOperationalReview', {
+    reviewId, target: f.study, priority: 'P0', reason: 'Check the replay input after approval.',
+  });
+  assert.equal((await inspect()).status, 'blocked');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await evaluator.apply('AdvanceOperationalReview', {
+    review: { type: 'OperationalReview', id: reviewId }, toStatus: 'dismissed',
+  });
+  assert.deepEqual(await inspect(), ready);
+  await research.apply('RecordCexReplayResult', f.result);
+  const written = await studyRow();
+  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
+  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
+  await research.apply('RecordCexReplayResult', f.result);
+  assert.equal((await studyRow()).revision, written.revision);
+  await assert.rejects(research.apply('RecordCexReplayResult', {
+    ...f.result, receiptJson: JSON.stringify(f.failure),
+  }), err => err.status === 409);
+  assert.deepEqual(await inspect(), {
+    ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
+  });
+});
+
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
   const { NBA_V3_STUDIES, buildOagPayloadsFromBacktestReport } = await import('../../research-pipeline/paper_engine/nba_oag_research_sync.mjs');
   const { buildProtectedWindowBoundaryPayload } = await import('../../research-pipeline/v3-rsi/protected-window-boundary.mjs');
@@ -3246,48 +3291,4 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     rmSync(p3Backups, { recursive: true, force: true });
   }
-});
-
-test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
-  const f = syntheticReplay('binance_usdm');
-  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
-  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
-  const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
-  await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
-  await research.apply('CreateStudy', f.studyPayload);
-  await research.apply('RegisterValidationSplit', f.split);
-  await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
-  await research.apply('RequestCexReplay', f.request);
-  assert.equal((await inspect()).status, 'pending');
-  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
-  await advance(research, 'Planning');
-  await advance(research, 'AwaitingPlanApproval');
-  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
-  await advance(evaluator, 'Executing');
-  const ready = await inspect();
-  assert.equal(ready.status, 'ready');
-  assert.equal(ready.requestJson, f.request.requestJson);
-  assert.equal(ready.requestSha256, f.result.requestSha256);
-  const reviewId = 'gov:review:synthetic-cex-pickup';
-  await evaluator.apply('OpenOperationalReview', {
-    reviewId, target: f.study, priority: 'P0', reason: 'Check the replay input after approval.',
-  });
-  assert.equal((await inspect()).status, 'blocked');
-  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
-  await evaluator.apply('AdvanceOperationalReview', {
-    review: { type: 'OperationalReview', id: reviewId }, toStatus: 'dismissed',
-  });
-  assert.deepEqual(await inspect(), ready);
-  await research.apply('RecordCexReplayResult', f.result);
-  const written = await studyRow();
-  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
-  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
-  await research.apply('RecordCexReplayResult', f.result);
-  assert.equal((await studyRow()).revision, written.revision);
-  await assert.rejects(research.apply('RecordCexReplayResult', {
-    ...f.result, receiptJson: JSON.stringify(f.failure),
-  }), err => err.status === 409);
-  assert.deepEqual(await inspect(), {
-    ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
-  });
 });
