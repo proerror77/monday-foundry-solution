@@ -57,6 +57,47 @@ test('the real November sequence: the untouched claim is refused, then recorded 
   assert.deepEqual(contradictions.map(e => e.ref.id), ['oi-fast-trend-nov']);
 });
 
+test('R28 bybit-linear day-level exposure covers warmup and July 31 context, leaves August 31+ untouched, and isolates binance-usdm', async () => {
+  const bybit = { type: 'Market', id: 'bybit-linear' };
+  const bybitRange = (firstDay, lastDay) => ({ market: bybit, firstDay, lastDay });
+
+  const warmup = await runner.call('MarketDayReport', bybitRange('2026-06-01', '2026-06-07'));
+  assert.equal(warmup.untouched, false);
+  assert.deepEqual(warmup.days, { untouched: 0, reserved: 0, exposed: 7 });
+
+  const jul31 = await runner.call('MarketDayReport', bybitRange('2026-07-31', '2026-07-31'));
+  assert.equal(jul31.untouched, false);
+  assert.deepEqual(jul31.days, { untouched: 0, reserved: 0, exposed: 1 });
+
+  await plan('bybit-warmup-again');
+  await assert.rejects(
+    runner.apply('ClaimUntouchedHoldout', { id: 'bybit-warmup-claim', title: 'Bybit warmup again', study: study('bybit-warmup-again'), ...bybitRange('2026-06-01', '2026-06-07'), statement: 'untouched' }),
+    refused(409, /already exposed or are reserved/));
+  await assert.rejects(
+    runner.apply('ClaimUntouchedHoldout', { id: 'bybit-jul31-claim', title: 'Bybit July 31 again', study: study('bybit-warmup-again'), ...bybitRange('2026-07-31', '2026-07-31'), statement: 'untouched' }),
+    refused(409, /already exposed or are reserved/));
+
+  const aug31 = await runner.call('MarketDayReport', bybitRange('2026-08-31', '2026-08-31'));
+  assert.equal(aug31.untouched, true);
+  assert.deepEqual(aug31.days, { untouched: 1, reserved: 0, exposed: 0 });
+
+  const sepHoldout = await runner.call('MarketDayReport', bybitRange('2026-09-01', '2026-09-30'));
+  assert.equal(sepHoldout.untouched, true);
+  assert.deepEqual(sepHoldout.days, { untouched: 30, reserved: 0, exposed: 0 });
+
+  const binanceJun = await runner.call('MarketDayReport', range('2026-06-01', '2026-06-07'));
+  assert.equal(binanceJun.untouched, true);
+  assert.deepEqual(binanceJun.days, { untouched: 7, reserved: 0, exposed: 0 });
+
+  const binanceJul31 = await runner.call('MarketDayReport', range('2026-07-31', '2026-07-31'));
+  assert.equal(binanceJul31.untouched, true);
+  assert.deepEqual(binanceJul31.days, { untouched: 1, reserved: 0, exposed: 0 });
+
+  const bybitNov = await runner.call('MarketDayReport', bybitRange('2026-11-01', '2026-11-30'));
+  assert.equal(bybitNov.untouched, true);
+  assert.deepEqual(bybitNov.days, { untouched: 30, reserved: 0, exposed: 0 });
+});
+
 test('relations can be walked from a hypothesis to the evidence behind it', async () => {
   const hypothesis = { type: 'Hypothesis', id: 'long-liquidation-cascade-short' };
   const findings = await operator.linked(hypothesis, 'findings', 'Finding');

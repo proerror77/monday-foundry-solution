@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { environment } from '../../scripts/environment.mjs';
-import { importStudies } from '../../scripts/import-studies.mjs';
+import { evidence, importStudies } from '../../scripts/import-studies.mjs';
 import { collectAndSyncDomains } from '../integrations/domain-sync.mjs';
 import {
   applyV1Migration, diffMigrationPlan, exportV1Ledger, planV1ToV2Migration,
@@ -22,6 +22,10 @@ holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p4-mig-backups-'));
 const v1Env = environment('monday-foundry-v1-p4-mig-e2e', 3394, { backups });
 const v2Env = environment('monday-foundry-v2-p4-mig-e2e', 3393, { backups });
+
+const expectedStudyCount = evidence.studies.length + 1;
+const expectedHoldoutClaimCount = evidence.studies.reduce((n, s) => n + (s.disputedClaims?.length ?? 0), 0) + 2;
+const expectedMarketCount = new Set([evidence.market, ...(evidence.markets ?? [])].filter(Boolean).map(m => m.id)).size;
 
 let v1Operator, v2Operator, v2Research, v2Evaluator, v2Data, v2StratOps, v2Portfolio, v2Risk, v2Trading;
 let preCutoverBackup;
@@ -89,8 +93,9 @@ test('pre-migration proven V1 backup + cryptographic export + deterministic dry-
     backup: preCutoverBackup,
   });
   assert.equal(verifyV1ExportIntegrity(v1Snapshot).ok, true);
-  assert.equal(v1Snapshot.counts.Study, 3);
-  assert.equal(v1Snapshot.counts.HoldoutClaim, 3);
+  assert.equal(v1Snapshot.counts.Market, expectedMarketCount);
+  assert.equal(v1Snapshot.counts.Study, expectedStudyCount);
+  assert.equal(v1Snapshot.counts.HoldoutClaim, expectedHoldoutClaimCount);
   const emptyJanMonth = v1Snapshot.objects.MarketMonth.find(m => m.id === 'binance-usdm:2027-01');
   assert.ok(emptyJanMonth, 'V1 export includes the empty MarketMonth left by WithdrawHoldoutClaim');
   assert.deepEqual(emptyJanMonth.properties.exposedDays, []);
@@ -99,7 +104,7 @@ test('pre-migration proven V1 backup + cryptographic export + deterministic dry-
   assert.ok(v1Snapshot.counts.Finding >= 6);
 
   migrationPlan = planV1ToV2Migration(v1Snapshot);
-  assert.equal(migrationPlan.v2Counts.Study, 3);
+  assert.equal(migrationPlan.v2Counts.Study, expectedStudyCount);
   assert.equal(migrationPlan.v2Counts.Evidence, v1Snapshot.counts.Evidence);
   assert.equal(migrationPlan.v2Counts.Finding, v1Snapshot.counts.Finding);
   const emptyMonthSplit = migrationPlan.ops.find(op => op.objectType === 'ValidationSplit' && op.objectId === 'v1:month-holdout:binance-usdm:2027-01');
@@ -143,15 +148,45 @@ test('apply V1 -> V2 migration, verify 100% count/hash/link/state-log/marking pa
   assert.equal(verification.datasetHashesVerified, v1Snapshot.counts.Dataset);
   assert.equal(verification.markingsVerified, v1Snapshot.counts.Finding);
   assert.equal(verification.linksVerified, migrationPlan.totalLinks);
-  assert.equal(verification.stateLogsVerified, 3);
+  assert.equal(verification.stateLogsVerified, expectedStudyCount);
   assert.equal(verification.markingIsolationVerified, true);
-  assert.equal(verification.studyStateLogCount, 3);
+  assert.equal(verification.studyStateLogCount, expectedStudyCount);
 
   // Verify specific mapped lifecycle states in V2 Study & StudyStateLog.
   const studyMap = new Map((await v2Operator.query({ type: 'Study', limit: 100 })).items.map(s => [s.ref.id, s.properties.state]));
   assert.equal(studyMap.get('oi-fast-trend'), 'Stopped');
   assert.equal(studyMap.get('oi-vol-sequence'), 'Concluded');
+  assert.equal(studyMap.get('r28-item212-nonsealed-factor-factory'), 'Concluded');
   assert.equal(studyMap.get('p4-rehearsal-planned'), 'Planning');
+
+  // Verify V2 migrated day-level exposure coverage for bybit-linear (warmup 2026-06-01..07, July 31 context, August 1..30) and market isolation.
+  const v2ExposureItems = [];
+  for (let cursor; ;) {
+    const page = await v2Operator.query({ type: 'DataExposureRecord', limit: 100, cursor });
+    v2ExposureItems.push(...page.items);
+    if (!(cursor = page.cursor)) break;
+  }
+  const v2Exposures = new Map(v2ExposureItems.map(item => [item.ref.id, item]));
+  assert.equal(v2Exposures.size, migrationPlan.v2Counts.DataExposureRecord);
+  const v2BybitWarmup = v2Exposures.get('r28-item212-warmup');
+  assert.ok(v2BybitWarmup, 'V2 preserves r28-item212-warmup exposure');
+  assert.equal(v2BybitWarmup.properties.rangeFrom, '2026-06-01T00:00:00.000Z');
+  assert.equal(v2BybitWarmup.properties.rangeTo, '2026-06-07T23:59:59.999Z');
+  const v2BybitJul31Context = v2Exposures.get('r28-item212-inner-dev-context');
+  assert.ok(v2BybitJul31Context, 'V2 preserves r28-item212-inner-dev-context exposure');
+  assert.equal(v2BybitJul31Context.properties.rangeFrom, '2026-07-31T00:00:00.000Z');
+  assert.equal(v2BybitJul31Context.properties.rangeTo, '2026-07-31T23:59:59.999Z');
+  const v2BybitJun = v2Exposures.get('v1:month-exposure:bybit-linear:2026-06');
+  assert.ok(v2BybitJun, 'V2 preserves bybit-linear June MarketMonth exposure');
+  assert.deepEqual(JSON.parse(v2BybitJun.properties.purpose).exposedDays.slice(0, 7), [1, 2, 3, 4, 5, 6, 7]);
+  const v2BybitJul = v2Exposures.get('v1:month-exposure:bybit-linear:2026-07');
+  assert.ok(v2BybitJul, 'V2 preserves bybit-linear July MarketMonth exposure');
+  assert.ok(JSON.parse(v2BybitJul.properties.purpose).exposedDays.includes(31));
+  const v2BybitAug = v2Exposures.get('v1:month-exposure:bybit-linear:2026-08');
+  assert.ok(v2BybitAug, 'V2 preserves bybit-linear August MarketMonth exposure');
+  assert.equal(JSON.parse(v2BybitAug.properties.purpose).exposedDays.includes(31), false);
+  assert.equal(v2Exposures.get('v1:month-exposure:binance-usdm:2026-06'), undefined);
+  assert.equal(v2Exposures.get('v1:month-exposure:bybit-linear:2026-11'), undefined);
 
   // Re-running migration a SECOND time is 100% idempotent: zero new creates, zero new links, zero new StudyStateLog rows!
   const diffBeforeSecond = await diffMigrationPlan(v2Operator, migrationPlan);
@@ -169,7 +204,7 @@ test('apply V1 -> V2 migration, verify 100% count/hash/link/state-log/marking pa
     evaluatorClient: v2Evaluator,
   });
   assert.equal(verifyAfterSecond.ok, true);
-  assert.equal(verifyAfterSecond.studyStateLogCount, 3, 'idempotent rerun creates zero duplicate StudyStateLog entries');
+  assert.equal(verifyAfterSecond.studyStateLogCount, expectedStudyCount, 'idempotent rerun creates zero duplicate StudyStateLog entries');
 
   // F-06b: Runbook Step D -> E (migrate:v1 apply + sync:domains -> migrate:v1 verify --check-isolation) MUST pass!
   const T1 = '2026-12-07T02:00:00.000Z';
@@ -211,7 +246,7 @@ test('verified rollback rehearsal restores isolated V1 stack via --backup-file a
     boundary: 'out_of_boundary_diagnostic',
     state: 'planned',
   });
-  assert.equal((await v1Operator.query({ type: 'Study', limit: 100 })).items.length, 4);
+  assert.equal((await v1Operator.query({ type: 'Study', limit: 100 })).items.length, expectedStudyCount + 1);
 
   const rollbackWithExpected = await rehearseBackupRollback(v1Env, {
     backupFile: preCutoverBackup.file,
