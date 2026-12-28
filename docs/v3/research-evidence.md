@@ -1,0 +1,41 @@
+# 研究证据复核
+
+研究员和 ResearchAgent 可以从单个业务编号开始复核。两项查询都使用当前调用者的权限。
+它们不改写历史记录，不生成评估凭证，也不授权交易。
+
+## 已核验的决策还能用于下一轮研究吗？
+
+调用 `InspectResearchDecision({decisionId})`。
+
+- `recordedState` 保留历史状态。`approvalRelease` 是审批时的发布摘要，缺失时省略。它不能证明事后核验使用的规则版本。
+- 查询沿 `DecisionLog.observationRef` 读取观测，核对反向的 `decisionId`，再调用 `EvaluateResearchDecisionOutcome`。
+- `currentVerified` 表示当前观测与评估证据通过核验。有效的负面证据可以得到 `refuted`。
+- `feedbackEligible` 还要求当前时点的研究反馈白名单包含同一决策和观测。这里只判断证据资格，不表示下一轮已采纳。
+
+历史状态可能是 `verified`，但 Paper 盈亏无法证明研究假设。
+此时两个布尔值均为假，原因是 `unlinked_paper_or_trading_pnl_rejected`。
+
+## 这份报告支持什么用途？
+
+调用 `InspectEvaluationReport({reportId})`。先看 `kind` 与 `declaredRole`，再核对 `feedbackEligible` 和 `reason`。
+
+| kind | 判断依据 | 允许用于研究反馈 |
+| --- | --- | --- |
+| train / inner_dev | 同一课题下可读、已冻结的对应切分 | 还需通过当前时点的数据边界、成本、重述和反馈筛选 |
+| validation | 同一课题的冻结验证切分 | 否。无法单凭该角色区分滚动验证与独立选择 |
+| diagnostic | 已知 NBA 冲击摘要协议，无切分 | 否 |
+| sealed_attestation | 公开声明含独立评估角色、策略引用和封存摘要，无切分 | 否。查询不打开封存数据，也不验证签名 |
+| unclassified | 证据不可读、不完整或冲突 | 否 |
+
+角色只反映报告声明。缺失和受限记录统一返回 `unavailable`。查询不输出指标、评估正文或盲测行。
+做历史时点的研究检索时，使用 `ListEligibleResearchFeedback({asOf})`。
+
+## 可执行验收
+
+```sh
+node --test --test-name-pattern='P0 Research Feedback Closed Loop|Historical verification survives|Evaluation purpose never' solution-v3/tests/handlers-and-runtime-v3.test.mjs
+npm run test:e2e
+```
+
+第一步覆盖历史 Paper、无效关联、受限记录和合规的内部开发证据。
+第二步在隔离引擎里以研究员身份复核 Funding R1，并检查研究员与操作员都无法通过该查询读出封存报告。

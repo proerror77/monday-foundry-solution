@@ -224,6 +224,38 @@ export const EMBED_TEXT_LOCAL_DEFINITION = {
 
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   replayInspection,
+  {
+    apiName: 'InspectResearchDecision',
+    description: '按决策编号对照历史状态与审批发布摘要、当前观测核验结果及当前研究反馈资格。仅返回结论和原因代码。',
+    parameters: { type: 'object', additionalProperties: false, required: ['decisionId'], properties: { decisionId: key } },
+    returns: {
+      type: 'object', additionalProperties: false, required: ['status', 'feedbackEligible', 'currentVerified', 'reason'],
+      properties: {
+        status: { type: 'string', enum: ['available', 'unavailable'] },
+        recordedState: text, approvalRelease: sha256, currentVerified: { type: 'boolean' },
+        assessment: { type: 'string', enum: ['supported', 'refuted', 'insufficient'] },
+        feedbackEligible: { type: 'boolean' }, reason: text,
+      },
+    },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
+  },
+  {
+    apiName: 'InspectEvaluationReport',
+    description: '按报告编号核对冻结切分和申报角色，区分评估用途与当前研究反馈资格。禁止据此推断晋升授权。',
+    parameters: { type: 'object', additionalProperties: false, required: ['reportId'], properties: { reportId: key } },
+    returns: {
+      type: 'object', additionalProperties: false, required: ['status', 'kind', 'feedbackEligible', 'reason'],
+      properties: {
+        status: { type: 'string', enum: ['available', 'unavailable'] },
+        kind: { type: 'string', enum: ['train', 'inner_dev', 'validation', 'diagnostic', 'sealed_attestation', 'unclassified'] },
+        declaredRole: { type: 'string', enum: ['independent-evaluator', 'research-agent', 'unknown'] },
+        feedbackEligible: { type: 'boolean' }, reason: text,
+      },
+    },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
+  },
   EMBED_TEXT_LOCAL_DEFINITION,
   {
     apiName: 'ReadV3DomainSource',

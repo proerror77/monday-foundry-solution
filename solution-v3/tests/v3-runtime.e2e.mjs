@@ -399,7 +399,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.14.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.15.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -909,6 +909,17 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
   });
   assert.equal(proof.ontology, 'MondayV3 3.10.0');
   assert.equal(proof.schema, 'monday.v3.p0_feedback_loop_proof.v2');
+  // The P0 proof dates its synthetic observation five seconds ahead for ordering.
+  const inspectR1 = () => research.call('InspectResearchDecision', { decisionId: proof.objectIds.decisionLogs.fundingR1 });
+  let review = await inspectR1();
+  for (let retry = 0; retry < 6 && review.reason === 'pit_observation:future_observedAt_after_as_of'; retry++) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    review = await inspectR1();
+  }
+  assert.equal(review.recordedState, 'verified');
+  assert.equal(review.currentVerified, true, review.reason);
+  const reportUse = await research.call('InspectEvaluationReport', { reportId: proof.objectIds.evaluationReports.fundingR1InnerDevWinner });
+  assert.equal(reportUse.kind, 'inner_dev');
   assert.equal(proof.historicalFacts.strategyBStatus.admittedRealResearchWins, 0);
   assert.equal(proof.newGovernedReplayConfig.preFixedUnguidedConfig.hypothesisAxis, 'cost_decision_rule');
   assert.equal(proof.unguidedBaselineComparison.unguided.hypothesisAxis, 'cost_decision_rule');
@@ -1164,6 +1175,10 @@ test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic 
   // Confirm privileged operator CAN actually read those synthetic marked rows (proving the MAC precondition!)
   const opVisibleSealed = (await operator.query({ type: 'EvaluationReport', where: { reportId: 'src:eval:e2e-t1-synthetic-sealed' }, limit: 5 })).items;
   assert.equal(opVisibleSealed.length, 1, 'Operator must be cleared to see synthetic SEALED_HOLDOUT row');
+  for (const client of [research, operator]) {
+    const masked = await client.call('InspectEvaluationReport', { reportId: 'src:eval:e2e-t1-synthetic-sealed' });
+    assert.deepEqual(masked, { status: 'unavailable', kind: 'unclassified', reason: 'not_available', feedbackEligible: false });
+  }
 
   // Now run clean unmarked writes as BOTH privileged `operator` AND `independent-evaluator` -> ALL MUST SUCCEED with ZERO MAC taint!
   await operator.apply('CreateLearningDirective', {
@@ -3209,7 +3224,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.14.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.15.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3218,7 +3233,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.14.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.15.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');

@@ -1,7 +1,7 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
-import { inspectCexReplay } from './guards.mjs';
+import { inspectCexReplay, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -3167,8 +3167,109 @@ async function collectPitPermittedFactorLineagePoolQuery(
   return { permittedFactors, permittedFactoryRunById, containmentAudit };
 }
 
+// Both inspectors run on the caller's live, unmarked view, including for a
+// privileged evaluator. Use the same view for point lookups and for feedback.
+function evidenceReader(objects) {
+  const ids = { EvaluationReport: 'reportId', ValidationSplit: 'splitId', LearningDirective: 'directiveId' };
+  const query = async spec => {
+    if (!Object.hasOwn(ids, spec.type)) return objects.query(spec);
+    const page = await objects.query({ ...spec, filter: UNMARKED_SQL_FILTER_GUARD });
+    return { ...page, items: page.items.filter(({ properties: p }) =>
+      !hasRestrictedMarkingQuery(p) && !p.markings?.length && !p.dataClassification?.compartments?.length
+      && ['PUBLIC', 'INTERNAL'].includes(p.dataClassification?.sensitivity)) };
+  };
+  return {
+    query,
+    async read({ type, id }) {
+      if (!Object.hasOwn(ids, type)) return objects.read({ type, id });
+      const page = await query({ type, where: { [ids[type]]: id }, limit: 1 });
+      return page.items.find(row => row.ref.id === id);
+    },
+  };
+}
+
+function currentResearchFeedback(objects) {
+  const now = Date.now();
+  return collectPermittedResearchFeedbackQuery(objects, { asOfMs: now, wallNowMs: now });
+}
+
+async function inspectResearchDecision({ decisionId }, context) {
+  const objects = evidenceReader(context.objects);
+  const decision = await tryRead(objects, { type: 'DecisionLog', id: decisionId });
+  const d = decision?.properties;
+  const blocked = { currentVerified: false, feedbackEligible: false };
+  if (!d || hasRestrictedMarkingQuery(d)) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const base = {
+    ...blocked, status: 'available', recordedState: d.state,
+    ...(SHA256_RE_QUERY.test(d.release ?? '') ? { approvalRelease: d.release } : {}),
+  };
+  if (!d.observationRef) return { ...base, reason: 'missing_observation_ref' };
+  const observation = await tryRead(objects, { type: 'DecisionObservation', id: d.observationRef });
+  const o = observation?.properties;
+  if (!o || hasRestrictedMarkingQuery(o)) return { ...base, reason: 'observation_unavailable' };
+  if (o.decisionId !== decisionId) return { ...base, reason: 'observation_decision_mismatch' };
+  if (d.decisionDomain === 'trading_pnl' || d.mandateRef) return { ...base, reason: 'non_research_decision' };
+
+  // Discard text, identifiers, and metrics from the internal evaluation.
+  const verdict = await queries.EvaluateResearchDecisionOutcome({ decision, observation }, { objects });
+  if (!verdict.verified) return { ...base, assessment: verdict.assessment, reason: verdict.code };
+  const observed = resolvePitTimestampKnowledgeQuery('DecisionObservation', o, Date.now());
+  if (!observed.ok) return { ...base, reason: 'pit_observation:' + observed.reason };
+  const feedback = await currentResearchFeedback(objects);
+  const report = await evaluateReportPurpose(o.evaluationReportRef, objects, feedback);
+  if (!report.feedbackEligible) return { ...base, reason: report.reason };
+  const eligible = feedback.eligibleDecisions.some(entry =>
+    entry.decisionId === decisionId && entry.observationId === d.observationRef);
+  return {
+    ...base, currentVerified: true, assessment: verdict.assessment, feedbackEligible: eligible,
+    reason: eligible ? 'eligible' : feedback.rejectedDecisions.find(r => r.decisionId === decisionId)?.reason ?? 'not_recalled',
+  };
+}
+
+async function inspectEvaluationReport({ reportId }, context) {
+  return evaluateReportPurpose(reportId, evidenceReader(context.objects));
+}
+
+async function evaluateReportPurpose(reportId, objects, collected) {
+  const report = await objects.read({ type: 'EvaluationReport', id: reportId });
+  const p = report?.properties;
+  const blocked = { kind: 'unclassified', feedbackEligible: false };
+  if (!p) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const declaredRole = ['research-agent', 'independent-evaluator'].includes(p.evaluatorRole) ? p.evaluatorRole : 'unknown';
+  const base = { ...blocked, status: 'available', declaredRole };
+  if (declaredRole === 'unknown') return { ...base, reason: 'unknown_evaluator_role' };
+  if (!p.studyRef) return { ...base, reason: 'missing_study_ref' };
+  if (p.sealedEvaluationHash) {
+    // A public attestation is evidence of a statement only. Never open a sealed split.
+    if (declaredRole !== 'independent-evaluator' || !p.programRef || p.splitRef || !SHA256_RE_QUERY.test(p.sealedEvaluationHash)) {
+      return { ...base, reason: 'ambiguous_attestation' };
+    }
+    return { ...base, kind: 'sealed_attestation', reason: 'attestation_only' };
+  }
+  if (!p.splitRef) {
+    return p.protocolVersion === 'monday.nba_shock_oag_summary.v1'
+      ? { ...base, kind: 'diagnostic', reason: 'summary_only' }
+      : { ...base, reason: 'missing_split_ref' };
+  }
+  const split = await objects.read({ type: 'ValidationSplit', id: p.splitRef });
+  const sp = split?.properties;
+  if (!sp) return { ...base, reason: 'split_unavailable' };
+  if (sp.studyRef !== p.studyRef) return { ...base, reason: 'split_study_mismatch' };
+  if (sp.frozen !== true) return { ...base, reason: 'split_not_frozen' };
+  if (sp.role === 'validation') return { ...base, kind: 'validation', reason: 'validation_only' };
+  if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(sp.role)) return { ...base, reason: 'non_feedback_split' };
+  const feedback = collected ?? await currentResearchFeedback(objects);
+  const eligible = feedback.eligibleReportById.has(reportId);
+  return {
+    ...base, kind: sp.role, feedbackEligible: eligible,
+    reason: eligible ? 'eligible' : feedback.rejectedReports.find(r => r.reportId === reportId)?.reason ?? 'not_recalled',
+  };
+}
+
 export const queries = {
   InspectCexReplay: inspectCexReplay,
+  InspectResearchDecision: inspectResearchDecision,
+  InspectEvaluationReport: inspectEvaluationReport,
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),

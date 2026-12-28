@@ -4351,7 +4351,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:clean-r1:innerdev': {
-      reportId: 'src:eval:clean-r1:innerdev',
+      reportId: 'src:eval:clean-r1:innerdev', evaluatorRole: 'research-agent',
       studyRef: 'gov:study:clean-r1',
       splitRef: 'gov:split:clean-r1:inner-dev',
       conclusion: 'meets_objectives',
@@ -4441,6 +4441,15 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     lesson: 'Maker H5 beat 5bp hurdle on unsealed inner_dev.',
     appliesWhen: 'cross_arb_carry unsealed inner_dev',
   }, gLoop.context('independent-evaluator'));
+
+  const inspection = await queries.InspectResearchDecision({ decisionId: 'dec:research-r1' }, gLoop);
+  assert.equal(inspection.recordedState, 'verified');
+  assert.equal(inspection.currentVerified, true, inspection.reason);
+  assert.equal(inspection.assessment, 'supported');
+  assert.equal(inspection.feedbackEligible, true, inspection.reason);
+  assert.deepEqual(await queries.InspectEvaluationReport({ reportId: 'src:eval:clean-r1:innerdev' }, gLoop), {
+    status: 'available', kind: 'inner_dev', declaredRole: 'research-agent', feedbackEligible: true, reason: 'eligible',
+  });
 
   // === 5. Pre-Recall & Pre-Statistics Containment Gate + Mandatory Negative Invariance Proof ===
   const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
@@ -12497,4 +12506,60 @@ pq.write_table(pa.Table.from_pylist([
   } finally {
     rmSync(retryTmpDir, { recursive: true, force: true });
   }
+});
+
+test('Historical verification survives a rejected paper recheck, missing references and mismatched observations', async () => {
+  const { handlers } = register();
+  const inspect = handlers.get('InspectResearchDecision');
+  const d = {
+    id: 'dec:old', decisionKind: 'ResearchDecisionLoop', state: 'verified',
+    release: 'f'.repeat(64), observationRef: 'obs:paper',
+  };
+  const o = { decisionId: d.id, id: d.observationRef, mandateRef: 'paper', metrics: { netPnl: 12 } };
+  const run = (decision, observation) => inspect({ decisionId: d.id }, mockGraph({
+    'DecisionLog:dec:old': decision,
+    ...(observation ? { 'DecisionObservation:obs:paper': observation } : {}),
+  }));
+  assert.deepEqual(await run(d, o), {
+    status: 'available', recordedState: 'verified', approvalRelease: d.release, currentVerified: false,
+    feedbackEligible: false, assessment: 'insufficient', reason: 'unlinked_paper_or_trading_pnl_rejected',
+  });
+  assert.equal((await run({ ...d, observationRef: undefined }, o)).reason, 'missing_observation_ref');
+  assert.equal((await run(d)).reason, 'observation_unavailable');
+  assert.equal((await run(d, { ...o, decisionId: 'dec:other' })).reason, 'observation_decision_mismatch');
+  assert.equal((await run(d, { decisionId: d.id, observationDomain: 'research_evaluation' })).reason,
+    'study_linkage_missing_or_mismatch');
+  assert.equal((await inspect({ decisionId: 'missing' }, mockGraph())).status, 'unavailable');
+});
+
+test('Evaluation purpose never derives independence from a conclusion or a role and never reads marked rows', async () => {
+  const inspect = register().handlers.get('InspectEvaluationReport');
+  const info = { dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [], studyRef: 's' };
+  const base = {
+    ...info, reportId: 'e', evaluatorRole: 'independent-evaluator', conclusion: 'meets_objectives',
+    metrics: { grossReturnBps: 500 }, title: 'do not echo',
+  };
+  const run = async (changes = {}, split = {}) => {
+    const g = mockGraph({
+      'EvaluationReport:e': { ...base, ...changes },
+      'ValidationSplit:v': { ...info, splitId: 'v', frozen: true, role: 'validation', ...split },
+    });
+    const result = await inspect({ reportId: 'e' }, g);
+    assert.equal(result.feedbackEligible, false);
+    assert.doesNotMatch(JSON.stringify(result), /500|do not echo|SEALED_HOLDOUT/);
+    assert.deepEqual(g.markedRowsRead, []);
+    return result;
+  };
+  assert.equal((await run()).kind, 'unclassified');
+  assert.equal((await run({ splitRef: 'v' })).kind, 'validation');
+  assert.equal((await run({ splitRef: 'v' }, { studyRef: 't' })).reason, 'split_study_mismatch');
+  assert.equal((await run({ splitRef: 'v' }, { role: 'train', frozen: false })).reason, 'split_not_frozen');
+  assert.equal((await run({ splitRef: 'v' }, { role: 'train' })).kind, 'train');
+  assert.equal((await run({ protocolVersion: 'monday.nba_shock_oag_summary.v1' })).kind, 'diagnostic');
+  const attestation = { programRef: 'p', sealedEvaluationHash: 'a'.repeat(64) };
+  assert.equal((await run(attestation)).kind, 'sealed_attestation');
+  assert.equal((await run({ ...attestation, evaluatorRole: 'research-agent' })).kind, 'unclassified');
+  assert.equal((await run({ ...attestation, splitRef: 'v' })).kind, 'unclassified');
+  assert.equal((await run({ markings: ['SEALED_HOLDOUT'] })).status, 'unavailable');
+  assert.equal((await run({ splitRef: 'v' }, { markings: ['FOLD_VALIDATION'] })).reason, 'split_unavailable');
 });
