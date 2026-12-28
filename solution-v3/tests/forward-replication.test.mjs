@@ -328,3 +328,38 @@ test('both arms must fit in the request envelope after adding the SHA-256 and th
   const tooLarge = { ...x.precommit, guidedJson, replicationSplitId: x.precommit.replicationSplitId + 'x' };
   assert.equal(await guards.CanPrecommitForwardReplication(tooLarge, x.research), false);
 });
+
+test('the outcome audit must be distinct from every input, permit and receipt on both write and read', async t => {
+  const x = await experiment(t);
+  await x.commit(); await x.collect(); await x.request(); await x.verify();
+  for (const [i, r] of x.requests.entries()) {
+    await x.apply('ApproveResearchRun', r.approval, x.operator);
+    const receipt = JSON.parse(r.result.receiptJson);
+    if (i === 3) receipt.realizedPnlUsd = '1';
+    await x.apply('RecordCexReplayResult', { ...r.result, receiptJson: JSON.stringify(receipt) });
+  }
+  const result = await x.status();
+  const attest = { run: x.freeze.run, receiptDigest: result.receiptDigest, auditDigest: digestReplay('new outcome audit') };
+  const reserved = new Set([result.receiptDigest, result.replicationDigest, result.forwardReviewDigest,
+    result.forwardAuditDigest, x.precommit.selectionDigest, x.prop(x.studies[0].studyId).forwardDigest]);
+  for (const r of x.requests) {
+    const row = x.prop(r.approval.run.id);
+    const receipt = JSON.parse(row.receiptJson);
+    for (const d of [row.engineSha256, row.requestSha256, row.tapeSha256, row.forwardPermitSha256,
+      row.formulaDigest, row.planDigest, row.receiptSha256, receipt.hostReceiptSha256,
+      receipt.bboTraceSha256, receipt.executionEventsSha256, receipt.ledgerCheckpointDigest]) reserved.add(d);
+  }
+  for (const auditDigest of reserved) {
+    assert.match(auditDigest, /^[a-f0-9]{64}$/);
+    assert.equal(await guards.CanAttestResearchReplication({ ...attest, auditDigest }, x.evaluator), false, auditDigest);
+  }
+  await x.apply('AttestResearchReplication', attest, x.evaluator);
+  assert.equal((await x.status()).verdict, 'refuted');
+  const anchor = x.prop(x.freeze.run.id);
+  for (const digest of reserved) {
+    anchor.replicationAuditDigest = digest;
+    const tampered = await x.status();
+    assert.equal(tampered.verdict, 'inconclusive');
+    assert.equal(tampered.reason, 'attestation_mismatch');
+  }
+});

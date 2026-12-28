@@ -1,5 +1,5 @@
 // Four precommitted research experiments, never a trading authorization or an input to search.
-import { matchesForwardRecipe, readForwardDesign, validForwardReview } from './forward-replication.mjs';
+import { distinctForwardOutcomeAudit, matchesForwardRecipe, readForwardDesign, validForwardReview } from './forward-replication.mjs';
 import { cexReplayActor, replayHash } from './cex-replay.mjs';
 import { canonicalJsonBoundary, sha256HexBoundary } from './protected-window-boundary.mjs';
 import {
@@ -207,9 +207,11 @@ async function replicationEvidence(objects, run) {
   if (plan.mode === 'synthetic') return gap('synthetic_only');
   view.receiptDigest = replicationHash({ protocol: plan.digest,
     ...(plan.forward ? { forwardReviewDigest: anchor.forwardReviewDigest } : {}), receipts: trials.map(t => t.receiptSha256) });
-  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors };
+  const validAudit = digest => replayHash(digest)
+    && (!plan.forward || distinctForwardOutcomeAudit(plan, results, view.receiptDigest, digest));
+  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors, validAudit };
   if (actors.has(anchor.replicationEvaluator) || anchor.replicationReceiptDigest !== view.receiptDigest
-      || !replayHash(anchor.replicationAuditDigest) || anchor.replicationAuditDigest === view.forwardAuditDigest) return gap('attestation_mismatch');
+      || !validAudit(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
   const positive = [view.firstNetLiftUsd, view.laterNetLiftUsd].every(n => replicationUnits(n) > 0n);
   return { view: { ...view, verdict: positive ? 'supported' : 'refuted',
     reason: 'reviewed_net_lift', auditDigest: anchor.replicationAuditDigest } };
@@ -230,9 +232,9 @@ export const canAttestReplication = async ({ run, receiptDigest, auditDigest }, 
   if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
       || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
       || !replayHash(auditDigest) || !replayHash(receiptDigest) || auditDigest === receiptDigest) return false;
-  const { view, actors } = await replicationEvidence(ctx.objects, run);
+  const { view, actors, validAudit } = await replicationEvidence(ctx.objects, run);
   return view.reason === 'independent_review_required' && receiptDigest === view.receiptDigest
-    && auditDigest !== view.forwardAuditDigest
+    && validAudit(auditDigest)
     && !actors.has(cexReplayActor(ctx.principal));
 };
 

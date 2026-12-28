@@ -18489,9 +18489,11 @@ async function replicationEvidence(objects, run) {
   if (plan.mode === 'synthetic') return gap('synthetic_only');
   view.receiptDigest = replicationHash({ protocol: plan.digest,
     ...(plan.forward ? { forwardReviewDigest: anchor.forwardReviewDigest } : {}), receipts: trials.map(t => t.receiptSha256) });
-  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors };
+  const validAudit = digest => replayHash(digest)
+    && (!plan.forward || distinctForwardOutcomeAudit(plan, results, view.receiptDigest, digest));
+  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors, validAudit };
   if (actors.has(anchor.replicationEvaluator) || anchor.replicationReceiptDigest !== view.receiptDigest
-      || !replayHash(anchor.replicationAuditDigest) || anchor.replicationAuditDigest === view.forwardAuditDigest) return gap('attestation_mismatch');
+      || !validAudit(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
   const positive = [view.firstNetLiftUsd, view.laterNetLiftUsd].every(n => replicationUnits(n) > 0n);
   return { view: { ...view, verdict: positive ? 'supported' : 'refuted',
     reason: 'reviewed_net_lift', auditDigest: anchor.replicationAuditDigest } };
@@ -18512,9 +18514,9 @@ const canAttestReplication = async ({ run, receiptDigest, auditDigest }, ctx) =>
   if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
       || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
       || !replayHash(auditDigest) || !replayHash(receiptDigest) || auditDigest === receiptDigest) return false;
-  const { view, actors } = await replicationEvidence(ctx.objects, run);
+  const { view, actors, validAudit } = await replicationEvidence(ctx.objects, run);
   return view.reason === 'independent_review_required' && receiptDigest === view.receiptDigest
-    && auditDigest !== view.forwardAuditDigest
+    && validAudit(auditDigest)
     && !actors.has(cexReplayActor(ctx.principal));
 };
 
@@ -18703,6 +18705,20 @@ function forwardSplitAllowed(p, s) {
     && s.markings?.length === 0 && s.dataClassification?.compartments?.length === 0);
 }
 
+function forwardInputDigests(plan) {
+  return new Set([plan.digest, plan.forward.patch.forwardDigest, plan.forward.input.selectionDigest,
+    ...plan.forward.rows.map(r => r.properties.screeningSpecDigest),
+    ...plan.trials.flatMap(t => [t.engineSha256, t.requestSha256, t.tapeSha256, t.planDigest, t.formulaDigest])]);
+}
+
+// An outcome audit is a separate artifact. Check the same exclusions on submission and every verdict read.
+function distinctForwardOutcomeAudit(plan, results, receiptDigest, auditDigest) {
+  if (receiptDigest === auditDigest || forwardInputDigests(plan).has(auditDigest)) return false;
+  return plan.trials.every((t, i) => ![t.forwardAuditDigest, t.forwardReviewDigest, t.forwardPermitSha256,
+    t.receiptSha256, results[i].hostReceiptSha256, results[i].bboTraceSha256, results[i].executionEventsSha256,
+    results[i].ledgerCheckpointDigest].includes(auditDigest));
+}
+
 // Only digests cross the Ontology boundary. The independently keyed offline verifier
 // validates each detached permit against the executable and the exact request bytes.
 function reviewedInputs(plan, reviewer, reviewedAt, auditDigest, permits) {
@@ -18711,8 +18727,7 @@ function reviewedInputs(plan, reviewer, reviewedAt, auditDigest, permits) {
       || new Set(permits.map(p => p.permitSha256)).size !== 4
       || !(replayKnownMs(plan.trials[0].replicationFrozenAt) <= replayKnownMs(reviewedAt)
         && replayKnownMs(reviewedAt) <= Date.now())) return null;
-  const reserved = new Set([plan.digest, plan.forward.patch.forwardDigest, plan.forward.input.selectionDigest,
-    ...plan.trials.flatMap(t => [t.engineSha256, t.requestSha256, t.tapeSha256])]);
+  const reserved = forwardInputDigests(plan);
   if (reserved.has(auditDigest)) return null;
   const files = plan.trials.map(t => permits.find(p => p.runId === t.runId));
   if (files.some(p => !p || p.permitSha256 === auditDigest || reserved.has(p.permitSha256))) return null;

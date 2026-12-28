@@ -178,6 +178,20 @@ export function forwardSplitAllowed(p, s) {
     && s.markings?.length === 0 && s.dataClassification?.compartments?.length === 0);
 }
 
+function forwardInputDigests(plan) {
+  return new Set([plan.digest, plan.forward.patch.forwardDigest, plan.forward.input.selectionDigest,
+    ...plan.forward.rows.map(r => r.properties.screeningSpecDigest),
+    ...plan.trials.flatMap(t => [t.engineSha256, t.requestSha256, t.tapeSha256, t.planDigest, t.formulaDigest])]);
+}
+
+// An outcome audit is a separate artifact. Check the same exclusions on submission and every verdict read.
+export function distinctForwardOutcomeAudit(plan, results, receiptDigest, auditDigest) {
+  if (receiptDigest === auditDigest || forwardInputDigests(plan).has(auditDigest)) return false;
+  return plan.trials.every((t, i) => ![t.forwardAuditDigest, t.forwardReviewDigest, t.forwardPermitSha256,
+    t.receiptSha256, results[i].hostReceiptSha256, results[i].bboTraceSha256, results[i].executionEventsSha256,
+    results[i].ledgerCheckpointDigest].includes(auditDigest));
+}
+
 // Only digests cross the Ontology boundary. The independently keyed offline verifier
 // validates each detached permit against the executable and the exact request bytes.
 function reviewedInputs(plan, reviewer, reviewedAt, auditDigest, permits) {
@@ -186,8 +200,7 @@ function reviewedInputs(plan, reviewer, reviewedAt, auditDigest, permits) {
       || new Set(permits.map(p => p.permitSha256)).size !== 4
       || !(replayKnownMs(plan.trials[0].replicationFrozenAt) <= replayKnownMs(reviewedAt)
         && replayKnownMs(reviewedAt) <= Date.now())) return null;
-  const reserved = new Set([plan.digest, plan.forward.patch.forwardDigest, plan.forward.input.selectionDigest,
-    ...plan.trials.flatMap(t => [t.engineSha256, t.requestSha256, t.tapeSha256])]);
+  const reserved = forwardInputDigests(plan);
   if (reserved.has(auditDigest)) return null;
   const files = plan.trials.map(t => permits.find(p => p.runId === t.runId));
   if (files.some(p => !p || p.permitSha256 === auditDigest || reserved.has(p.permitSha256))) return null;
