@@ -44,7 +44,7 @@ export function syntheticReplay(venue = 'bybit_linear') {
   const receipt = {
     ...base, state: 'completed', hostReceiptSha256: digestReplay('synthetic receipt'),
     frameCount: 3, eventCount: 6, orderCount: 2, fillCount: 1, cancelCount: 1,
-    minEventTsUs: payload.fromUs, maxEventTsUs: payload.toUs - 1000,
+    minEventTsUs: payload.fromUs, maxEventTsUs: payload.fromUs + 2_000_000,
     bboTraceSha256: digestReplay('bbo'), executionEventsSha256: digestReplay('events'),
     ledgerCheckpointDigest: digestReplay('ledger'),
     cashBalanceUsd: '99.95', realizedPnlUsd: '-0.04', totalFeesUsd: '0.01', positionQty: '0',

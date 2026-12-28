@@ -218,13 +218,16 @@ test('explicit failure is final and cannot carry metrics, arbitrary text or a su
     { ...f.receipt, engineSha256: '0'.repeat(64) }, { ...f.receipt, requestSha256: '1'.repeat(64) },
     { ...f.receipt, maxEventTsUs: f.payload.toUs }, { ...f.receipt, frameCount: 100001 },
     { ...f.receipt, minEventTsUs: f.payload.fromUs + 1 }, { ...f.receipt, maxEventTsUs: f.payload.toUs - 1 },
+    { ...f.receipt, frameCount: 1 }, { ...f.receipt, maxEventTsUs: f.payload.fromUs + 60_001_000 },
     { ...f.receipt, eventCount: f.receipt.frameCount - 1 }, { ...f.receipt, eventCount: 100001 },
     { ...f.receipt, totalFeesUsd: '-0.0000000000000000000000000001' },
     { ...f.receipt, cashBalanceUsd: '79228162514264337593543950336' }, { ...f.receipt, realizedPnlUsd: 10 },
     { ...f.receipt, status: 'approved' }, { ...f.failure, failureCode: 'arbitrary_error' }, { ...f.failure, fillCount: 2 },
   ]) assert.equal(await guards.CanRecordCexReplayResult({ ...f.result, receiptJson: JSON.stringify(receipt) }, f.ctx), false);
   assert.equal(await guards.CanRecordCexReplayResult({
-    ...f.result, receiptJson: JSON.stringify({ ...f.receipt, eventCount: f.receipt.frameCount, totalFeesUsd: '0' }),
+    ...f.result, receiptJson: JSON.stringify({
+      ...f.receipt, maxEventTsUs: f.payload.fromUs + 60_000_000, eventCount: f.receipt.frameCount, totalFeesUsd: '0',
+    }),
   }, f.ctx), true);
   const failure = { ...f.result, receiptJson: JSON.stringify(f.failure) };
   await f.apply('RecordCexReplayResult', failure);

@@ -3494,6 +3494,7 @@ const CEX_REPLAY_RESULT_BASE = ['schema', 'state', 'requestSha256', 'engineSha25
 const CEX_REPLAY_TRACES = ['hostReceiptSha256', 'bboTraceSha256', 'executionEventsSha256', 'ledgerCheckpointDigest'];
 const CEX_REPLAY_COUNTS = ['frameCount', 'eventCount', 'orderCount', 'fillCount', 'cancelCount'];
 const CEX_REPLAY_BALANCES = ['cashBalanceUsd', 'realizedPnlUsd', 'totalFeesUsd', 'positionQty'];
+const CEX_REPLAY_SILENCE_MS = 30_000;
 
 function compactReplayObject(raw, limit) {
   if (typeof raw !== 'string' || raw.length > limit || !/^[ -~]+$/.test(raw)) return null;
@@ -3522,7 +3523,7 @@ function parseCexReplayRequest(raw) {
       || !Number.isSafeInteger(r.fromUs) || !Number.isSafeInteger(r.toUs) || r.fromUs % 1000 || r.toUs % 1000
       || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000 || r.toUs > 1_788_134_400_000_000
       || !Number.isInteger(r.intervalMs) || r.intervalMs < 1 || r.intervalMs > 86_400_000
-      || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > 30_000
+      || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > CEX_REPLAY_SILENCE_MS
       || !Number.isFinite(r.threshold) || r.threshold < 0 || typeof r.formula !== 'object') return null;
   if (!CEX_REPLAY_AMOUNTS.every(k => typeof r[k] === 'string' && /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/.test(r[k]) && /[1-9]/.test(r[k]))
       || replayUnits(r.maxOrderNotionalUsd) > replayUnits(r.initialCashUsd)
@@ -3553,6 +3554,7 @@ function parseCexReplayResult(raw, req, requestSha256, engineSha256) {
       || (r.totalFeesUsd.startsWith('-') && /[1-9]/.test(r.totalFeesUsd))
       || !Number.isSafeInteger(r.minEventTsUs) || !Number.isSafeInteger(r.maxEventTsUs)
       || r.minEventTsUs % 1000 || r.maxEventTsUs % 1000
+      || r.maxEventTsUs - r.minEventTsUs > (r.frameCount - 1) * CEX_REPLAY_SILENCE_MS * 1000
       || r.minEventTsUs < req.fromUs || r.minEventTsUs > r.maxEventTsUs || r.maxEventTsUs >= req.toUs) return null;
   return r;
 }
