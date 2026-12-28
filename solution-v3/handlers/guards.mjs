@@ -2,7 +2,7 @@
 // Zero external I/O, zero hot-path side effects.
 import { canAttestReplication, canFreezeReplication, replicationBudgetMode, replicationMode, replicationPrincipal } from './replication.mjs';
 import {
-  canPrecommitForward, canVerifyForward, forwardSplitAllowed, matchesForwardRecipe, readForwardDesign, reviewedForwardRun,
+  canPrecommitForward, canVerifyForward, forwardSplitAllowed, forwardSplitConflict, matchesForwardRecipe, readForwardDesign, reviewedForwardRun,
 } from './forward-replication.mjs';
 import { FORWARD_REQUEST_SCHEMA, CEX_REPLAY_FAMILIES, cexReplayActor, parseCexReplayRequest, parseCexReplayResult, replayHash } from './cex-replay.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
@@ -844,7 +844,13 @@ export const inspectTrial = async (runId, p, objects, snapshot) => {
 export const inspectCexReplay = async ({ runId }, context) => {
   if (!replayUser(context, 'RequestCexReplay')) return { runId, status: 'blocked' };
   const row = await tryRead(context.objects, { type: 'ResearchRun', id: runId });
-  return inspectTrial(runId, row?.properties, context.objects);
+  const p = row?.properties;
+  // The worker uses this same public gate for preview, recheck, result writes and terminal retries.
+  if (p && p.requestedBy !== cexReplayActor(context.principal)) {
+    const req = parseCexReplayRequest(p.requestJson);
+    if (!req || req.schema === FORWARD_REQUEST_SCHEMA) return { runId, status: 'blocked' };
+  }
+  return inspectTrial(runId, p, context.objects);
 };
 
 export const compareTrials = async ({ studyId }, context) => {
@@ -1203,11 +1209,6 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!replayUser(context, 'RecordCexReplayResult') || run?.type !== 'ResearchRun') return false;
       const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
-      // A role change must not let the reviewer or approver submit the worker's receipt, including retries.
-      if (current.forwardPermitSha256) {
-        const row = await tryRead(context.objects, run);
-        if (row?.properties.requestedBy !== cexReplayActor(context.principal)) return false;
-      }
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256, current.forwardPermitSha256));
     },
@@ -1383,12 +1384,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
         // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
-        const [allSplits, allStudies] = await Promise.all([
-          queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
-          queryAll(objects, { type: 'Study' }),
-        ]);
+        const [allSplits, allStudies] = await Promise.all([replaySplits(objects), forwardStudyRows(objects)]);
+        if (!allSplits || !allStudies) return false;
         const studyFamilyById = new Map();
         for (const st of allStudies) {
+          if (forwardSplitConflict(st.properties, [splitId], input)) return false;
           const id = st.ref?.id ?? st.properties?.studyId;
           if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
         }

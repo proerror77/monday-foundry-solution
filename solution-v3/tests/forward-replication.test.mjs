@@ -363,3 +363,110 @@ test('the outcome audit must be distinct from every input, permit and receipt on
     assert.equal(tampered.reason, 'attestation_mismatch');
   }
 });
+
+test('public forward pickup only serves the requester across identity changes and terminal reads', async t => {
+  const x = await experiment(t);
+  await x.commit(); await x.collect(); await x.request(); await x.verify();
+  for (const [i, r] of x.requests.slice(0, 2).entries()) {
+    const runId = r.approval.run.id;
+    const denied = async () => {
+      for (const ctx of [x.operator, x.evaluator, ...['usr:operator', 'usr:reviewer', 'usr:other'].map(id => x.client('research-agent', id))]) {
+        assert.deepEqual(await queries.InspectCexReplay({ runId }, ctx), { runId, status: 'blocked' });
+      }
+    };
+    await denied();
+    await x.apply('ApproveResearchRun', r.approval, x.operator);
+    assert.equal((await x.inspect(r)).status, 'ready');
+    await denied();
+    assert.equal((await x.inspect(r)).requestJson, r.request.requestJson);
+    const failure = { schema: 'monday.cex_replay.result.v1', state: 'failed', failureCode: 'host_failed',
+      requestSha256: r.approval.requestSha256, engineSha256: r.approval.engineSha256, forwardPermitSha256: r.permit.permitSha256 };
+    const result = i ? { ...r.approval, receiptJson: JSON.stringify(failure) } : r.result;
+    await x.apply('RecordCexReplayResult', result);
+    await denied();
+    assert.equal((await x.inspect(r)).receiptJson, result.receiptJson);
+    assert.equal(await guards.CanRecordCexReplayResult(result, x.research), true);
+  }
+  assert.equal((await queries.InspectResearchReplication({ runId: x.freeze.run.id }, x.evaluator)).reason, 'failed_arm');
+});
+
+for (const venue of ['binance_usdm', 'bybit_linear']) {
+  test('uncollected forward split IDs are reserved globally across both periods for ' + venue, async t => {
+    const x = await experiment(t);
+    await x.commit();
+    const next = forwardFixture(begin + 3 * 86_400_000);
+    const { boundary, studyPayload: { datasetFamily } } = syntheticReplay(venue);
+    const directiveId = 'gov:dir:second-latency';
+    if (venue !== 'binance_usdm') {
+      const p = boundary.validationSplitProperties;
+      x.create({ type: 'ValidationSplit', id: p.splitId }, p);
+    }
+    await x.apply('CreateLearningDirective', { ...next.directive, directiveId, scope: datasetFamily });
+    const ids = next.studies.map(s => s.studyId + '-other');
+    for (const [i, study] of next.studies.entries()) {
+      const studyId = ids[i];
+      await x.apply('CreateStudy', { ...study, datasetFamily, studyId, addressedDirectiveRefs: [directiveId],
+        ...(i ? { parentStudyRef: ids[0] } : {}) });
+      for (const toState of ['Planning', 'AwaitingPlanApproval', 'Executing']) {
+        await x.apply('AdvanceStudyState', { study: { type: 'Study', id: studyId }, toState }, toState === 'Executing' ? x.evaluator : x.research);
+      }
+    }
+    const precommit = (splitId = 'gov:split:third', replicationSplitId = 'gov:split:fourth') => {
+      const rekey = recipe => JSON.stringify({ ...JSON.parse(recipe), venue, splitId, studyId: ids[0] });
+      return { ...next.precommit, study: { type: 'Study', id: ids[0] }, replicationStudyId: ids[1], directiveId,
+        controlJson: rekey(next.precommit.controlJson), guidedJson: rekey(next.precommit.guidedJson), replicationSplitId };
+    };
+    assert.equal(await guards.CanPrecommitForwardReplication(precommit(), x.research), true);
+    for (const { splitId } of x.splits) {
+      assert.equal(await guards.CanPrecommitForwardReplication(precommit(splitId), x.research), false);
+      assert.equal(await guards.CanPrecommitForwardReplication(precommit(undefined, splitId), x.research), false);
+    }
+    await x.apply('PrecommitForwardReplication', precommit());
+    await x.collect(); await x.request(); await x.verify();
+    await x.apply('ApproveResearchRun', x.requests[0].approval, x.operator);
+    assert.equal((await x.inspect()).status, 'ready');
+  });
+}
+
+test('historical replay keeps the existing research pickup and terminal read policy', async t => {
+  const x = await experiment(t);
+  const f = syntheticReplay('binance_usdm');
+  await x.apply('CreateStudy', f.studyPayload);
+  await x.apply('RegisterValidationSplit', f.split);
+  for (const toState of ['Planning', 'AwaitingPlanApproval', 'Executing']) {
+    await x.apply('AdvanceStudyState', { study: f.study, toState }, toState === 'Executing' ? x.evaluator : x.research);
+  }
+  await x.apply('RequestCexReplay', f.request);
+  await x.apply('ApproveResearchRun', f.approval, x.operator);
+  const other = x.client('research-agent', 'usr:other');
+  const inspect = () => queries.InspectCexReplay({ runId: f.run.id }, other);
+  assert.equal((await inspect()).requestJson, f.request.requestJson);
+  await x.apply('RecordCexReplayResult', f.result, other);
+  assert.equal((await inspect()).receiptJson, f.result.receiptJson);
+});
+
+test('ordinary split creation respects reserved keys while protected facts can still be registered', async t => {
+  const x = await experiment(t);
+  await x.commit();
+  for (const venue of ['binance_usdm', 'bybit_linear']) {
+    const { studyPayload, split, boundary } = syntheticReplay(venue);
+    if (venue !== 'binance_usdm') {
+      const p = boundary.validationSplitProperties;
+      x.create({ type: 'ValidationSplit', id: p.splitId }, p);
+    }
+    await x.apply('CreateStudy', studyPayload);
+    for (const role of ['train', 'inner_dev', 'validation']) {
+      assert.equal(await guards.CanRegisterValidationSplit({ ...split, role }, x.research), true);
+      for (const { splitId } of x.splits) {
+        assert.equal(await guards.CanRegisterValidationSplit({ ...split, role, splitId }, x.research), false);
+      }
+    }
+    for (const { splitId } of x.splits) {
+      const holdout = { ...split, splitId, role: 'holdout' };
+      assert.equal(await guards.CanRegisterValidationSplit(holdout, x.evaluator), true);
+      assert.equal(await guards.CanRegisterValidationSplit({ ...holdout, role: 'sealed_holdout', markings: ['SEALED_HOLDOUT'],
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }, x.evaluator), true);
+    }
+  }
+  await x.collect();
+});

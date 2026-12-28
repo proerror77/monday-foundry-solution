@@ -4678,7 +4678,13 @@ const inspectTrial = async (runId, p, objects, snapshot) => {
 const inspectCexReplay = async ({ runId }, context) => {
   if (!replayUser(context, 'RequestCexReplay')) return { runId, status: 'blocked' };
   const row = await tryReadGuard(context.objects, { type: 'ResearchRun', id: runId });
-  return inspectTrial(runId, row?.properties, context.objects);
+  const p = row?.properties;
+  // The worker uses this same public gate for preview, recheck, result writes and terminal retries.
+  if (p && p.requestedBy !== cexReplayActor(context.principal)) {
+    const req = parseCexReplayRequest(p.requestJson);
+    if (!req || req.schema === FORWARD_REQUEST_SCHEMA) return { runId, status: 'blocked' };
+  }
+  return inspectTrial(runId, p, context.objects);
 };
 
 const compareTrials = async ({ studyId }, context) => {
@@ -5037,11 +5043,6 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!replayUser(context, 'RecordCexReplayResult') || run?.type !== 'ResearchRun') return false;
       const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
-      // A role change must not let the reviewer or approver submit the worker's receipt, including retries.
-      if (current.forwardPermitSha256) {
-        const row = await tryReadGuard(context.objects, run);
-        if (row?.properties.requestedBy !== cexReplayActor(context.principal)) return false;
-      }
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256, current.forwardPermitSha256));
     },
@@ -5217,12 +5218,11 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
         // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
-        const [allSplits, allStudies] = await Promise.all([
-          queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
-          queryAllGuard(objects, { type: 'Study' }),
-        ]);
+        const [allSplits, allStudies] = await Promise.all([replaySplits(objects), forwardStudyRows(objects)]);
+        if (!allSplits || !allStudies) return false;
         const studyFamilyById = new Map();
         for (const st of allStudies) {
+          if (forwardSplitConflict(st.properties, [splitId], input)) return false;
           const id = st.ref?.id ?? st.properties?.studyId;
           if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
         }
@@ -18603,6 +18603,19 @@ function forwardWindowsClear(pair, family, splits, reserving) {
   return !splits.some(({ properties: s }) => !ids.includes(s.splitId) && tapes.has(s.evidenceDigest));
 }
 
+// ValidationSplit keys are global. Both studies carry the reservation before either tape exists.
+// Only the named study may register its own reserved key, and only for its original role.
+function forwardSplitConflict(study, keys, registration) {
+  if (!study?.forwardDigest) return false;
+  let plan;
+  try { plan = JSON.parse(study.forwardPlanJson); } catch { return true; }
+  const control = parseForwardRecipe(plan?.controlJson);
+  if (!control || !plan.replicationStudyId || !plan.replicationSplitId) return true;
+  const conflict = (id, owner) => keys.includes(id)
+    && (!registration || registration.studyRef !== owner || registration.role !== plan.splitRole);
+  return conflict(control.splitId, control.studyId) || conflict(plan.replicationSplitId, plan.replicationStudyId);
+}
+
 async function forwardDesign(objects, input, splits, actor, committedAt, reserving) {
   if (input?.study?.type !== 'Study' || !actor || !splits) return null;
   const rows = [];
@@ -18629,10 +18642,12 @@ async function forwardDesign(objects, input, splits, actor, committedAt, reservi
       || forwardExample.test([actor, input.directiveId, ...pair.windows.map(w => w.splitId)].join(' '))
       || !forwardWindowsClear(pair, first.datasetFamily, splits, reserving)) return null;
   // Do not reserve multiple treatments for one period and choose a winner after observation.
+  const reservedKeys = pair.windows.map(w => w.splitId);
   const others = await forwardStudyRows(objects);
   if (!others || others.some(({ properties: other }) => {
-    if (!other.forwardDigest || !sameForwardFamily(other.datasetFamily, first.datasetFamily)
-        || [first.studyId, later.studyId].includes(other.studyId)) return false;
+    if (!other.forwardDigest || [first.studyId, later.studyId].includes(other.studyId)) return false;
+    if (reserving && forwardSplitConflict(other, reservedKeys)) return true;
+    if (!sameForwardFamily(other.datasetFamily, first.datasetFamily)) return false;
     const range = forwardRange({ rangeFrom: other.periodFrom, rangeTo: other.periodTo });
     return !(range.fromUs < range.toUs) || pair.windows.some(w => !forwardGap(range, w));
   })) return null;

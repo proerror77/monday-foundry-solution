@@ -76,6 +76,19 @@ function forwardWindowsClear(pair, family, splits, reserving) {
   return !splits.some(({ properties: s }) => !ids.includes(s.splitId) && tapes.has(s.evidenceDigest));
 }
 
+// ValidationSplit keys are global. Both studies carry the reservation before either tape exists.
+// Only the named study may register its own reserved key, and only for its original role.
+export function forwardSplitConflict(study, keys, registration) {
+  if (!study?.forwardDigest) return false;
+  let plan;
+  try { plan = JSON.parse(study.forwardPlanJson); } catch { return true; }
+  const control = parseForwardRecipe(plan?.controlJson);
+  if (!control || !plan.replicationStudyId || !plan.replicationSplitId) return true;
+  const conflict = (id, owner) => keys.includes(id)
+    && (!registration || registration.studyRef !== owner || registration.role !== plan.splitRole);
+  return conflict(control.splitId, control.studyId) || conflict(plan.replicationSplitId, plan.replicationStudyId);
+}
+
 async function forwardDesign(objects, input, splits, actor, committedAt, reserving) {
   if (input?.study?.type !== 'Study' || !actor || !splits) return null;
   const rows = [];
@@ -102,10 +115,12 @@ async function forwardDesign(objects, input, splits, actor, committedAt, reservi
       || forwardExample.test([actor, input.directiveId, ...pair.windows.map(w => w.splitId)].join(' '))
       || !forwardWindowsClear(pair, first.datasetFamily, splits, reserving)) return null;
   // Do not reserve multiple treatments for one period and choose a winner after observation.
+  const reservedKeys = pair.windows.map(w => w.splitId);
   const others = await forwardStudyRows(objects);
   if (!others || others.some(({ properties: other }) => {
-    if (!other.forwardDigest || !sameForwardFamily(other.datasetFamily, first.datasetFamily)
-        || [first.studyId, later.studyId].includes(other.studyId)) return false;
+    if (!other.forwardDigest || [first.studyId, later.studyId].includes(other.studyId)) return false;
+    if (reserving && forwardSplitConflict(other, reservedKeys)) return true;
+    if (!sameForwardFamily(other.datasetFamily, first.datasetFamily)) return false;
     const range = forwardRange({ rangeFrom: other.periodFrom, rangeTo: other.periodTo });
     return !(range.fromUs < range.toUs) || pair.windows.some(w => !forwardGap(range, w));
   })) return null;

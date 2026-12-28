@@ -341,6 +341,24 @@ test('preflight rejects wrong channel, invalid or extra fields, duplicate keys a
   assert.equal(submissions.length, 0);
 });
 
+test('a blocked forward pickup stops preview and execution before launch on either authorization read', async t => {
+  afterWindows(t);
+  for (const dryRun of [true, false]) {
+    for (const deniedRead of [1, 2]) {
+      const { run, client, view, marker, submissions, evidenceDir } = forwardSetup(t);
+      const inspect = client.call;
+      let reads = 0;
+      client.call = async (...args) => ++reads === deniedRead ? { runId: view.runId, status: 'blocked' } : inspect(...args);
+      if (deniedRead === 1) assert.equal((await run({ dryRun })).status, 'blocked');
+      else await assert.rejects(run({ dryRun }), /authorization changed/);
+      assert.equal(reads, deniedRead);
+      assert(!existsSync(marker));
+      assert.equal(submissions.length, 0);
+      if (existsSync(evidenceDir)) assert.deepEqual(readdirSync(evidenceDir), []);
+    }
+  }
+});
+
 test('the second read rejects any changed input review or a replaced permit before launch', async t => {
   afterWindows(t);
   for (const field of ['replicationDigest', 'forwardAuditDigest', 'forwardPermitSha256', 'file']) {
