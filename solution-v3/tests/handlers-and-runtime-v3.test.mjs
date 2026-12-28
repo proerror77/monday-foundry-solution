@@ -4018,7 +4018,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   // 4. ListEligibleResearchDirectives & quarantine.mjs exclude 100% of contaminated directives/logs/windows
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:vip0-maker-discipline' }, {
     directiveId: 'gov:dir:vip0-maker-discipline',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'VIP0 maker discipline',
     scope: 'crypto_perps',
     summary: 'Prefer post-only maker or >=4h horizons to avoid fee dominance.',
@@ -4028,7 +4028,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261223t063011z' }, {
     directiveId: 'gov:dir:funding-outerloop-20261223t063011z',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Historical R1 leaked directive',
     scope: 'cross_arb_carry',
     summary: '较无引导对照组差值=-4.5bps',
@@ -4038,7 +4038,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261225t014602z' }, {
     directiveId: 'gov:dir:funding-outerloop-20261225t014602z',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Historical R4 leaked directive',
     scope: 'cross_arb_carry',
     summary: '独立盲测差值=-2.1bps',
@@ -4048,7 +4048,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:r3-derived' }, {
     directiveId: 'gov:dir:r3-derived',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Derived from contaminated R3 study',
     scope: 'cross_arb_carry',
     summary: 'Based on gov:study:funding-carry-outerloop-20261224t014550z',
