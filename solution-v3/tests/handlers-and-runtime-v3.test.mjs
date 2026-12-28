@@ -10279,6 +10279,34 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   assert.equal(latestAB.queryJson, latestBA.queryJson, 'Same-timestamp [vA,vB] vs [vB,vA] QueryFactorAssets JSON must be bit-for-bit identical');
 });
 
+test('P3 isolated driver submits two internally consistent FactorVersion contracts', async () => {
+  const { runIsolatedP3FactorFactoryContractProof } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
+  const g = mockGraph();
+  const versions = [];
+  const registered = new Error('stop before evaluation ingestion');
+  const client = role => ({
+    async apply(action, input) {
+      const ctx = { ...g.context(role), principal: { role, owner: role } };
+      if (action === 'RegisterFactor' || action === 'RegisterFactorVersion') {
+        assert.equal(await guards['Can' + action](input, ctx), true, input.factorVersionId ?? input.factorId);
+      }
+      await edits[action](input, ctx);
+      if (action === 'RegisterFactorVersion') {
+        versions.push(g.records.get(`FactorVersion:${input.factorVersionId}`).properties);
+        if (versions.length === 2) throw registered;
+      }
+    },
+  });
+  await assert.rejects(runIsolatedP3FactorFactoryContractProof({
+    evaluator: client('independent-evaluator'), research: client('research-agent'),
+  }), error => {
+    if (error !== registered) throw error;
+    return true;
+  });
+  assert.deepEqual(versions.map(v => v.inputColumns), [['premium'], ['funding_bar']]);
+  assert.deepEqual(versions.map(v => JSON.parse(v.horizonMappingJson).lookbackHours[0]), [48, 64]);
+});
+
 test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCandidateAdmission, hard no-auto-promotion, budget caps, monotonic denominator, PIT asOf, and UNMARKED_SQL_FILTER_GUARD zero-taint', async () => {
   const {
     R28_DATASET_FAMILY,
