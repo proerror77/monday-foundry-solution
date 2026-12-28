@@ -7050,6 +7050,29 @@ async function queryAllQuery(objects, spec, maxPages = 1000) {
   return items;
 }
 
+const PREDICTION_PRODUCT_KINDS_QUERY = ['prediction_outcome', 'event_contract'];
+
+async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) {
+  const unique = [...new Set(rawValues.filter((v) => v !== undefined && v !== null && String(v).trim() !== ''))];
+  if (!unique.length) return [];
+  const byId = new Map();
+  const fallback = [];
+  for (let i = 0; i < unique.length; i += 100) {
+    const values = unique.slice(i, i + 100);
+    const filter = { op: 'in', property, values };
+    const chunk = await queryAllQuery(objects, { ...extraSpec, type, filter });
+    for (const item of chunk) {
+      const id = item?.ref?.id;
+      if (id !== undefined && id !== null) {
+        if (!byId.has(id)) byId.set(id, item);
+      } else {
+        fallback.push(item);
+      }
+    }
+  }
+  return [...byId.values(), ...fallback];
+}
+
 function scenarioSafe(fn) {
   fn.scenarioEvaluation = true;
   return fn;
@@ -12380,13 +12403,21 @@ const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAllQuery(objects, { type: 'MarketRegime' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAllQuery(objects, { type: 'ExecutionVenue' }),
-      queryAllQuery(objects, { type: 'Underlying' }),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const predUnderlyingIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [markets, underlyings] = await Promise.all([
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds),
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUnderlyingIds),
+    ]);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -12649,14 +12680,19 @@ const queries = {
       return /prediction|nba|polymarket|kalshi/.test(s);
     };
 
-    const [directives, studies, programs, instruments, markets, regimes] = await Promise.all([
+    const [directives, studies, programs, instruments] = await Promise.all([
       queryAllQuery(objects, { type: 'LearningDirective' }),
       queryAllQuery(objects, { type: 'Study' }),
       queryAllQuery(objects, { type: 'PlaybookProgram' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'MarketRegime' }),
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -12841,48 +12877,94 @@ const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAllQuery(objects, { type: 'MarketRegime' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'ExecutionVenue' }),
-      queryAllQuery(objects, { type: 'Underlying' }),
-    ]);
-
     // Enforces gov:dir:nba-inplay-halftime-stern-taker-falsified without requiring Research RBAC on MarketIntelligenceAgent
     const scoreOnlyTakerBlocked = true;
+
+    let venues;
+    let instruments;
+    let underlyings;
+    let markets;
+    let regimes;
+    let targetUnderlyingIds = null;
+    let targetInstrumentIds = null;
+
+    if (input.opportunity) {
+      const [oppDoc, legs, allVenues] = await Promise.all([
+        objects.read(input.opportunity),
+        objects.follow(input.opportunity, 'legs'),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const legMarketIds = legs.map((leg) => leg.properties?.marketRef).filter(Boolean);
+      const legMarkets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
+      const legInstIds = legMarkets.map((m) => m.properties?.instrumentRef).filter(Boolean);
+      const legInsts = await queryAllByIn(objects, 'Instrument', 'instrumentId', legInstIds);
+      const uSet = new Set();
+      const iSet = new Set();
+      for (const inst of legInsts) {
+        const iId = inst.ref?.id ?? inst.properties?.instrumentId;
+        if (iId) iSet.add(iId);
+        if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
+      }
+      targetInstrumentIds = iSet;
+      if (!uSet.size && oppDoc?.properties?.opportunityId) {
+        targetUnderlyingIds = new Set();
+        underlyings = [];
+        instruments = legInsts;
+        markets = legMarkets;
+        regimes = [];
+      } else {
+        targetUnderlyingIds = uSet;
+        const uList = [...uSet];
+        const [uRows, uInsts] = await Promise.all([
+          queryAllByIn(objects, 'Underlying', 'underlyingId', uList),
+          queryAllByIn(objects, 'Instrument', 'underlyingRef', uList),
+        ]);
+        underlyings = uRows;
+        const instMap = new Map([...legInsts, ...uInsts].map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+        instruments = [...instMap.values()];
+        const instIds = [...instMap.keys()].filter(Boolean);
+        markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+        const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      }
+    } else if (input.underlying) {
+      const [uDoc, allVenues] = await Promise.all([
+        objects.read(input.underlying),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const uId = uDoc.ref?.id ?? uDoc.properties?.underlyingId;
+      targetUnderlyingIds = new Set([uId]);
+      underlyings = [uDoc];
+      instruments = uId ? await queryAllQuery(objects, { type: 'Instrument', where: { underlyingRef: uId } }) : [];
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    } else {
+      const [predInsts, allVenues] = await Promise.all([
+        queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      instruments = predInsts;
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      const uIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+      const [uRows, mktRows] = await Promise.all([
+        queryAllByIn(objects, 'Underlying', 'underlyingId', uIds),
+        queryAllByIn(objects, 'Market', 'instrumentRef', instIds),
+      ]);
+      underlyings = uRows;
+      markets = mktRows;
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
-
-    let targetUnderlyingIds = null;
-    let targetInstrumentIds = null;
-    if (input.opportunity) {
-      const oppDoc = await objects.read(input.opportunity);
-      const legs = await objects.follow(input.opportunity, 'legs');
-      const uSet = new Set();
-      const iSet = new Set();
-      for (const leg of legs) {
-        const mkt = marketById.get(leg.properties?.marketRef);
-        const inst = mkt ? instrumentById.get(mkt.properties?.instrumentRef) : null;
-        if (inst) {
-          const iId = inst.ref?.id ?? inst.properties?.instrumentId;
-          if (iId) iSet.add(iId);
-          if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
-        }
-      }
-      targetInstrumentIds = iSet;
-      if (!uSet.size && oppDoc?.properties?.opportunityId) {
-        targetUnderlyingIds = new Set();
-      } else {
-        targetUnderlyingIds = uSet;
-      }
-    } else if (input.underlying) {
-      const uDoc = await objects.read(input.underlying);
-      targetUnderlyingIds = new Set([uDoc.ref?.id ?? uDoc.properties?.underlyingId]);
-    }
 
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
@@ -15337,13 +15419,41 @@ const queries = {
       return feeRate * Math.pow(p * (1 - p), feeExp);
     };
 
-    const [underlyings, instruments, markets, regimes, venues] = await Promise.all([
-      queryAllQuery(objects, { type: 'Underlying' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'MarketRegime' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAllQuery(objects, { type: 'ExecutionVenue' }),
     ]);
+    const predInstIds = instruments
+      .filter((i) => !i.properties?.status || i.properties.status === 'trading')
+      .map((i) => i.ref?.id ?? i.properties?.instrumentId)
+      .filter(Boolean);
+    const predUIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [underlyings, markets] = await Promise.all([
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUIds),
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstIds),
+    ]);
+    const activeVenueIds = new Set(
+      venues
+        .filter((v) => {
+          const vp = v.properties ?? {};
+          if (vp.status && vp.status !== 'active') return false;
+          const vId = v.ref?.id ?? vp.venueId;
+          return String(vp.venueCode ?? vId ?? '').toLowerCase() === executionVenueCode;
+        })
+        .map((v) => v.ref?.id ?? v.properties?.venueId)
+        .filter(Boolean),
+    );
+    const matchingMarketIds = markets
+      .filter((m) => {
+        const mkp = m.properties ?? {};
+        if (mkp.status && mkp.status !== 'trading') return false;
+        const venueRef = mkp.venueRef;
+        if (activeVenueIds.size > 0) return activeVenueIds.has(venueRef);
+        return String(venueRef ?? '').toLowerCase() === executionVenueCode;
+      })
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -16817,12 +16927,14 @@ const queries = {
     const includeRejected = input.includeRejected !== false;
     const limit = Number.isFinite(input.limit) ? Math.min(Math.max(1, Math.floor(input.limit)), 200) : 50;
 
-    const [opportunities, legs, underlyings, markets] = await Promise.all([
-      queryAllQuery(objects, { type: 'Opportunity' }),
-      queryAllQuery(objects, { type: 'OpportunityLeg' }),
+    const [opportunities, underlyings] = await Promise.all([
+      queryAllQuery(objects, { type: 'Opportunity', where: { paradigm: 'prediction_parity', horizonKind: 'sub_second' } }),
       queryAllQuery(objects, { type: 'Underlying' }),
-      queryAllQuery(objects, { type: 'Market' }),
     ]);
+    const oppIds = opportunities.map((o) => o.properties?.opportunityId ?? o.ref?.id).filter(Boolean);
+    const legs = await queryAllByIn(objects, 'OpportunityLeg', 'opportunityRef', oppIds);
+    const legMarketIds = legs.map((lg) => lg.properties?.marketRef).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
 
     const legsByOppId = new Map();
     for (const leg of legs) {

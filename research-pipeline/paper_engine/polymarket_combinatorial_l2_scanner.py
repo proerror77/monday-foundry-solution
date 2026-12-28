@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
 import signal
+import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -572,16 +575,101 @@ def evaluate_implication_ladders(
     return results
 
 
-def http_get_json(url: str, timeout: float = 10.0) -> Any:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "monday-research-probe/1.0",
-            "Accept": "application/json",
-        },
+_SCANNER_TLS_CONTEXT = ssl.create_default_context()
+_SCANNER_HTTPS_LOCAL = threading.local()
+
+
+def _scanner_get_https_conn(host: str, port: int, timeout: float) -> http.client.HTTPSConnection:
+    pool: dict[tuple[str, int], http.client.HTTPSConnection] | None = getattr(
+        _SCANNER_HTTPS_LOCAL, "pool", None
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    if pool is None:
+        pool = {}
+        _SCANNER_HTTPS_LOCAL.pool = pool
+    key = (host, port)
+    conn = pool.get(key)
+    if conn is None:
+        conn = http.client.HTTPSConnection(
+            host, port, timeout=timeout, context=_SCANNER_TLS_CONTEXT
+        )
+        pool[key] = conn
+    else:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+    return conn
+
+
+def _scanner_drop_https_conn(host: str, port: int) -> None:
+    pool: dict[tuple[str, int], http.client.HTTPSConnection] | None = getattr(
+        _SCANNER_HTTPS_LOCAL, "pool", None
+    )
+    if pool is None:
+        return
+    conn = pool.pop((host, port), None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def http_get_json(url: str, timeout: float = 10.0) -> Any:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "monday-research-probe/1.0",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    host = parsed.hostname
+    port = parsed.port or 443
+    target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    headers = {
+        "User-Agent": "monday-research-probe/1.0",
+        "Accept": "application/json",
+        "Connection": "keep-alive",
+    }
+    for attempt in range(2):
+        conn = _scanner_get_https_conn(host, port, timeout)
+        try:
+            conn.request("GET", target, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+            reason = resp.reason
+            resp_headers = resp.headers
+            if resp.will_close:
+                _scanner_drop_https_conn(host, port)
+            if 200 <= status < 300:
+                return json.loads(body.decode("utf-8"))
+            raise urllib.error.HTTPError(url, status, reason, resp_headers, None)
+        except (
+            http.client.RemoteDisconnected,
+            http.client.BadStatusLine,
+            http.client.CannotSendRequest,
+            http.client.ResponseNotReady,
+            BrokenPipeError,
+            ConnectionResetError,
+        ) as exc:
+            _scanner_drop_https_conn(host, port)
+            if attempt == 0:
+                continue
+            raise urllib.error.URLError(exc) from exc
+        except urllib.error.HTTPError:
+            raise
+        except TimeoutError:
+            _scanner_drop_https_conn(host, port)
+            raise
+        except (OSError, http.client.HTTPException) as exc:
+            _scanner_drop_https_conn(host, port)
+            raise urllib.error.URLError(exc) from exc
 
 
 def fetch_clob_l2_book(
