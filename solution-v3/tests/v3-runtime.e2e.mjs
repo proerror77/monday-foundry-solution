@@ -3374,7 +3374,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   }
 });
 
-test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 17bce4a0 (3.18.0)->P4 upgrade', { timeout: 900_000 }, async () => {
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 8b38ebc5 (3.18.0)->P4 upgrade', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
     runIsolatedP4Gate1ContractProof,
@@ -3388,15 +3388,15 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     p4Env.reset({ quiet: true });
     await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Official in-place upgrade from actual mainline 17bce4a0 (3.18.0 + #189) -> P4 HEAD (42/42 restrictedFunctions 403 probes + pre/post parity across #180/#182/#185/#187/#188 + P4 independent bitemporal asOf)
+    // 1. Official in-place upgrade from actual mainline 8b38ebc5 (3.18.0 + #189/#190) -> P4 HEAD (42/42 restrictedFunctions 403 probes + pre/post parity across #180/#182/#185/#187/#188 + P4 independent bitemporal asOf)
     const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
       env: p4Env,
       project: p4Env.project,
       port: p4Env.port,
       unifiedClient,
     });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_17bce4a0_318_proof.v1');
-    assert.equal(upgradeProof.baselineCommit, '17bce4a07ef3db55add9f5938f884d676eff0ef6');
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_8b38ebc5_318_proof.v1');
+    assert.equal(upgradeProof.baselineCommit, '8b38ebc516fc7750f105e0d269d6b07fa25011aa');
     assert.equal(upgradeProof.baselineVersion, '3.18.0');
     assert.equal(upgradeProof.baselineDefinitionDigest, 'e44b8796d08a4d175f9868eca9b88462a1c4be96f60ced37869746ea30111cdd');
     assert.equal(upgradeProof.upgradedVersion, '3.18.0');

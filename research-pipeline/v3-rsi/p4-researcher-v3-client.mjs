@@ -2469,7 +2469,7 @@ export async function runIsolatedP4Gate1ContractProof({
 }
 
 /**
- * Official in-place upgrade proof from actual current origin/main (17bce4a0, MondayV3 3.18.0 + #189)
+ * Official in-place upgrade proof from actual current origin/main (8b38ebc5, MondayV3 3.18.0 + #189/#190)
  * -> P4 HEAD (3.18.0 + P4) on @mdn-foundry/engine 0.20.2 @ 759bfc8, proving 42/42 restrictedFunctions
  * RBAC enforcement (403 unauthorized / 200 authorized) and explicit PRE-UPGRADE vs POST-UPGRADE parity
  * across Research Lab (#180), CEX Replay & ResearchRun (#182/#187), Research Replication (#188),
@@ -2481,7 +2481,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
   project,
   port,
   unifiedClient,
-  baselineCommit = '17bce4a07ef3db55add9f5938f884d676eff0ef6',
+  baselineCommit = '8b38ebc516fc7750f105e0d269d6b07fa25011aa',
 }) {
   const {
     DEFAULT_V3_PACKAGE_DIR,
@@ -2528,16 +2528,16 @@ export async function runOfficialMainlineToP4UpgradeProof({
       basePkgParsed.digest,
       `Baseline ${baselineCommit} manifest definitionDigest must match mondayv3.package.json digest`,
     );
-    if (baselineCommit === '17bce4a07ef3db55add9f5938f884d676eff0ef6') {
+    if (baselineCommit === '8b38ebc516fc7750f105e0d269d6b07fa25011aa') {
       assert.equal(
         rawBaseManifest.definitionDigest,
         'e44b8796d08a4d175f9868eca9b88462a1c4be96f60ced37869746ea30111cdd',
-        'Baseline 17bce4a0 manifest definitionDigest must match exact mainline 3.18.0 digest',
+        'Baseline 8b38ebc5 manifest definitionDigest must match exact mainline 3.18.0 digest',
       );
     }
     const baselineDefinitionDigest = basePkgParsed.digest;
 
-    // Bind host's compiled implementation.mjs runtimeId while keeping 17bce4a0's exact 3.18.0 definition/roles/operations/automate
+    // Bind host's compiled implementation.mjs runtimeId while keeping 8b38ebc5's exact 3.18.0 definition/roles/operations/automate
     copyFileSync(resolve(DEFAULT_V3_PACKAGE_DIR, 'implementation.mjs'), join(baselinePkgDir, 'implementation.mjs'));
     const hostImplSha = createHash('sha256').update(readFileSync(join(baselinePkgDir, 'implementation.mjs'))).digest('hex');
     const baseManifest = { ...rawBaseManifest, implementation: { file: 'implementation.mjs', sha256: hostImplSha } };
@@ -2572,7 +2572,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const tokensFile = join(workDir, 'principal-tokens.json');
     writeFileSync(tokensFile, JSON.stringify(principalTokens, null, 2), 'utf8');
 
-    // 1. Pack & install actual mainline 17bce4a0 (MondayV3 3.18.0) onto MondayV3P4Upgrade
+    // 1. Pack & install actual mainline 8b38ebc5 (MondayV3 3.18.0) onto MondayV3P4Upgrade
     const packedBase = packApolloV3Release({
       outDir: baselinePackDir,
       packageDir: baselinePkgDir,
@@ -2617,7 +2617,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const evalClient = mk('independent-evaluator');
     const opClient = mk('operator');
 
-    // 1b. Seed real synthetic Study + ResearchRun on baseline 17bce4a0 (3.18.0) and record PRE-UPGRADE behavior!
+    // 1b. Seed real synthetic Study + ResearchRun on baseline 8b38ebc5 (3.18.0) and record PRE-UPGRADE behavior!
     const replayFixture = syntheticReplay('bybit_linear', false, 2);
     await evalClient.apply('RegisterProtectedWindowBoundary', replayFixture.boundary.actionInput);
     await resClient.apply('CreateStudy', replayFixture.studyPayload);
@@ -2680,7 +2680,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
       };
     };
 
-    const preUpgrade = await probeMainline318Surface('pre-upgrade-17bce4a0');
+    const preUpgrade = await probeMainline318Surface('pre-upgrade-8b38ebc5');
     assert.equal(preUpgrade.replayPositive.runId, replayFixture.run.id);
     assert.equal(preUpgrade.replayPositive.status, 'completed');
     assert.equal(preUpgrade.replayNegative.runId, missingRunId);
@@ -2699,7 +2699,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.equal(
       preUpgrade.labIndexWithAsOf.status,
       409,
-      'Baseline 17bce4a0 QueryResearchLabIndex({ asOf }) empirically returns HTTP 409 on non-bitemporal Study (recorded separately, never masked)',
+      'Baseline 8b38ebc5 QueryResearchLabIndex({ asOf }) empirically returns HTTP 409 on non-bitemporal Study (recorded separately, never masked)',
     );
     assert.match(preUpgrade.labIndexWithAsOf.error, /bitemporal: true on ObjectType Study/);
 
@@ -2858,7 +2858,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.equal(r28EvidencePresent, true, 'R28 Bybit study evidence (#178) must remain intact');
 
     return {
-      schema: 'monday.v3.p4_upgrade_from_17bce4a0_318_proof.v1',
+      schema: 'monday.v3.p4_upgrade_from_8b38ebc5_318_proof.v1',
       baselineCommit,
       baselineVersion: '3.18.0',
       baselineDefinitionDigest,
