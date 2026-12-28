@@ -2652,7 +2652,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
   };
   const readActiveDbRelease = () => {
     const row = psqlSuper(
-      `SELECT r.definition_digest || '|' || r.runtime_id || '|' || (SELECT count(*) FROM eigos_monday.releases WHERE ontology='${targetOntology}') FROM eigos_monday.ontology o JOIN eigos_monday.releases r ON r.digest=o.release WHERE o.id='${targetOntology}'`,
+      `SELECT r.definition_digest || '|' || r.runtime_id || '|' || (SELECT count(DISTINCT definition_digest) FROM eigos_monday.releases) FROM eigos_monday.ontology o JOIN eigos_monday.releases r ON r.digest=o.release WHERE o.id='${targetOntology}'`,
     );
     const [definitionDigest, runtimeId, releaseCountStr] = row.split('|');
     return { definitionDigest, runtimeId, releaseCount: Number(releaseCountStr) };
