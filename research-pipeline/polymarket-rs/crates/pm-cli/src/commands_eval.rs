@@ -6,12 +6,12 @@ use serde_json::{json, Value};
 use pm_core::canonical::{parse_utc_timestamp, round_to, sha256_canonical_value, utc_now_iso};
 use pm_core::maker::{
     build_cold_backflow_artifact, calibrate_maker_fill_model, ColdBackflowMeta,
-    MakerCalibrationConfig, MakerQuoteRecord, TelemetryEnvironment,
+    MakerCalibrationConfig, TelemetryEnvironment,
 };
 use pm_core::metrics::{
     build_decision_observation_payload, build_evaluation_report_prediction_metrics,
     evaluate_prediction_strategy, CompoundingMode, DecisionObservationMeta, EvalConfig,
-    NegRiskEventInput, ObservationDomain, PredictionRecord, PredictionTrade, ReportMetadata,
+    NegRiskEventInput, ObservationDomain, PredictionTrade, ReportMetadata,
 };
 use pm_core::types::{
     verify_boundary_file_before_read, CoreError, ExecutionAirgap, TradeDirection,
@@ -23,6 +23,10 @@ use pm_core::wallet::{
 };
 
 use crate::parquet_io::FillReadFilter;
+use crate::record_parsers::{
+    parse_maker_quote_row, parse_neg_risk_event_row, parse_prediction_record_row,
+    parse_prediction_trade_row,
+};
 use crate::table_io::{
     load_json_records_fail_closed, load_markets_table, load_user_fills_table,
 };
@@ -382,80 +386,6 @@ pub fn run_wallet_audit(args: WalletAuditArgs) -> Result<Value, CoreError> {
     Ok(out)
 }
 
-fn parse_maker_quote_row(row: &Value) -> Result<MakerQuoteRecord, CoreError> {
-    let Some(obj) = row.as_object() else {
-        return Err(CoreError::InvalidInput {
-            code: "invalid_quote_row",
-            message: "Each maker quote record must be a JSON object".to_string(),
-        });
-    };
-    let get_f = |k: &str| -> Option<f64> {
-        obj.get(k).and_then(|v| {
-            v.as_f64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-        })
-    };
-    let price = get_f("price").ok_or_else(|| CoreError::InvalidInput {
-        code: "missing_quote_price",
-        message: "Maker quote missing numeric price".to_string(),
-    })?;
-    let side_raw = obj.get("side").and_then(Value::as_str).unwrap_or("BUY");
-    let side = TradeDirection::from_raw_str(side_raw).ok_or_else(|| CoreError::InvalidInput {
-        code: "invalid_quote_side",
-        message: format!("Invalid quote side: {side_raw}"),
-    })?;
-    let filled = obj
-        .get("filled")
-        .and_then(|v| {
-            v.as_bool()
-                .or_else(|| v.as_str().and_then(crate::parquet_io::parse_bool_str))
-        })
-        .unwrap_or(false);
-
-    let mut post_mids = BTreeMap::new();
-    for (k, v) in obj {
-        if let Some(suffix) = k.strip_prefix("mid_") {
-            if let Some(m) = v
-                .as_f64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-            {
-                post_mids.insert(suffix.to_string(), m);
-            }
-        }
-    }
-    if let Some(nested) = obj.get("post_mids").and_then(Value::as_object) {
-        for (k, v) in nested {
-            if let Some(m) = v.as_f64() {
-                post_mids.insert(k.to_string(), m);
-            }
-        }
-    }
-
-    Ok(MakerQuoteRecord {
-        price,
-        side,
-        queue_depth_usd: get_f("queue_depth_usd").unwrap_or(0.0),
-        time_to_expiry_sec: get_f("time_to_expiry_sec").unwrap_or(3600.0),
-        filled,
-        fill_latency_ms: get_f("fill_latency_ms"),
-        active_duration_ms: get_f("active_duration_ms"),
-        ticks_from_touch: get_f("ticks_from_touch").unwrap_or(0.0),
-        half_spread_bps: get_f("half_spread_bps"),
-        mid_at_quote: get_f("mid_at_quote"),
-        size_usd: get_f("size_usd").unwrap_or(100.0),
-        post_mids,
-        settlement_price: get_f("settlement_price"),
-        cancel_race_fill: obj
-            .get("cancel_race_fill")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        timestamp: obj
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-    })
-}
-
 pub fn run_maker_calibrate(args: MakerCalibrateArgs) -> Result<Value, CoreError> {
     let raw_rows = load_json_records_fail_closed(&args.quotes)?;
     let mut quotes = Vec::with_capacity(raw_rows.len());
@@ -496,15 +426,15 @@ pub fn run_maker_calibrate(args: MakerCalibrateArgs) -> Result<Value, CoreError>
 pub fn run_eval_metrics(args: EvalMetricsArgs) -> Result<Value, CoreError> {
     let raw_preds = load_json_records_fail_closed(&args.predictions)?;
     let mut preds = Vec::with_capacity(raw_preds.len());
-    for row in raw_preds {
-        preds.push(serde_json::from_value::<PredictionRecord>(row)?);
+    for row in &raw_preds {
+        preds.push(parse_prediction_record_row(row)?);
     }
     let trades: Option<Vec<PredictionTrade>> = match args.trades {
         Some(ref p) => {
             let raw = load_json_records_fail_closed(p)?;
             let mut out = Vec::with_capacity(raw.len());
-            for row in raw {
-                out.push(serde_json::from_value::<PredictionTrade>(row)?);
+            for row in &raw {
+                out.push(parse_prediction_trade_row(row)?);
             }
             Some(out)
         }
@@ -514,8 +444,8 @@ pub fn run_eval_metrics(args: EvalMetricsArgs) -> Result<Value, CoreError> {
         Some(ref p) => {
             let raw = load_json_records_fail_closed(p)?;
             let mut out = Vec::with_capacity(raw.len());
-            for row in raw {
-                out.push(serde_json::from_value::<NegRiskEventInput>(row)?);
+            for row in &raw {
+                out.push(parse_neg_risk_event_row(row)?);
             }
             Some(out)
         }

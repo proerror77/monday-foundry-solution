@@ -2,7 +2,7 @@
 
 Pure zero-panic Rust research analytics workspace for `MondayV3 3.12.0`. This workspace replaces the superseded Python analytics scripts under `research-pipeline/polymarket/` while preserving strict ADR-0005 / §7.3 isolation:
 
-- **Airgap**: Emits `executable: false`, zero raw rows, and zero unredacted EVM addresses or transaction hashes. Never imports execution adapters, broadcasts transactions, or modifies `/Users/proerror/Documents/monday` (`rust_hft` stays free of `parquet`).
+- **Airgap**: Emits `executable: false`, zero raw rows, and zero unredacted EVM addresses or transaction hashes. Never imports execution adapters, broadcasts transactions, or modifies the sibling `monday` repository (`rust_hft` stays free of `parquet`).
 - **Pre-read Protected-Window Gate**: `calibrate` requires a verified MondayV3 `ProtectedWindowBoundary` (`monday.protected_window_boundary.v1`) and validates timestamps BEFORE joining market data.
 - **Native SII `v2026-12-24.1` Schema Support**: Resolves `SII-SCHEMA-01..05` directly on ZSTD/Snappy Parquet tables (`address`, `nonusdc_side`, `direction`, `token_amount <= 0` dust drop counter, single-quoted `outcome_prices`, `uint64` timestamps, `0`/`false` -> `DN_NO`).
 - **OhMyRust Strict Floor**: Zero production `.unwrap()`, `.expect()`, `panic!`, `todo!`, or `unsafe`; `max-fn-params-bools = 0`; `ohmyrust audit --strict` passes with `100/100` (`0` violations).

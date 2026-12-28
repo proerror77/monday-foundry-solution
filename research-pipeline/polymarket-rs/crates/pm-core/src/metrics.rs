@@ -621,7 +621,7 @@ pub fn build_evaluation_report_prediction_metrics(
             net_return_bps: Some(ret.total_net_return_bps), gross_return_bps: Some(ret.total_gross_return_bps),
             gross_accounting_basis: "pre_all_costs".to_string(), realized_slippage_bps: Some(ret.total_slippage_bps),
             sharpe: Some(ret.annualized_sharpe), win_rate: Some(ret.win_rate), trade_count: ret.trade_count as u64,
-            mean_net_bps: Some(ret.total_net_return_bps / (ret.trade_count as f64)),
+            mean_net_bps: None,
             net_pnl: Some(format_signed_decimal(ret.total_net_pnl_usd, 6)?), quote_asset: Some("USDC".to_string()),
         }, ExecutionCostBreakdown::complete_trade_costs(ret.total_fee_bps, ret.total_slippage_bps))
     } else {
@@ -777,7 +777,8 @@ mod tests {
         let good = vec![NegRiskEventInput { event_id: "ok".into(), model_probs: vec![0.6, 0.4], market_probs: Some(vec![0.61, 0.41]) }];
         let eval = evaluate_prediction_strategy(&[pred(0.85, 0.70, 1.0, Some(10.0)), pred(0.15, 0.30, 0.0, Some(10.0))], Some(&ts), Some(&good), &cfg).expect("ev");
         let rep = build_evaluation_report_prediction_metrics(&eval, &ReportMetadata::default(), ExecutionAirgap::NonExecutable).expect("rep");
-        assert_eq!((rep.conclusion, rep.cost_breakdown.financing_bps, rep.executable), (EvaluationConclusion::MeetsObjectives, Some(0.0), false));
+        assert_eq!((rep.conclusion, rep.cost_breakdown.financing_bps, rep.executable, rep.metrics.mean_net_bps), (EvaluationConclusion::MeetsObjectives, Some(0.0), false, None));
+        assert!((rep.metrics.net_return_bps.expect("net") - 400.0).abs() < 1e-8);
         assert!(build_evaluation_report_prediction_metrics(&eval, &ReportMetadata::default(), ExecutionAirgap::ExecutableForbidden).is_err());
 
         let bad_ev = evaluate_prediction_strategy(&[pred(0.85, 0.70, 1.0, Some(10.0)), pred(0.15, 0.30, 0.0, Some(10.0))], Some(&ts), Some(&evs), &cfg).expect("bad");

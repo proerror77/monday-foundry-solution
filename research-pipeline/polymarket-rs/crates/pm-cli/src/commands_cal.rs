@@ -125,6 +125,11 @@ pub fn run_calibrate(args: CalibrateArgs) -> Result<Value, CoreError> {
                 "skippedPostAsOfCount": quant_res.skipped_post_as_of,
             }),
         );
+        obj.remove("artifactSha256");
+    }
+    let final_digest = pm_core::canonical::sha256_canonical_value(&out);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("artifactSha256".to_string(), Value::String(final_digest));
     }
     Ok(out)
 }

@@ -369,6 +369,116 @@ pub fn load_markets_table(
     })
 }
 
+/// Participant fields extracted from an SII `users.parquet` or bilateral `trades.parquet` row.
+pub struct FillParticipantRow<'a> {
+    pub user: Option<&'a str>,
+    pub maker: Option<&'a str>,
+    pub taker: Option<&'a str>,
+    pub explicit_role: Option<LiquidityRole>,
+    pub is_maker_role: Option<LiquidityRole>,
+}
+
+fn normalize_wallet_opt(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn infer_participant_role(
+    wallet: &str,
+    maker: Option<&str>,
+    taker: Option<&str>,
+    explicit_role: Option<LiquidityRole>,
+    is_maker_role: Option<LiquidityRole>,
+) -> LiquidityRole {
+    if let Some(r) = explicit_role {
+        return r;
+    }
+    if let Some(r) = is_maker_role {
+        return r;
+    }
+    if maker == Some(wallet) {
+        return LiquidityRole::Maker;
+    }
+    if taker == Some(wallet) {
+        return LiquidityRole::Taker;
+    }
+    LiquidityRole::Unknown
+}
+
+/// Resolves matching `(wallet, role)` participant(s) across both single-user (`address`/`user`)
+/// and bilateral (`maker`/`taker`) trade schemas, matching either participant when filtered.
+pub fn resolve_fill_participants(
+    row: &FillParticipantRow<'_>,
+    wallet_filter_lower: Option<&str>,
+) -> Vec<(String, LiquidityRole)> {
+    let u = normalize_wallet_opt(row.user);
+    let m = normalize_wallet_opt(row.maker);
+    let t = normalize_wallet_opt(row.taker);
+
+    if let Some(wf) = wallet_filter_lower {
+        let matched = u.as_deref() == Some(wf)
+            || m.as_deref() == Some(wf)
+            || t.as_deref() == Some(wf);
+        if !matched {
+            return Vec::new();
+        }
+        let role = infer_participant_role(
+            wf,
+            m.as_deref(),
+            t.as_deref(),
+            row.explicit_role,
+            row.is_maker_role,
+        );
+        return vec![(wf.to_string(), role)];
+    }
+
+    if let Some(uw) = u {
+        let role = infer_participant_role(
+            &uw,
+            m.as_deref(),
+            t.as_deref(),
+            row.explicit_role,
+            row.is_maker_role,
+        );
+        return vec![(uw, role)];
+    }
+
+    let mut out = Vec::with_capacity(2);
+    if let Some(mw) = m {
+        let self_trade = t.as_deref() == Some(mw.as_str());
+        let mr = infer_participant_role(
+            &mw,
+            Some(mw.as_str()),
+            t.as_deref(),
+            row.explicit_role,
+            row.is_maker_role,
+        );
+        out.push((mw, mr));
+        if !self_trade {
+            if let Some(tw) = t {
+                let tr = infer_participant_role(
+                    &tw,
+                    None,
+                    Some(tw.as_str()),
+                    row.explicit_role,
+                    row.is_maker_role,
+                );
+                out.push((tw, tr));
+            }
+        }
+    } else if let Some(tw) = t {
+        let tr = infer_participant_role(
+            &tw,
+            None,
+            Some(tw.as_str()),
+            row.explicit_role,
+            row.is_maker_role,
+        );
+        out.push((tw, tr));
+    }
+    out
+}
+
 /// Loads SII `users`/`fills` table (Parquet, CSV, JSONL, or JSON) solving `SII-SCHEMA-01..05`.
 pub fn load_user_fills_table(
     path: &Path,
@@ -394,7 +504,10 @@ pub fn load_user_fills_table(
 
     for row in &rows {
         let map = lower_key_map(row);
-        let Some(ts_v) = get_any(&map, &["timestamp", "timestamp_utc", "ts"]) else {
+        let Some(ts_v) = get_any(
+            &map,
+            &["timestamp", "timestamp_utc", "ts", "block_timestamp", "event_at", "filled_at"],
+        ) else {
             continue;
         };
         let Some(ts_s) = val_ts_secs(ts_v)? else {
@@ -413,64 +526,81 @@ pub fn load_user_fills_table(
         if let Some(b) = boundary {
             assert_timestamp_outside_protected_windows(ts_s, b)?;
         }
-        let Some(wallet_raw) =
-            get_any(&map, &["address", "user", "wallet", "wallet_address", "maker"])
-                .and_then(val_str)
-        else {
+        let user_s = get_any(&map, &["address", "user", "wallet", "wallet_address", "trader"])
+            .and_then(val_str);
+        let maker_s = get_any(&map, &["maker", "maker_address"]).and_then(val_str);
+        let taker_s = get_any(&map, &["taker", "taker_address"]).and_then(val_str);
+        let explicit_role = get_any(&map, &["role", "liquidity_role"])
+            .and_then(val_str)
+            .map(|s| LiquidityRole::from_raw_str(&s));
+        let is_maker_role = get_any(&map, &["is_maker"])
+            .and_then(val_bool)
+            .map(|mk| if mk { LiquidityRole::Maker } else { LiquidityRole::Taker });
+        let participants = resolve_fill_participants(
+            &FillParticipantRow {
+                user: user_s.as_deref(),
+                maker: maker_s.as_deref(),
+                taker: taker_s.as_deref(),
+                explicit_role,
+                is_maker_role,
+            },
+            wallet_filter_lower.as_deref(),
+        );
+        if participants.is_empty() {
             continue;
-        };
-        let wallet = wallet_raw.trim().to_ascii_lowercase();
-        if let Some(ref wf) = wallet_filter_lower {
-            if &wallet != wf {
-                continue;
-            }
         }
         raw_rows_in_window += 1;
 
-        let shares = get_any(&map, &["token_amount", "shares", "size"])
+        let shares = get_any(&map, &["token_amount", "shares", "size", "quantity"])
             .and_then(val_f64)
             .unwrap_or(0.0);
         if !shares.is_finite() || shares <= 0.0 {
             dropped_zero_share_rows += 1;
             continue;
         }
-        let Some(price) = get_any(&map, &["price", "price_token1"]).and_then(val_f64) else {
+        let Some(price) = get_any(&map, &["price", "price_token1", "fill_price", "execution_price"])
+            .and_then(val_f64)
+        else {
             continue;
         };
         if !price.is_finite() || !(0.0..=1.0).contains(&price) {
             continue;
         }
-        let Some(mid) = get_any(&map, &["market_id", "id"]).and_then(val_str) else {
+        let Some(mid) = get_any(&map, &["market_id", "id", "condition_id"]).and_then(val_str) else {
             continue;
         };
-        let direction = get_any(&map, &["direction", "side"])
+        let direction = get_any(&map, &["direction", "side", "trade_side"])
             .and_then(val_str)
             .and_then(|s| TradeDirection::from_raw_str(&s))
             .unwrap_or(TradeDirection::Buy);
-        let role = get_any(&map, &["role"])
-            .and_then(val_str)
-            .map(|s| LiquidityRole::from_raw_str(&s))
-            .unwrap_or(LiquidityRole::Unknown);
+        let token_id = get_any(&map, &["token_id", "asset_id", "token"]).and_then(val_str);
+        let nonusdc_side = get_any(&map, &["nonusdc_side"]).and_then(val_str);
+        let raw_outcome = get_any(&map, &["outcome", "outcome_leg", "leg"]).and_then(val_str);
+        let usd_amount = get_any(&map, &["usd_amount", "notional_usd", "amount_usd"]).and_then(val_f64);
+        let block_number = get_any(&map, &["block_number"])
+            .and_then(val_f64)
+            .map(|v| v as u64);
+        let time_to_expiry_sec = get_any(&map, &["time_to_expiry_sec", "tte_sec"]).and_then(val_f64);
         if !market_ids.contains(&mid) {
             market_ids.insert(mid.to_string());
         }
-        fills.push(SiiUserFill {
-            wallet,
-            market_id: mid,
-            token_id: get_any(&map, &["token_id", "asset_id"]).and_then(val_str),
-            nonusdc_side: get_any(&map, &["nonusdc_side"]).and_then(val_str),
-            raw_outcome: get_any(&map, &["outcome"]).and_then(val_str),
-            direction,
-            role,
-            price,
-            shares,
-            usd_amount: get_any(&map, &["usd_amount"]).and_then(val_f64),
-            timestamp_s: ts_s,
-            block_number: get_any(&map, &["block_number"])
-                .and_then(val_f64)
-                .map(|v| v as u64),
-            time_to_expiry_sec: get_any(&map, &["time_to_expiry_sec"]).and_then(val_f64),
-        });
+        for (wallet, role) in participants {
+            fills.push(SiiUserFill {
+                wallet,
+                market_id: mid.to_string(),
+                token_id: token_id.as_deref().map(str::to_string),
+                nonusdc_side: nonusdc_side.as_deref().map(str::to_string),
+                raw_outcome: raw_outcome.as_deref().map(str::to_string),
+                direction,
+                role,
+                price,
+                shares,
+                usd_amount,
+                timestamp_s: ts_s,
+                block_number,
+                time_to_expiry_sec,
+            });
+        }
     }
 
     Ok(UserFillsLoadResult {

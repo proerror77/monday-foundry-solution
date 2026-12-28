@@ -624,64 +624,60 @@ pub fn load_user_fills_parquet(
             message: format!("Error reading users Parquet batch: {e}"),
         })?;
         let cmap = schema_col_map(&batch);
-        let wallet_c = find_col(&cmap, &["address", "user", "wallet", "wallet_address", "maker"]);
-        let mid_c = find_col(&cmap, &["market_id", "id"]).ok_or_else(|| CoreError::InvalidInput {
-            code: "missing_required_columns",
-            message: "Fail-closed: users.parquet missing market_id column".to_string(),
-        })?;
-        let ts_c = find_col(&cmap, &["timestamp", "timestamp_utc", "ts"]).ok_or_else(|| {
+        let user_c = find_col(&cmap, &["address", "user", "wallet", "wallet_address", "trader"]);
+        let maker_c = find_col(&cmap, &["maker", "maker_address"]);
+        let taker_c = find_col(&cmap, &["taker", "taker_address"]);
+        let mid_c = find_col(&cmap, &["market_id", "id", "condition_id"]).ok_or_else(|| {
             CoreError::InvalidInput {
+                code: "missing_required_columns",
+                message: "Fail-closed: users.parquet missing market_id column".to_string(),
+            }
+        })?;
+        let ts_c = find_col(&cmap, &["timestamp", "timestamp_utc", "ts", "block_timestamp", "event_at", "filled_at"])
+            .ok_or_else(|| CoreError::InvalidInput {
                 code: "missing_required_columns",
                 message: "Fail-closed: users.parquet missing timestamp column".to_string(),
-            }
-        })?;
-        let dir_c = find_col(&cmap, &["direction", "side"]);
-        let role_c = find_col(&cmap, &["role"]);
-        let px_c = find_col(&cmap, &["price", "price_token1"]).ok_or_else(|| {
-            CoreError::InvalidInput {
+            })?;
+        let dir_c = find_col(&cmap, &["direction", "side", "trade_side"]);
+        let role_c = find_col(&cmap, &["role", "liquidity_role"]);
+        let is_maker_c = find_col(&cmap, &["is_maker"]);
+        let px_c = find_col(&cmap, &["price", "price_token1", "fill_price", "execution_price"])
+            .ok_or_else(|| CoreError::InvalidInput {
                 code: "missing_required_columns",
                 message: "Fail-closed: users.parquet missing price column".to_string(),
-            }
-        })?;
-        let shares_c = find_col(&cmap, &["token_amount", "shares", "size"]).ok_or_else(|| {
-            CoreError::InvalidInput {
+            })?;
+        let shares_c = find_col(&cmap, &["token_amount", "shares", "size", "quantity"])
+            .ok_or_else(|| CoreError::InvalidInput {
                 code: "missing_required_columns",
                 message: "Fail-closed: users.parquet missing token_amount/shares column".to_string(),
-            }
-        })?;
-        let usd_c = find_col(&cmap, &["usd_amount"]);
+            })?;
+        let usd_c = find_col(&cmap, &["usd_amount", "notional_usd", "amount_usd"]);
         let side_c = find_col(&cmap, &["nonusdc_side"]);
-        let tok_c = find_col(&cmap, &["token_id", "asset_id"]);
-        let out_c = find_col(&cmap, &["outcome"]);
+        let tok_c = find_col(&cmap, &["token_id", "asset_id", "token"]);
+        let out_c = find_col(&cmap, &["outcome", "outcome_leg", "leg"]);
         let blk_c = find_col(&cmap, &["block_number"]);
-        let tte_c = find_col(&cmap, &["time_to_expiry_sec"]);
+        let tte_c = find_col(&cmap, &["time_to_expiry_sec", "tte_sec"]);
 
         for row in 0..batch.num_rows() {
-            let Some(ts_s) = col_timestamp_secs(&batch, ts_c, row)? else {
-                continue;
-            };
-            if let Some(min_ts) = filter.min_ts_s {
-                if ts_s < min_ts {
-                    continue;
-                }
-            }
-            if let Some(max_ts) = filter.max_ts_exclusive_s {
-                if ts_s >= max_ts {
-                    continue;
-                }
-            }
-            if let Some(b) = boundary {
-                assert_timestamp_outside_protected_windows(ts_s, b)?;
-            }
-            let Some(wallet_raw) = wallet_c.and_then(|c| col_str(&batch, c, row)) else {
-                continue;
-            };
-            let wallet = wallet_raw.trim().to_ascii_lowercase();
-            if let Some(ref wf) = wallet_filter_lower {
-                if &wallet != wf {
-                    continue;
-                }
-            }
+            let Some(ts_s) = col_timestamp_secs(&batch, ts_c, row)? else { continue; };
+            if filter.min_ts_s.is_some_and(|min_ts| ts_s < min_ts) { continue; }
+            if filter.max_ts_exclusive_s.is_some_and(|max_ts| ts_s >= max_ts) { continue; }
+            if let Some(b) = boundary { assert_timestamp_outside_protected_windows(ts_s, b)?; }
+
+            let user_s = user_c.and_then(|c| col_str(&batch, c, row));
+            let maker_s = maker_c.and_then(|c| col_str(&batch, c, row));
+            let taker_s = taker_c.and_then(|c| col_str(&batch, c, row));
+            let explicit_role = role_c.and_then(|c| col_str(&batch, c, row)).map(|s| LiquidityRole::from_raw_str(&s));
+            let is_maker_role = is_maker_c.and_then(|c| col_bool(&batch, c, row))
+                .map(|mk| if mk { LiquidityRole::Maker } else { LiquidityRole::Taker });
+            let participants = crate::table_io::resolve_fill_participants(
+                &crate::table_io::FillParticipantRow {
+                    user: user_s.as_deref(), maker: maker_s.as_deref(), taker: taker_s.as_deref(),
+                    explicit_role, is_maker_role,
+                },
+                wallet_filter_lower.as_deref(),
+            );
+            if participants.is_empty() { continue; }
             raw_rows_in_window += 1;
 
             let shares = col_f64(&batch, shares_c, row).unwrap_or(0.0);
@@ -689,42 +685,30 @@ pub fn load_user_fills_parquet(
                 dropped_zero_share_rows += 1;
                 continue;
             }
-            let Some(price) = col_f64(&batch, px_c, row) else {
-                continue;
-            };
-            if !price.is_finite() || !(0.0..=1.0).contains(&price) {
-                continue;
-            }
-            let Some(mid) = col_str(&batch, mid_c, row) else {
-                continue;
-            };
-            let direction = dir_c
-                .and_then(|c| col_str(&batch, c, row))
+            let Some(price) = col_f64(&batch, px_c, row) else { continue; };
+            if !price.is_finite() || !(0.0..=1.0).contains(&price) { continue; }
+            let Some(mid) = col_str(&batch, mid_c, row) else { continue; };
+            let direction = dir_c.and_then(|c| col_str(&batch, c, row))
                 .and_then(|s| TradeDirection::from_raw_str(&s))
                 .unwrap_or(TradeDirection::Buy);
-            let role = role_c
-                .and_then(|c| col_str(&batch, c, row))
-                .map(|s| LiquidityRole::from_raw_str(&s))
-                .unwrap_or(LiquidityRole::Unknown);
+            let tok = tok_c.and_then(|c| col_str(&batch, c, row));
+            let nside = side_c.and_then(|c| col_str(&batch, c, row));
+            let out_raw = out_c.and_then(|c| col_str(&batch, c, row));
+            let usd = usd_c.and_then(|c| col_f64(&batch, c, row));
+            let blk = blk_c.and_then(|c| col_u64(&batch, c, row));
+            let tte = tte_c.and_then(|c| col_f64(&batch, c, row));
 
-            if !market_ids.contains(&mid) {
-                market_ids.insert(mid.to_string());
+            if !market_ids.contains(&mid) { market_ids.insert(mid.to_string()); }
+            for (wallet, role) in participants {
+                fills.push(SiiUserFill {
+                    wallet, market_id: mid.to_string(),
+                    token_id: tok.as_deref().map(str::to_string),
+                    nonusdc_side: nside.as_deref().map(str::to_string),
+                    raw_outcome: out_raw.as_deref().map(str::to_string),
+                    direction, role, price, shares, usd_amount: usd,
+                    timestamp_s: ts_s, block_number: blk, time_to_expiry_sec: tte,
+                });
             }
-            fills.push(SiiUserFill {
-                wallet,
-                market_id: mid,
-                token_id: tok_c.and_then(|c| col_str(&batch, c, row)),
-                nonusdc_side: side_c.and_then(|c| col_str(&batch, c, row)),
-                raw_outcome: out_c.and_then(|c| col_str(&batch, c, row)),
-                direction,
-                role,
-                price,
-                shares,
-                usd_amount: usd_c.and_then(|c| col_f64(&batch, c, row)),
-                timestamp_s: ts_s,
-                block_number: blk_c.and_then(|c| col_u64(&batch, c, row)),
-                time_to_expiry_sec: tte_c.and_then(|c| col_f64(&batch, c, row)),
-            });
         }
     }
 
