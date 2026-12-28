@@ -29,7 +29,7 @@ import {
   parseV3InstallArgs,
   runApolloAdapter,
 } from '../../scripts/install-monday-v3.mjs';
-import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
 holdTestSlot();

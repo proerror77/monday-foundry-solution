@@ -36,7 +36,7 @@ import {
   DEFAULT_ORG,
   resolveFoundryClient,
   UNIFIED_TARGET_USAGE,
-} from '../solution-v2/integrations/foundry-target.mjs';
+} from '../lib/foundry-target.mjs';
 import { validateProtectedWindowBoundaryRecord } from '../solution-v3/handlers/protected-window-boundary.mjs';
 
 export const DEFAULT_POLYMARKET_RECORDED_AT = '2026-12-28T00:00:00.000Z';
@@ -194,7 +194,7 @@ LearningDirectives, and Study (gov:study:pm-flb-calibration-v1) into live Monday
 performs readback verification.
 
 Options:
-${UNIFIED_TARGET_USAGE.replace('default: MondayV2', 'default: MondayV3')}
+${UNIFIED_TARGET_USAGE}
   --principal <name>           Foundry principal (default: operator)
   --at <iso-timestamp>         Override recordedAt/knownAt (default: ${DEFAULT_POLYMARKET_RECORDED_AT})
   --refresh-boundaries         Force refresh of existing unexpired ProtectedWindowBoundary projections

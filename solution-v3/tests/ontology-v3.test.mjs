@@ -15,7 +15,6 @@ import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installat
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { semanticConfigureSchema } from '@mdn-foundry/engine/packages/runtime/semantic.js';
 import { semanticIndexBinding } from '@mdn-foundry/engine/packages/runtime/semantic-publication.js';
-import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import {
   buildCanonicalLinearPerpRecords,
@@ -45,7 +44,6 @@ const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', imp
 test('MondayV3 3.12.0 compiles cleanly with 32 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
   assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.12.0']);
-  assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
 
@@ -96,7 +94,6 @@ test('MondayV3 3.12.0 compiles cleanly with 32 orthogonal business objects (+ Sc
   assert.ok(model.links.has('VenueApiChangeNoticeSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiChangeNotice'));
-  assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
 
   // Every typeGroup and objectType has Chinese displayName
   for (const g of model.document.typeGroups) {

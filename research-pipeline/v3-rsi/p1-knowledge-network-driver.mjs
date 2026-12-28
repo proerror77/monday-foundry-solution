@@ -2056,7 +2056,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { join } = await import('node:path');
   const { digest } = await import('@mdn-foundry/engine/packages/core/identity.js');
   const { environment, ISSUER, TENANT } = await import('../../scripts/environment.mjs');
-  const { unifiedClient } = await import('../../solution-v2/integrations/foundry-target.mjs');
+  const { unifiedClient } = await import('../../lib/foundry-target.mjs');
 
   const backups = mkdtempSync(join(tmpdir(), 'monday-v3-p1-proof-'));
   const env = environment('monday-foundry-v3-p1-proof', 3399, { backups });

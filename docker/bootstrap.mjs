@@ -15,8 +15,8 @@ import { bootstrapDeclaredEditPolicies } from './edit-policy-service.mjs';
 import { ensureInventory } from './inventory.mjs';
 
 const { OAUTH_ISSUER: issuer, MONDAY_TENANT: tenant } = process.env;
-// A Solution may bring its own policies; V2 does.
-const roles = JSON.parse(readFileSync(existsSync('/app/solution/roles.json') ? '/app/solution/roles.json' : '/app/access/roles.json', 'utf8'));
+// MondayV3 packages its own least-privilege roles.json alongside manifest.json.
+const roles = JSON.parse(readFileSync('/app/solution/roles.json', 'utf8'));
 const ownerOf = name => digest([issuer, tenant, name]);
 
 // Provision or upgrade the discovery inventory store and roles idempotently before serving.

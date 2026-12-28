@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { environment } from '../../scripts/environment.mjs';
-import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../../lib/foundry-target.mjs';
 import {
   ALPHAPILOT_AUDITED_CHANGELOG_REVISION,
   ALPHAPILOT_DATASET_FAMILY,
