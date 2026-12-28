@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.17.0",
-  "digest": "707c7c6f597f952d5c493741b8ce48372d2e52bfbca7d6c8ef302dc165248de6",
+  "version": "3.18.0",
+  "digest": "e44b8796d08a4d175f9868eca9b88462a1c4be96f60ced37869746ea30111cdd",
   "document": {
     "id": "MondayV3",
-    "version": "3.17.0",
+    "version": "3.18.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -2097,6 +2097,7 @@
           "UpdateStudyPlan",
           "AdvanceStudyState",
           "RequestCexReplay",
+          "FreezeResearchReplication",
           "RecordCexReplayResult",
           "RegisterValidationSplit",
           "RegisterPlaybookProgram",
@@ -2116,6 +2117,7 @@
           "InspectHoldoutWindow",
           "InspectCexReplay",
           "CompareResearchRuns",
+          "InspectResearchReplication",
           "InspectEvidenceLineage",
           "InspectProcessBottlenecks",
           "QueryEvidenceLineage",
@@ -2241,6 +2243,7 @@
         ],
         "objects": [
           "Study",
+          "ResearchRun",
           "HistoricalDataSource",
           "PlaybookProgram",
           "Factor",
@@ -2270,6 +2273,7 @@
           "RegisterValidationSplit",
           "RegisterProtectedWindowBoundary",
           "RecordProgramEvaluationAttestation",
+          "AttestResearchReplication",
           "ConfirmTradingDecisionOutcome",
           "UpdateFactorStatus",
           "RecordFactorEvaluation",
@@ -2287,6 +2291,7 @@
         "functions": [
           "InspectHoldoutWindow",
           "InspectEvidenceLineage",
+          "InspectResearchReplication",
           "MatchTradingDecision",
           "EvaluateTradingDecisionOutcome",
           "MatchResearchDecision",
@@ -13197,6 +13202,107 @@
               "group": "合约离线回测"
             }
           },
+          "replicationDigest": {
+            "description": "事前配对方案摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "事前配对方案摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationAnchorId": {
+            "description": "首期实验组编号",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "首期实验组编号",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationStudyId": {
+            "description": "复验课题编号",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "复验课题编号",
+              "group": "合约离线回测"
+            }
+          },
+          "adoptedDirectiveId": {
+            "description": "采纳的教训编号",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "采纳的教训编号",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationFrozenAt": {
+            "description": "配对冻结时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "配对冻结时间",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationEvaluator": {
+            "description": "独立核验人",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "独立核验人",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationReceiptDigest": {
+            "description": "核验的四份回执摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "核验的四份回执摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "replicationAuditDigest": {
+            "description": "独立核验凭证摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "独立核验凭证摘要",
+              "group": "合约离线回测"
+            }
+          },
           "knownAt": {
             "description": "Shared property",
             "schema": {},
@@ -19416,6 +19522,149 @@
         }
       },
       {
+        "apiName": "InspectResearchReplication",
+        "description": "核对采纳、实际参数消费及后续时段净盈亏对照。禁止据此自动晋升或向研究评分回流。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "runId"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "adopted",
+            "consumed",
+            "verdict",
+            "reason",
+            "feedbackEligible"
+          ],
+          "properties": {
+            "adopted": {
+              "type": "boolean"
+            },
+            "consumed": {
+              "type": "boolean"
+            },
+            "feedbackEligible": {
+              "type": "boolean"
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "refuted",
+                "inconclusive"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "variable": {
+              "type": "string",
+              "enum": [
+                "baseline",
+                "latencyMs",
+                "threshold",
+                "intervalMs",
+                "formula"
+              ]
+            },
+            "replicationDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "firstNetLiftUsd": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "laterNetLiftUsd": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "arms": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "required": [
+                  "runId",
+                  "arm",
+                  "studyId",
+                  "state"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "arm": {
+                    "type": "string",
+                    "enum": [
+                      "guided",
+                      "unguided_control",
+                      "manual"
+                    ]
+                  },
+                  "studyId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
         "apiName": "embedTextLocal",
         "description": "纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）",
         "parameters": {
@@ -21589,6 +21838,134 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CanFreezeResearchReplication",
+        "description": "校验是否允许审批前冻结教训、唯一变化项、两期对照与预算",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "directiveId",
+            "replicationStudyId"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CanAttestResearchReplication",
+        "description": "校验是否允许独立核验四份模拟回执、来源与独立时段，登记外部核验凭证",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "receiptDigest",
+            "auditDigest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -24859,6 +25236,158 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "FreezeResearchReplication",
+        "description": "审批前冻结教训、唯一变化项、两期对照与预算",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "directiveId",
+            "replicationStudyId"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearchRun"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "AttestResearchReplication",
+        "description": "独立核验四份模拟回执、来源与独立时段，登记外部核验凭证",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "receiptDigest",
+            "auditDigest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearchRun"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -30053,6 +30582,146 @@
             "parameter": "id"
           }
         }
+      },
+      {
+        "apiName": "FreezeResearchReplication",
+        "description": "审批前冻结教训、唯一变化项、两期对照与预算",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "directiveId",
+            "replicationStudyId"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "objectParameters": {
+          "run": "ResearchRun"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanFreezeResearchReplication",
+            "arguments": {
+              "run": {
+                "parameter": "run"
+              },
+              "directiveId": {
+                "parameter": "directiveId"
+              },
+              "replicationStudyId": {
+                "parameter": "replicationStudyId"
+              }
+            },
+            "message": "审批前冻结教训、唯一变化项、两期对照与预算。请核查审批、身份、预算、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "FreezeResearchReplication"
+      },
+      {
+        "apiName": "AttestResearchReplication",
+        "description": "独立核验四份模拟回执、来源与独立时段，登记外部核验凭证",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "receiptDigest",
+            "auditDigest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "receiptDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "objectParameters": {
+          "run": "ResearchRun"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanAttestResearchReplication",
+            "arguments": {
+              "run": {
+                "parameter": "run"
+              },
+              "receiptDigest": {
+                "parameter": "receiptDigest"
+              },
+              "auditDigest": {
+                "parameter": "auditDigest"
+              }
+            },
+            "message": "独立核验四份模拟回执、来源与独立时段，登记外部核验凭证。请核查审批、身份、预算、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "AttestResearchReplication"
       },
       {
         "apiName": "RequestCexReplay",
