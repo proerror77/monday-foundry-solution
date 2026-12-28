@@ -12513,6 +12513,12 @@ test('RegisterWalletProfiles validates inputs, grants and immutable snapshot evi
   };
   const permitted = (patch, ctx = context) => guards.CanRegisterWalletProfiles({ ...input, ...patch }, ctx);
   assert.equal(await permitted({}), true);
+  const solAllowed = wallet => permitted({ profiles: [{ ...sample, wallet }] });
+  assert.equal(await solAllowed('So11111111111111111111111111111111111111112'), true);
+  assert.equal(await solAllowed('1'.repeat(31) + '2'), true);
+  for (const address of ['2'.repeat(32), 'z'.repeat(44), '1'.repeat(33), '1'.repeat(31) + '0']) {
+    assert.equal(await solAllowed(address), false, address);
+  }
   assert.equal(await permitted({}, g.context('independent-evaluator')), false);
   assert.equal(await permitted({}, { ...context, scenarioEvaluation: true }), false);
   const objects = { model, access: { allows: () => false } };

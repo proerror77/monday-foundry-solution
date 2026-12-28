@@ -714,6 +714,23 @@ export const inspectCexReplay = async ({ studyId }, context) => {
   return { ...request, status: receipt.state, receiptJson: p.cexReplayReceiptJson, receiptSha256: p.cexReplayReceiptSha256 };
 };
 
+// Each leading Base58 '1' encodes a zero byte. The remaining unsigned value
+// must occupy exactly the rest of a 32-byte Solana public key.
+function isSolanaWalletAddress(address) {
+  if (address.length < 32 || address.length > 44) return false;
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let bytes = 0;
+  let value = 0n;
+  for (const char of address) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return false;
+    if (!digit && value === 0n) bytes++;
+    value = value * 58n + BigInt(digit);
+  }
+  for (; value > 0n; value >>= 8n) bytes++;
+  return bytes === 32;
+}
+
 export function createGuards({ machineryTransitions = {} } = {}) {
   function isAllowedTransition(objectType, actionName, fromState, toState) {
     if (!fromState || !toState) return false;
@@ -1012,7 +1029,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const keys = new Set();
       for (const row of profiles) {
         if (!row || typeof row.wallet !== 'string' || typeof row.risk !== 'boolean') return false;
-        if (row.chain === 'sol' ? !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.wallet)
+        if (row.chain === 'sol' ? !isSolanaWalletAddress(row.wallet)
           : row.chain !== 'bsc' || !/^0x[a-f0-9]{40}$/.test(row.wallet)) return false;
         const id = row.chain + ':' + row.wallet;
         if (keys.has(id)) return false;
