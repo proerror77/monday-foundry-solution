@@ -8,6 +8,7 @@
 //     model weights, base64 tensors, or oversized inline blobs.
 //   - Deterministic canonical JSON SHA-256 digests (`canonicalDefinitionDigest`, `immutabilityDigest`).
 import r28ProductionProfile from '../../research-pipeline/v3-rsi/r28-production-contract.v1.json' with { type: 'json' };
+import { buildRustFactorAstForR28Slug } from './r28-factor-ast.mjs';
 import { validateFactorAst } from './factor-ast-validator.mjs';
 import { canonicalJsonBoundary, sha256HexBoundary } from './protected-window-boundary.mjs';
 
@@ -582,9 +583,46 @@ export function factorProductionFields(mapping) {
   };
 }
 
-export function validateFactorProduction(mapping, transform, definitionJson, family, knownAt, paramsDigest) {
-  const definition = validateFactorDefinitionSpecJson(definitionJson);
+function factorExpressionMatches(definition, mapping, family, slug, kind, expression) {
+  if (!expression) return false;
+  const expected = family === R28_DATASET_FAMILY_CONTRACT ? buildRustFactorAstForR28Slug(slug) : null;
+  if (expected && (kind !== 'rust_factor_ast'
+      || canonicalJsonBoundary(expression) !== canonicalJsonBoundary(expected))) return false;
+  if (kind === 'python_panel_transform') {
+    if (JSON.stringify(expression.inputs) !== JSON.stringify(definition.inputs)) return false;
+    if (expression.lookbackHours !== undefined) {
+      const windows = [expression.lookbackHours].flat();
+      return expression.descriptorKind === kind && typeof expression.operator === 'string'
+        && windows.every(w => Number.isFinite(w) && w > 0) && Math.max(...windows) === definition.lookbackHours;
+    }
+    return expression.kind === kind && expression.variable === definition.variable
+      && expression.formula === definition.formula;
+  }
+  // Syntax, arity and depth have already passed validateFactorAst. Derive the
+  // source set and longest rolling dependency path from the actual expression.
+  const fields = new Set();
+  function history(node) {
+    if (node.Terminal) {
+      if (node.Terminal.Field) fields.add(node.Terminal.Field);
+      return 0;
+    }
+    const { operator, args } = node.Call;
+    if (['Delta', 'Mean', 'ZScore', 'Std'].includes(operator)) {
+      const raw = args[1]?.Terminal?.Constant;
+      if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || Number(raw) > 10000) return NaN;
+      return history(args[0]) + Number(raw);
+    }
+    return Math.max(...args.map(history));
+  }
+  const hours = Math.max(1, history(expression)) * parseHorizonHoursToken(mapping.barInterval);
+  return hours === definition.lookbackHours && fields.size === definition.inputs.length
+    && definition.inputs.every(name => fields.has(name));
+}
+
+export function validateFactorProduction(mapping, transform, factor, family, knownAt, paramsDigest, kind, expression) {
+  const definition = validateFactorDefinitionSpecJson(factor.definitionSpecJson);
   return definition.ok && validProductionContract(mapping, transform, definition.value, family, knownAt)
+    && factorExpressionMatches(definition.value, mapping, family, factor.canonicalSlug, kind, expression)
     && paramsDigest === sha256HexBoundary(canonicalJsonBoundary({ transformConfig: transform, horizonMapping: mapping }));
 }
 

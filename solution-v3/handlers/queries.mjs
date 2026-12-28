@@ -1,7 +1,7 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
-import { inspectCexReplay, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
+import { factorWindowsAllowed, inspectCexReplay, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -2756,7 +2756,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedSplitCount += 1;
       continue;
     }
-    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, windows: famBoundary.windows });
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, boundary: famBoundary });
   }
 
   const permittedDirectiveById = new Map();
@@ -2900,14 +2900,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
-    // A new protected interval can invalidate a contract with a longer purge than the global floor.
-    if (vp.productionSchema && (!Number.isFinite(vp.purgeGapHours)
-        || splitWindowViolatesHoldoutQuery(splitMeta.rangeFrom, splitMeta.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
-          purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_QUERY, vp.purgeGapHours * 3600),
-          excludeSplitId: vp.splitRef,
-          checkContaminated: true,
-          dynamicProtectedWindows: splitMeta.windows,
-        }))) {
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
@@ -2940,7 +2933,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
+        if (!repDoc || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }

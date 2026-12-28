@@ -367,6 +367,32 @@ function hasRestrictedMarkingGuard(props) {
   return marks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m)) || comps.some((c) => RESTRICTED_MARKINGS_GUARD.has(c));
 }
 
+// Recheck the version's source even when evaluation uses a different permitted split.
+// New protected windows apply equally to reads and all subsequent claims.
+export function factorWindowsAllowed(version, splits, studies, boundary, reportSplitId) {
+  if (!boundary?.ok || !version.splitRef || !version.datasetFamily) return false;
+  let hours = version.purgeGapHours;
+  if (version.horizonMappingJson) {
+    const mapping = validateFactorHorizonMappingJson(version.horizonMappingJson);
+    if (!mapping.ok || (version.productionSchema && hours !== mapping.value.purgeGapHours)) return false;
+    hours = mapping.value.purgeGapHours ?? 0;
+  }
+  if (!Number.isFinite(hours) || hours < 0 || (version.productionSchema && !hours)) return false;
+  for (const id of new Set([version.splitRef, reportSplitId ?? version.splitRef])) {
+    const p = splits.find(row => (row.ref?.id ?? row.properties?.splitId) === id)?.properties;
+    if (!p || p.datasetFamily !== version.datasetFamily || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role)
+        || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(id)
+        || boundary.restrictedRefDigests.has(sha256HexBoundary(id))
+        || (version.studyRef && p.studyRef && version.studyRef !== p.studyRef)
+        || splitWindowViolatesHoldoutGuard(p.rangeFrom, p.rangeTo, version.datasetFamily, splits, studies, {
+          purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_GUARD, hours * 3600),
+          excludeSplitId: id,
+          dynamicProtectedWindows: boundary.windows,
+        })) return false;
+  }
+  return true;
+}
+
 function splitWindowViolatesHoldoutGuard(
   reqFromIso,
   reqToIso,
@@ -2734,7 +2760,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
     if (!validateFactorProduction(horizonVerdict.value, transformVerdict.value,
-      factorDoc.properties.definitionSpecJson, effFamily, knownAt, paramsDigest.trim().toLowerCase())) return false;
+      factorDoc.properties, effFamily, knownAt, paramsDigest.trim().toLowerCase(), expressionKind, exprVerdict.value)) return false;
 
     const knownMs = Date.parse(knownAt.trim());
     const normKnownAt = new Date(knownMs).toISOString();
@@ -2793,14 +2819,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       || textReferencesRestrictedDigest(fvLeakBlob, boundaryRestrictedDigests))) {
       return false;
     }
-    if (splitWindowViolatesHoldoutGuard(spProps.rangeFrom, spProps.rangeTo, effFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_GUARD, horizonVerdict.value.purgeGapHours * 3600),
-      excludeSplitId: splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed({
+      splitRef: splitRef.trim(), studyRef: effStudyRef, datasetFamily: effFamily, purgeGapHours: horizonVerdict.value.purgeGapHours,
+    }, allSplits, studyFamilyById, boundaryRes)) return false;
 
     const normExprJson = exprVerdict.value === null ? null : canonicalizeJsonStringFactor(exprVerdict.value);
     const normTransformJson = canonicalizeJsonStringFactor(transformVerdict.value);
@@ -2907,9 +2928,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!consumedFeatureNames.every((f) => typeof f === 'string' && f.trim().length > 0 && f.length <= 200)) return false;
     }
 
-    const [fvDoc, allSplits] = await Promise.all([
+    const [fvDoc, allSplits, allStudies] = await Promise.all([
       tryRead(objects, factorVersion),
       queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAll(objects, { type: 'Study' }),
     ]);
     if (!fvDoc) return false;
     const vp = fvDoc.properties ?? {};
@@ -2921,7 +2943,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       hasCorruptedProjection: hasCorruptedBoundaryProjection,
     } = collectVerifiedBoundaryRestrictedDigests(allSplits);
     if (hasCorruptedBoundaryProjection) return false;
-    if (!resolveDatasetBoundaryProjection(effFamily, allSplits).ok) return false;
+    const studyFamilyById = new Map(allStudies.map(st => [st.ref?.id ?? st.properties?.studyId, st.properties?.datasetFamily]));
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, resolveDatasetBoundaryProjection(effFamily, allSplits))) return false;
 
     const consumeLeakBlob = [consumerId, modelFamily, armName, artifactUri]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
@@ -3100,14 +3123,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const sid = st.ref?.id ?? st.properties?.studyId;
       if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
     }
-    if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-      excludeSplitId: ep.splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
 
     if (failureDirective) {
       const unmarkedDirs = await queryAll(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
@@ -3672,14 +3688,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
-        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-        excludeSplitId: ep.splitRef.trim(),
-        checkContaminated: true,
-        dynamicProtectedWindows: boundaryRes.windows,
-      })) {
-        return false;
-      }
+      if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
     }
 
     if (failureDirective?.id) {
