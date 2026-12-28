@@ -8930,10 +8930,67 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(await guards.CanRegisterFactor({ ...fRet4h, factorId: 'gov:factor:r28_xs_perp:alias_dup' }, researchCtx), false, 'Duplicate definition under different factorId rejected');
 
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+  // Recompute the outer hashes to test semantic validation independently of tamper detection.
+  const withContract = (change, v = fvRet4hV1) => {
+    const horizonMapping = JSON.parse(v.horizonMappingJson);
+    const transformConfig = JSON.parse(v.transformConfigJson);
+    change(horizonMapping.productionContract, horizonMapping, transformConfig);
+    return {
+      ...v, horizonMappingJson: JSON.stringify(horizonMapping), transformConfigJson: JSON.stringify(transformConfig),
+      paramsDigest: sha256Canonical({ horizonMapping, transformConfig }), immutabilityDigest: undefined,
+    };
+  };
+  const clocked = withContract((c, h, t) => {
+    c.availability = 'bar_close';
+    t.sourceShardMaxOpenUtc = '2026-08-30T23:00:00Z';
+    t.sourceShardMaxAvailableAtUtc = '2026-08-31T00:00:00Z';
+    t.sourceShardSha256 = SHA_A;
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(clocked, researchCtx), true);
+  for (const change of [
+    (_, h) => delete h.productionContract,
+    c => { c.inputs[0].name = 'open_interest'; },
+    c => { c.inputs[0].unit = 'ratio'; },
+    c => { c.inputs[0].dtype = 'float32'; },
+    c => { c.inputs.push(c.inputs[0]); },
+    c => { c.label.costBasis = 'after_all_costs'; },
+    c => { c.outputPrecision = 'float64'; },
+    c => { c.parityEvidence = { verified: true }; },
+    (_, h) => { h.purgeGapHours = 12; },
+    (_, h) => { h.purgeGapHours = 24 * 120; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-08-31T00:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-08-31T01:00:00Z';
+    },
+    (_, h) => { h.lookbackHours = [1]; },
+    (_, h) => { h.targetHorizons = ['4h']; },
+    (_, h, t) => { t.sourceShardMaxAvailableAtUtc = t.sourceShardMaxOpenUtc; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-09-01T12:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-09-01T13:00:00Z';
+    },
+  ]) {
+    assert.equal(await guards.CanRegisterFactorVersion(withContract(change, clocked), researchCtx), false, String(change));
+  }
+  const withEvidence = withContract(c => {
+    c.parityEvidence = { rustBuildSha256: SHA_A, comparisonSha256: SHA_B };
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), true);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, paramsDigest: fvRet4hV1.paramsDigest }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, immutabilityDigest: fvRet4hV1.immutabilityDigest }, researchCtx), false);
   await edits.RegisterFactorVersion(fvRet4hV1, researchCtx);
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true, 'Exact immutable replay is idempotent');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, featureMatrixDigest: 'd'.repeat(64), immutabilityDigest: undefined }, researchCtx), false, 'Mutating immutable FactorVersion rejected');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, factorVersionId: 'gov:factor-version:r28_ret_4h:alias_dup' }, researchCtx), false, 'Duplicate immutabilityDigest under different factorVersionId rejected');
+
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), false);
+  const versionProps = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`).properties;
+  assert.deepEqual(versionProps.inputColumns, ['close']);
+  assert.deepEqual(versionProps.labelHorizons, ['4h', '12h', '24h']);
+  assert.equal(versionProps.outputPrecision, 'float32');
+  assert.equal(versionProps.availabilityBasis, 'unknown');
+  assert.equal(versionProps.labelCostBasis, 'funding_only_before_fees_and_slippage');
+  assert.equal(versionProps.purgeGapHours, 24);
 
   // Register falsified version candidate + governed evaluation + failure retention
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hFail, researchCtx), true);
@@ -9022,6 +9079,19 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(revLgbm.direction, 'reverse');
   assert.equal(revLgbm.consumers.length, 1);
   assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].factorVersionId, fvRet4hV1.factorVersionId);
+
+  assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].rustParity, 'unknown');
+  assert.equal(fwdResBase.factors[0].versions[0].productionContractStatus, 'declared');
+  const original = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`);
+  const historical = structuredClone(original.properties);
+  delete historical.productionSchema;
+  const oldMapping = JSON.parse(historical.horizonMappingJson);
+  delete oldMapping.productionContract;
+  historical.horizonMappingJson = JSON.stringify(oldMapping);
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, { ...original, properties: historical });
+  const prior = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorVersionId: fvRet4hV1.factorVersionId }, researchCtx);
+  assert.equal(prior.factors[0].versions[0].productionContractStatus, 'unknown');
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, original);
 
   // Inject future Factor + future consumer on existing v1 -> baseline query remains bit-for-bit identical!
   const fFutureOi = buildR28FactorPayload(rawOiXRet, { knownAt: '2026-09-15T00:00:00.000Z' });

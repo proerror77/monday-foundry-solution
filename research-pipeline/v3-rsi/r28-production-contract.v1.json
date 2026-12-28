@@ -1,0 +1,27 @@
+{
+  "columns": {
+    "close": "quote_per_base",
+    "close[BTCUSDT]": "quote_per_base",
+    "high": "quote_per_base",
+    "low": "quote_per_base",
+    "turnover": "quote",
+    "open_interest": "base",
+    "funding_bar": "ratio",
+    "funding_last": "ratio",
+    "premium": "ratio"
+  },
+  "contract": {
+    "schema": "monday.feature_production.v1",
+    "eventClock": "bar_open_utc",
+    "nullPolicy": "zero_nonfinite_raw_before_normalization",
+    "outputPrecision": "float32",
+    "outputUnit": "z_score",
+    "label": {
+      "inputs": ["close", "funding_bar"],
+      "method": "cross_sectional_demean_clipped_total_return_2000bps",
+      "execution": "close_to_close",
+      "costBasis": "funding_only_before_fees_and_slippage",
+      "unit": "bps"
+    }
+  }
+}

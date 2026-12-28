@@ -14,6 +14,7 @@ import {
   computeCanonicalFactorDefinitionDigest,
   computeFactorFactoryRunDigest,
   computeFactorVersionImmutabilityDigest,
+  factorProductionFields,
   normalizeAdmissionOutcomeToLifecycleState,
 } from './factor-assets-validator.mjs';
 import {
@@ -2092,6 +2093,7 @@ export function createEdits({ domainRelations }) {
           ...(canonicalExprJson !== null ? { expressionAstJson: canonicalExprJson } : {}),
           transformConfigJson: canonicalTransformJson,
           horizonMappingJson: canonicalHorizonJson,
+          ...factorProductionFields(JSON.parse(canonicalHorizonJson)),
           datasetFamily: datasetFamily.trim(),
           splitRef: splitRef.trim(),
           ...(studyRef ? { studyRef: studyRef.trim() } : {}),

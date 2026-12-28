@@ -2756,7 +2756,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedSplitCount += 1;
       continue;
     }
-    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo });
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, windows: famBoundary.windows });
   }
 
   const permittedDirectiveById = new Map();
@@ -2897,6 +2897,17 @@ async function collectPitPermittedFactorLineagePoolQuery(
     }
     const splitMeta = permittedSplitById.get(vp.splitRef);
     if (!splitMeta || splitMeta.datasetFamily !== vp.datasetFamily) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
+    // A new protected interval can invalidate a contract with a longer purge than the global floor.
+    if (vp.productionSchema && (!Number.isFinite(vp.purgeGapHours)
+        || splitWindowViolatesHoldoutQuery(splitMeta.rangeFrom, splitMeta.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
+          purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_QUERY, vp.purgeGapHours * 3600),
+          excludeSplitId: vp.splitRef,
+          checkContaminated: true,
+          dynamicProtectedWindows: splitMeta.windows,
+        }))) {
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
@@ -3104,6 +3115,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
       || String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
       || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
 
+    const horizonMapping = safeParseJsonFactorQuery(vp.horizonMappingJson, null);
+    const productionContract = vp.productionSchema ? horizonMapping?.productionContract : null;
     parent.versions.push({
       factorVersionId: vid,
       factorRef: vp.factorRef,
@@ -3114,7 +3127,9 @@ async function collectPitPermittedFactorLineagePoolQuery(
       expressionKind: vp.expressionKind,
       expressionAst: vp.expressionAstJson ? safeParseJsonFactorQuery(vp.expressionAstJson, null) : null,
       transformConfig: safeParseJsonFactorQuery(vp.transformConfigJson, null),
-      horizonMapping: safeParseJsonFactorQuery(vp.horizonMappingJson, null),
+      horizonMapping,
+      productionContractStatus: productionContract ? 'declared' : 'unknown',
+      rustParity: productionContract?.parityEvidence ? 'evidence_attached' : 'unknown',
       datasetFamily: vp.datasetFamily,
       splitRef: vp.splitRef,
       splitRole: splitMeta.role,
@@ -9373,6 +9388,8 @@ export const queries = {
             expressionKind: v.expressionKind,
             transformConfig: v.transformConfig,
             horizonMapping: v.horizonMapping,
+            productionContractStatus: v.productionContractStatus,
+            rustParity: v.rustParity,
             codeRepo: v.codeRepo,
             codeCommitSha: v.codeCommitSha,
             codePath: v.codePath,

@@ -15,6 +15,7 @@ import {
 import {
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
+  r28ProductionContract,
   detectInlineMatrixOrWeightBlob,
   FACTOR_COMMIT_SHA_RE,
   FACTOR_SHA256_RE,
@@ -862,7 +863,7 @@ export function buildR28FactorVersionPayload(
     ],
     ...(rawFactor.clipBps ? { rawClipBps: rawFactor.clipBps } : {}),
   };
-  const horizonMapping = horizonMappingOverride ?? {
+  const clocks = horizonMappingOverride ?? {
     barInterval: '1h',
     lookbackHours: [rawFactor.lookbackHours, 48, 168],
     sequenceLookbackHours: 48,
@@ -871,6 +872,10 @@ export function buildR28FactorVersionPayload(
     rebalanceCadenceCandidatesHours: [4, 8, 12],
   };
 
+  const horizonMapping = {
+    ...clocks,
+    productionContract: r28ProductionContract(rawFactor.inputs, transformConfig),
+  };
   const transformConfigJson = canonicalJsonBoundary(transformConfig);
   const horizonMappingJson = canonicalJsonBoundary(horizonMapping);
   const paramsDigest = sha256HexBoundary(canonicalJsonBoundary({ transformConfig, horizonMapping }));

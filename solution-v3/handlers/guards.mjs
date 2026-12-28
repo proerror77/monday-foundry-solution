@@ -30,6 +30,7 @@ import {
   validateFactorFactoryBaselineContextJson,
   validateFactorFactoryCandidateLedgerJson,
   validateFactorHorizonMappingJson,
+  validateFactorProduction,
   validateFactorIncrementalValueJson,
   validateFactorTransformConfigJson,
   validateReferenceUriOnly,
@@ -2732,6 +2733,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
+    if (!validateFactorProduction(horizonVerdict.value, transformVerdict.value,
+      factorDoc.properties.definitionSpecJson, effFamily, knownAt, paramsDigest.trim().toLowerCase())) return false;
 
     const knownMs = Date.parse(knownAt.trim());
     const normKnownAt = new Date(knownMs).toISOString();
@@ -2757,6 +2760,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
 
     const splitEndMs = Date.parse(spProps.rangeTo ?? '');
     if (!Number.isFinite(splitEndMs) || knownMs < splitEndMs) return false;
+    if (Date.parse(transformVerdict.value.sourceShardMaxAvailableAtUtc) > splitEndMs) return false;
 
     const studyById = new Map();
     const studyFamilyById = new Map();
@@ -2790,7 +2794,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
     if (splitWindowViolatesHoldoutGuard(spProps.rangeFrom, spProps.rangeTo, effFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+      purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_GUARD, horizonVerdict.value.purgeGapHours * 3600),
       excludeSplitId: splitRef.trim(),
       checkContaminated: true,
       dynamicProtectedWindows: boundaryRes.windows,

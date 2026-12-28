@@ -192,3 +192,53 @@ test('failures record only the code and terminal readback must match', async t =
   await assert.rejects(run(), /readback mismatch/);
   await assert.rejects(run(), /readback mismatch/);
 });
+
+test('dry run executes the approved host without publishing or retaining evidence', async t => {
+  const { run, view, marker, evidenceDir, submissions } = setup(t);
+  const result = await run({ dryRun: true });
+  assert.equal(result.status, 'preview');
+  assert.equal(result.preview.state, 'completed');
+  assert.equal(result.preview.positionQty, '-0.1');
+  assert.equal(view.status, 'ready');
+  assert.equal(submissions.length, 0);
+  assert.deepEqual(readdirSync(evidenceDir), []);
+  assert.equal(readFileSync(marker, 'utf8'), 'x');
+  const real = await run();
+  assert.equal(real.status, 'completed');
+  assert.deepEqual(await run({ dryRun: true }), real);
+  assert.equal(submissions.length, 1);
+  assert.equal(readFileSync(marker, 'utf8'), 'xx');
+});
+
+test('dry run rechecks authority before and after computation and excludes concurrent work', async t => {
+  const { run, view, client, marker, evidenceDir, submissions } = setup(t);
+  const inspect = client.call;
+  for (const revokeAt of [2, 3]) {
+    let reads = 0;
+    view.status = 'ready';
+    client.call = async (...args) => {
+      if (++reads === revokeAt) {
+        if (reads === 3) {
+          client.call = inspect;
+          await assert.rejects(run({ dryRun: true }), { code: 'EEXIST' });
+          await assert.rejects(run(), { code: 'ENOENT' });
+        }
+        view.status = 'blocked';
+      }
+      return inspect(...args);
+    };
+    await assert.rejects(run({ dryRun: true }), /authorization changed/);
+    assert.deepEqual(readdirSync(evidenceDir), []);
+  }
+  assert.equal(readFileSync(marker, 'utf8'), 'x');
+  assert.equal(submissions.length, 0);
+});
+
+test('dry run reports invalid receipts and leaves no terminal failure', async t => {
+  const { run, view, evidenceDir, submissions } = setup(t, 'host.summary.stale_frames = 1;');
+  const result = await run({ dryRun: true });
+  assert.equal(result.preview.failureCode, 'invalid_receipt');
+  assert.deepEqual(readdirSync(evidenceDir), []);
+  assert.equal(view.status, 'ready');
+  assert.equal(submissions.length, 0);
+});

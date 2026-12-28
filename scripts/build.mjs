@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the MondayV3 installation the engine loads: the definition, its digest, the exact bundled handler bytes,
 // roles, Automate rules, and operations specs into `solution-v3/package/`. `--check` fails when any artifact is stale.
+import r28ProductionProfile from '../research-pipeline/v3-rsi/r28-production-contract.v1.json' with { type: 'json' };
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +63,7 @@ export function bundleV3Implementation() {
     boundarySrc,
     '',
     '// --- factor-assets-validator.mjs ---',
+    `const r28ProductionProfile = ${JSON.stringify(r28ProductionProfile)};`,
     factorAssetsSrc,
     '',
     '// --- cex-replay.mjs ---',

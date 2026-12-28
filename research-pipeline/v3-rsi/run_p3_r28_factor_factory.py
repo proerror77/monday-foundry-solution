@@ -1042,6 +1042,8 @@ def run_p3_r28_factor_factory(
     eff_code_path = "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py"
     eff_code_repo = "proerror77/monday-foundry-solution"
 
+    # The declaration participates in both paramsDigest and the immutable version identity.
+    profile = json.loads((HERE / "r28-production-contract.v1.json").read_text(encoding="utf-8"))
     # Build baseline digest & train correlation pool from all 26 audited R28 raw factors
     inv = load_r28_factor_inventory()
     dataset_family = ds_cfg["datasetFamily"]
@@ -1220,7 +1222,15 @@ def run_p3_r28_factor_factory(
         horizon_mapping = {
             "barInterval": "1h",
             "lookbackHours": int(cand["lookbackHours"]),
-            "targetHorizons": ["4h", "12h", "24h"],
+            "targetHorizons": [f"{h}h" for h in HORIZONS],
+            "productionContract": {
+                **profile["contract"],
+                "availability": "bar_close",
+                "inputs": [
+                    {"name": name, "dtype": "float64", "unit": profile["columns"][name]}
+                    for name in def_spec["inputs"]
+                ],
+            },
             "purgeGapHours": 24,
         }
         params_digest = sha256_hex_json({
