@@ -10,11 +10,11 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../lib/foundry-target.mjs';
 
 const FOUNDRY_URL = process.env.FOUNDRY_URL || 'http://127.0.0.1:4780';
 const FOUNDRY_ORG = process.env.FOUNDRY_ORG || 'monday';
-const FOUNDRY_ONTOLOGY = process.env.FOUNDRY_ONTOLOGY || 'MondayV2';
+const FOUNDRY_ONTOLOGY = process.env.FOUNDRY_ONTOLOGY || 'MondayV3';
 const HOME = homedir();
 const OP_TOKEN = readFileSync(process.env.FOUNDRY_TOKEN_FILE || join(HOME, '.config/monday/foundry-operator.token'), 'utf8').trim();
 const SECRETS_BUNDLE = process.env.FOUNDRY_COMPONENT_SOURCE_SECRETS_FILE || join(HOME, '.mdn-company/sources/bundle.json');

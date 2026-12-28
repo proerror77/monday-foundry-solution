@@ -14,9 +14,8 @@ WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=dependencies /app/engine.json ./
 COPY package.json ./
-ARG SOLUTION=solution
+ARG SOLUTION=solution-v3/package
 COPY ${SOLUTION} ./solution
-COPY access ./access
 COPY docker/run.mjs docker/bootstrap.mjs docker/inventory.mjs docker/edit-policy-service.mjs ./docker/
 ARG BUILD
 ENV MONDAY_IMAGE_BUILD=${BUILD}

@@ -27,14 +27,14 @@ import { packageSolution, resolveSolutionForCustomer } from '@mdn-foundry/engine
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
   resolveFoundryClient, unifiedClient, UNIFIED_TARGET_USAGE,
-} from '../solution-v2/integrations/foundry-target.mjs';
-import { environment, ISSUER, TENANT } from './environment.mjs';
+} from '../lib/foundry-target.mjs';
 import {
   probeActionValidation,
   provisionAutomateRules,
   rebindDriftedRuntime,
   verifyUnifiedInstallation,
-} from './install-unified-foundry.mjs';
+} from '../lib/unified-installer.mjs';
+import { environment, ISSUER, TENANT } from './environment.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const DEFAULT_V3_SOLUTION_ID = 'monday-v3';

@@ -4,9 +4,5 @@
 !.npmrc
 !vendor/mdn-foundry/*
 !scripts/verify-vendor.mjs
-!solution/*
-!solution-next/*
-!access/*
 !docker/*
-!solution-v2/package/*
 !solution-v3/package/*

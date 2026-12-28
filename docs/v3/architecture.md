@@ -1,7 +1,7 @@
-# MondayV3 (v3.0.0) — Ontology-Driven Quantitative Trading Architecture
+# MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`) rebuilds Monday's trading Ontology from first principles on `@mdn-foundry/engine`.
-`Monday` V1 (`solution/`) and `MondayV2` (`solution-v2/`, 2.5.0) remain intact and read-only until migration and cutover are explicitly approved.
+`MondayV3` (`solution-v3/`, current release `3.12.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
 
 ## Why V3 Replaces V2's Structure
 

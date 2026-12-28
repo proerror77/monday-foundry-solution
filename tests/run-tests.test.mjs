@@ -34,8 +34,8 @@ test('unit and E2E retain all paths, timeout and non-local concurrency', () => {
       ['--test', '--test-concurrency=' + (serial ? 1 : 2), '--test-timeout=600000', ...files]);
   }
   const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
-  assert.equal(scripts.test, 'node scripts/run-tests.mjs unit tests/*.test.mjs solution-v2/tests/*.test.mjs solution-v3/tests/*.test.mjs');
-  assert.equal(scripts['test:e2e'], 'node scripts/run-tests.mjs e2e tests/e2e/*.e2e.mjs solution-v2/tests/*.e2e.mjs solution-v3/tests/*.e2e.mjs');
+  assert.equal(scripts.test, 'node scripts/run-tests.mjs unit tests/*.test.mjs solution-v3/tests/*.test.mjs');
+  assert.equal(scripts['test:e2e'], 'node scripts/run-tests.mjs e2e solution-v3/tests/*.e2e.mjs');
 });
 
 test('direct heavy tests and each E2E file take the slot before setup', () => {
@@ -43,7 +43,7 @@ test('direct heavy tests and each E2E file take the slot before setup', () => {
     const source = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
     assert.match(source, /^holdTestSlot\(\);/m, file);
   }
-  for (const path of ['tests/e2e', 'solution-v2/tests', 'solution-v3/tests']) {
+  for (const path of ['solution-v3/tests']) {
     const dir = new URL('../' + path + '/', import.meta.url);
     const files = readdirSync(dir).filter(file => file.endsWith('.e2e.mjs'));
     assert.ok(files.length > 0);

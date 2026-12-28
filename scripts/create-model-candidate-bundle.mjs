@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../lib/foundry-target.mjs';
 
 export const PINNED_INNER_DEV_DEC1_7_SHA256 = '9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731';
 
@@ -36,7 +36,7 @@ export function verifyEvaluationEndpointProvenance(inv, evalEndpoint) {
   }
 }
 
-export async function resolveActiveOntologyRelease(op, ontology = 'MondayV2') {
+export async function resolveActiveOntologyRelease(op, ontology = 'MondayV3') {
   const current = await op.service('list_resources', { limit: 1 });
   if (!current?.ontologyRelease || (current.ontology && current.ontology !== ontology)) {
     throw new Error(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Workstation CLI environment helper for unified MDN Foundry (MondayV2 on http://127.0.0.1:4780).
+# Workstation CLI environment helper for unified MDN Foundry (MondayV3 on http://127.0.0.1:4780).
 # Usage:
 #   source foundry_env.sh [operator|research|evaluator]
 # Loads 0600 credential files from ~/.config/monday/ without ever printing secret values.
@@ -8,7 +8,7 @@ _monday_cfg="${HOME}/.config/monday"
 
 export FOUNDRY_URL="${FOUNDRY_URL:-http://127.0.0.1:4780}"
 export FOUNDRY_ORG="${FOUNDRY_ORG:-monday}"
-export FOUNDRY_ONTOLOGY="${FOUNDRY_ONTOLOGY:-MondayV2}"
+export FOUNDRY_ONTOLOGY="${FOUNDRY_ONTOLOGY:-MondayV3}"
 export FOUNDRY_INVENTORY_SECRET_REF="${FOUNDRY_INVENTORY_SECRET_REF:-inventory-reader}"
 
 case "$_monday_role" in
@@ -28,7 +28,7 @@ case "$_monday_role" in
     unset FOUNDRY_INVENTORY_DATABASE_URL
     ;;
   *)
-    echo "Unknown MondayV2 role: $_monday_role (expected: operator|research|evaluator)" >&2
+    echo "Unknown MondayV3 role: $_monday_role (expected: operator|research|evaluator)" >&2
     return 1 2>/dev/null || exit 1
     ;;
 esac
