@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.11.0",
-  "digest": "a9a4ab7372d75e3d6d9cb07a82b6cd67dc08ba40124de8da84a059c6db2bcb7d",
+  "version": "3.12.0",
+  "digest": "39e69bb461dc8bc490c5b6129416f08843310b3dac3e131ff8b570d3353dca0f",
   "document": {
     "id": "MondayV3",
-    "version": "3.11.0",
+    "version": "3.12.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1622,7 +1622,7 @@
       },
       {
         "apiName": "ForecastAssessmentSpec",
-        "description": "跨品类领域预测推理引擎对接 MondayV3 核心交易与自进化骨架的标准预测评估契约（输出后验概率、不确定度、静止安全窗许可、突发冲击一票否决与因果推理摘要）",
+        "description": "跨品类领域预测推理引擎对接 MondayV3 核心交易与自进化骨架的标准预测评估契约（输出后验概率、不确定度、静止安全窗许可、突发冲击一票否决、前向 PIT 社会舆情内联引证与红队风险批评摘要；严格保持 executable=false 气隙隔离）",
         "fields": {
           "domainArchetype": {
             "type": "string",
@@ -1693,6 +1693,19 @@
             "type": "string",
             "maxLength": 1000
           },
+          "pitForwardOnly": {
+            "type": "boolean"
+          },
+          "sourceCitationsJson": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 16384
+          },
+          "riskCritiqueJson": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 8192
+          },
           "assessedAt": {
             "valueType": {
               "name": "UtcTimestamp",
@@ -1730,7 +1743,82 @@
           "label_recommendedExecutionTier": "推荐成本匹配执行档位",
           "label_cancelBeforeLiveResume": "活球恢复前强制撤单",
           "label_causalSummary": "本体因果推理摘要",
+          "label_pitForwardOnly": "严格前向 PIT 社会舆情",
+          "label_sourceCitationsJson": "内联信源引证摘要 JSON",
+          "label_riskCritiqueJson": "红队证伪与风险批评 JSON",
           "label_assessedAt": "推理评估时间"
+        }
+      },
+      {
+        "apiName": "PredictionMetricsSpec",
+        "description": "预测市场干净室独立评估专项指标（Brier 分数与累计优势、Log-Loss、期望校准误差 ECE、扣 V2 费率与无风险利率年化超额收益、NegRisk 单纯形漂移与 Maker 排队成交折损敏感度）",
+        "fields": {
+          "brierScore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "marketBrierScore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "cumulativeBrierAdvantage": {
+            "type": "number"
+          },
+          "logLoss": {
+            "type": "number",
+            "minimum": 0
+          },
+          "logLossAdvantage": {
+            "type": "number"
+          },
+          "ece": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "annualizedExcessReturnBps": {
+            "type": "number"
+          },
+          "riskFreeRatePct": {
+            "type": "number"
+          },
+          "negRiskSimplexDrift": {
+            "type": "number",
+            "minimum": 0
+          },
+          "makerQueueSensitivityBps": {
+            "type": "number"
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "brierScore",
+          "sampleCount"
+        ],
+        "mainField": "cumulativeBrierAdvantage",
+        "typeClasses": [
+          {
+            "kind": "prediction",
+            "name": "prediction-metrics"
+          }
+        ],
+        "renderHints": {
+          "label_brierScore": "模型 Brier 分数",
+          "label_marketBrierScore": "市场基准 Brier 分数",
+          "label_cumulativeBrierAdvantage": "累计 Brier 优势 (Market - Model)",
+          "label_logLoss": "模型对数损失 (Log-Loss)",
+          "label_logLossAdvantage": "对数损失优势 (Market - Model)",
+          "label_ece": "期望校准误差 (ECE)",
+          "label_annualizedExcessReturnBps": "扣除 V2 费率与无风险利率年化超额 (bps)",
+          "label_riskFreeRatePct": "无风险利率基准 (%)",
+          "label_negRiskSimplexDrift": "NegRisk 单纯形概率和漂移",
+          "label_makerQueueSensitivityBps": "Maker 排队成交折损敏感度 (bps)",
+          "label_sampleCount": "预测评估样本数"
         }
       }
     ],
@@ -1840,6 +1928,11 @@
           "dex",
           "mev",
           "prediction",
+          "polymarket",
+          "negrisk",
+          "pit",
+          "social",
+          "brier",
           "cost",
           "api",
           "changelog",
@@ -1908,11 +2001,11 @@
           },
           {
             "function": "ScanCrossVenuePredictionOpportunities",
-            "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单。"
+            "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 f*p*(1-p) 吃单费与赛前零费率 Maker 排队成交/逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单，并严禁将 2002-2007 Intrade 校准参数直接外推至长到期 Polymarket 合约。"
           },
           {
             "function": "ScanCombinatorialPredictionOpportunities",
-            "text": "扫描预测市场逻辑约束（多结果互斥 NegRisk、条件蕴含 P(A)<=P(B) 与 YES/NO 互补平价）时，必须核验完整划分与到期日/条款基差一致，不完整篮子直接阻断；优先利用零费率 Maker 一致性挂单规避 Polymarket V2 吃单费。"
+            "text": "扫描预测市场逻辑约束（多结果互斥 NegRisk 单纯形一致性 sum(pi_YES)=1、条件蕴含 P(A)<=P(B) 与 YES/NO 互补平价）时，必须核验完整划分与到期日/条款基差一致，不完整篮子直接阻断；优先利用零费率 Maker 一致性挂单规避 Polymarket V2 吃单费。"
           },
           {
             "function": "EvaluateSportsInPlayReversal",
@@ -1923,12 +2016,20 @@
             "text": "巡检赛前秒级伤病与跨所先发跳变（horizonKind=sub_second）信号时，按显式 PIT asOf 核对 ForecastAssessmentSpec、RAPM 构件摘要、Overshoot 阻断与 DecayWindow +5s/+15s/+30s/+60s/+180s 实测 Markout，保持 executable=false 的治理隔离。"
           },
           {
+            "function": "ValidatePredictionOpportunityTriage",
+            "text": "消费活跃未决事件的前向 PIT 社会舆情/新闻信号（如 last30days 风格多源汇总）前，必须校验 pitForwardOnly=true、不可变 knownAt、SHA-256 evidenceDigest、强制内联信源引证（sourceCitationsJson）与红队风险批评（riskCritiqueJson），严禁回填至历史回测；触发 vetoTriggered=true 时一律阻断并转交 OpenOperationalReview。"
+          },
+          {
+            "action": "RecordOpportunityTriage",
+            "text": "登记含前向 PIT 社会舆情的 ForecastAssessmentSpec 时必须强制保留 executable=false、写入完整 sourceCitationsJson 与红队 riskCritiqueJson，禁止在已结算或历史事件上补录社媒信号。"
+          },
+          {
             "function": "SimulateOpportunitySensitivity",
             "text": "任何 executable=false 的候选机会必须先跑摩擦与滑点压力测试，缺成本项必标 partial。"
           },
           {
             "action": "OpenOperationalReview",
-            "text": "发现成本不全、条款基差、接口破坏性变更或毒流体制时，统一调用多态 Reviewable.openReview 开单。"
+            "text": "发现成本不全、条款基差、接口破坏性变更、毒流体制或红队风险批评触发 vetoTriggered 时，统一调用多态 Reviewable.openReview 开单。"
           }
         ]
       },
@@ -1946,6 +2047,14 @@
           "ast",
           "model",
           "prediction",
+          "polymarket",
+          "sii",
+          "pmxt",
+          "telonex",
+          "brier",
+          "negrisk",
+          "maker",
+          "pit",
           "nba",
           "factor",
           "lineage",
@@ -2018,11 +2127,11 @@
         "instructions": [
           {
             "function": "QueryActiveLearningDirectives",
-            "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。"
+            "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单、纯比分中场 Stern 吃单、盲目外推 Intrade 2002-2007 参数、历史社媒回填或盲目跟单钱包。"
           },
           {
             "function": "QueryHistoricalDataSources",
-            "text": "按需回补历史缺口前先以显式 PIT asOf 查询已治理登记的外部历史数据源（如 AlphaPilot），核验真实支持场所白名单（严禁以 Binance/Hyperliquid/综合行情替代缺失的 Bybit）、已知数据缺口与整包分区边界安全，绝不下载重叠受保护/盲测窗口的分区文件。"
+            "text": "按需回补历史缺口或立项 Polymarket 研究前先以显式 PIT asOf 查询已治理登记的外部历史数据源（AlphaPilot、sii-polymarket-data 链上成交与 pmxt-telonex-l2 盘口增量），严格核验场所白名单（严禁跨市场替代如用 Binance 替代 Bybit）、ProtectedWindowBoundary 未过期防泄漏边界及各源显式边界（sii-polymarket-data 无 L2 盘口挂单快照且为 Polygon 链上结算时间戳、增量采集不含 combos；pmxt-telonex-l2 仅登记数据目录布局且零 LGPL 代码引入），绝不下载重叠受保护/盲测窗口的分区文件。"
           },
           {
             "function": "QueryResearchKnowledgeNetwork",
@@ -2046,7 +2155,11 @@
           },
           {
             "function": "InspectPredictionResearchDirectives",
-            "text": "针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。"
+            "text": "针对预测市场与 Polymarket/NBA 课题，先校验 Study 与 PlaybookProgram 已覆盖所有生效教训指令；校准与 FLB 研究必须以 Brier Advantage、Log-Loss、ECE、扣除 V2 f*p*(1-p) 费率与无风险利率 r_f 后的年化超额收益、NegRisk 单纯形一致性与 Maker 排队逆向选择敏感度为口径，严禁直接套用 2002-2007 Intrade 参数；链上钱包逆向分析仅用于假设发现而非盲目跟单。"
+          },
+          {
+            "action": "CreateStudy",
+            "text": "立项事件驱动预测课题若引入社会舆情/新闻信号，必须坚持严格前向 PIT（pitForwardOnly=true、仅限活跃未决事件、不可变 knownAt + SHA-256 evidenceDigest + 内联信源引证与红队风险批评），严禁将历史社媒数据回填进回测样本。"
           },
           {
             "function": "InspectPreGameShockOpportunities",
@@ -2081,6 +2194,11 @@
           "markout",
           "verdict",
           "prediction",
+          "polymarket",
+          "brier",
+          "negrisk",
+          "maker",
+          "pit",
           "nba",
           "factor",
           "lineage",
@@ -2159,12 +2277,16 @@
             "text": "签发盲测放行凭证前必须先核验累计试错 luck_bar / DSR 门槛，以及 Challenger 相对现役 Champion 的同口径配对超额 (t>2) 与回撤比 (<=1.2x)。"
           },
           {
+            "function": "QueryHistoricalDataSources",
+            "text": "审计 Polymarket 或 CEX 评估报告的数据血缘时，核验其引用已治理数据源（sii-polymarket-data、pmxt-telonex-l2、alphapilot）与未过期 ProtectedWindowBoundary，阻断从链上成交伪造 L2 盘口或引入 LGPL 代码的方案。"
+          },
+          {
             "function": "QueryFactorFactoryStatus",
             "text": "复核工厂候选因子前先以显式 PIT asOf 审阅批次冻结规则、预算利用、累计多重检验分母与待复核队列（pending_independent_review）。"
           },
           {
             "function": "InspectPredictionResearchDirectives",
-            "text": "审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。"
+            "text": "审阅预测市场课题或签发盲测放行前，核验 EvaluationReport.predictionMetrics（Brier Advantage、Log-Loss、ECE、扣除 V2 f*p*(1-p) 费率与无风险利率 r_f 的年化超额收益、NegRisk 单纯形一致性与 Maker 排队逆向选择敏感度），拒绝盲目外推 2002-2007 Intrade 参数、盲目钱包跟单或含历史社媒回填的泄漏研究。"
           },
           {
             "function": "InspectPreGameShockOpportunities",
@@ -2176,7 +2298,7 @@
           },
           {
             "action": "RecordProgramEvaluationAttestation",
-            "text": "在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash，绝不暴露盲测明细给投研智能体。"
+            "text": "在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash；预测市场策略还需确认前向 PIT 社会舆情具备内联引证与红队风险批评且未污染回测，绝不暴露盲测明细给投研智能体。"
           },
           {
             "action": "ConfirmTradingDecisionOutcome",
@@ -9365,7 +9487,7 @@
             }
           },
           "supportedGranularities": {
-            "description": "官方索引支持的时间粒度列表（如 1h、1d）",
+            "description": "官方索引支持的时间或事件粒度列表（如 1h、1d、tick、event、l2_delta）",
             "schema": {
               "type": "array",
               "items": {
@@ -10137,6 +10259,31 @@
             },
             "renderHints": {
               "label": "压力测试摩擦假设",
+              "group": "盲测指标与成本"
+            }
+          },
+          "predictionMetrics": {
+            "description": "预测市场概率校准（Brier / Log-Loss / ECE）、扣除 V2 费率与无风险利率年化超额、NegRisk 单纯形漂移及 Maker 排队敏感度指标",
+            "schema": {},
+            "required": false,
+            "struct": {
+              "type": "PredictionMetricsSpec"
+            },
+            "renderHints": {
+              "label": "预测市场专项指标",
+              "group": "盲测指标与成本"
+            }
+          },
+          "predictionMetricsJson": {
+            "description": "预测市场专项评估完整结构化明细 JSON（含分到期桶 ECE、Maker 排队成交率折损敏感度曲线与 NegRisk 篮子一致性明细）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "预测市场专项明细 JSON",
               "group": "盲测指标与成本"
             }
           },
@@ -24963,6 +25110,19 @@
                   "type": "string",
                   "maxLength": 1000
                 },
+                "pitForwardOnly": {
+                  "type": "boolean"
+                },
+                "sourceCitationsJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 16384
+                },
+                "riskCritiqueJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 8192
+                },
                 "assessedAt": {
                   "type": "string",
                   "format": "date-time"
@@ -29628,6 +29788,19 @@
                   "type": "string",
                   "maxLength": 1000
                 },
+                "pitForwardOnly": {
+                  "type": "boolean"
+                },
+                "sourceCitationsJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 16384
+                },
+                "riskCritiqueJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 8192
+                },
                 "assessedAt": {
                   "type": "string",
                   "format": "date-time"
@@ -32989,6 +33162,8 @@
           "reconciliationMethod": "properties.reconciliationMethod",
           "metrics": "properties.metrics",
           "costBreakdown": "properties.costBreakdown",
+          "predictionMetrics": "properties.predictionMetrics",
+          "predictionMetricsJson": "properties.predictionMetricsJson",
           "sealedEvaluationHash": "properties.sealedEvaluationHash",
           "evidenceDigest": "properties.evidenceDigest",
           "knownAt": "properties.knownAt",

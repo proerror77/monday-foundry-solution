@@ -105,7 +105,7 @@ const REVIEWABLE_TYPES = new Set([
 
 const HTTPS_PUBLIC_URL_RE_GUARD = /^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/i;
 const VENUE_SLUG_RE_GUARD = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const GRANULARITY_RE_GUARD = /^[1-9][0-9]*(?:s|m|h|d|w|mo|y)$/i;
+const GRANULARITY_RE_GUARD = /^(?:[1-9][0-9]*(?:s|m|h|d|w|mo|y)|tick|event|block|fill|trade|l2_delta|l2_snapshot|snapshot)$/i;
 const FORBIDDEN_RAW_DATA_KEYS_GUARD = new Set([
   'rows', 'bars', 'candles', 'ohlcv', 'rawPayload', 'rawBytes', 'parquetBase64',
   'parquetBytes', 'blob', 'klines', 'ticks', 'quotes', 'trades', 'records', 'seriesData',

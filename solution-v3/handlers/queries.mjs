@@ -6421,6 +6421,68 @@ export const queries = {
       if (rejectionReason === 'none') issues.push('rejected_requires_explicit_rejection_reason');
     }
 
+    if (fa && (fa.pitForwardOnly !== undefined || fa.sourceCitationsJson !== undefined || fa.riskCritiqueJson !== undefined)) {
+      if (fa.pitForwardOnly !== true) {
+        issues.push('pit_social_intel_requires_forward_only_flag');
+      }
+      if (typeof fa.sourceCitationsJson !== 'string' || !fa.sourceCitationsJson.trim()) {
+        issues.push('pit_social_intel_missing_or_invalid_citations');
+      } else {
+        let parsedCitations = null;
+        try {
+          parsedCitations = JSON.parse(fa.sourceCitationsJson);
+        } catch {
+          parsedCitations = null;
+        }
+        if (!Array.isArray(parsedCitations) || parsedCitations.length === 0) {
+          issues.push('pit_social_intel_missing_or_invalid_citations');
+        } else {
+          let badCitation = false;
+          let futureLookahead = false;
+          for (const cit of parsedCitations) {
+            if (!cit || typeof cit !== 'object' || Array.isArray(cit)
+              || typeof cit.sourceId !== 'string' || !cit.sourceId.trim()
+              || typeof cit.platform !== 'string' || !cit.platform.trim()
+              || typeof cit.url !== 'string' || !/^https:\/\//i.test(cit.url.trim())) {
+              badCitation = true;
+              continue;
+            }
+            const obsMs = Date.parse(cit.observedAtUtc ?? cit.knownAt ?? '');
+            if (!Number.isFinite(obsMs)) {
+              badCitation = true;
+              continue;
+            }
+            if (obsMs > refMs) futureLookahead = true;
+            if (cit.publishedAtUtc !== undefined && cit.publishedAtUtc !== null) {
+              const pubMs = Date.parse(cit.publishedAtUtc);
+              if (!Number.isFinite(pubMs)) badCitation = true;
+              else if (pubMs > refMs) futureLookahead = true;
+            }
+          }
+          if (badCitation) issues.push('pit_social_intel_missing_or_invalid_citations');
+          if (futureLookahead) issues.push('pit_social_intel_future_citation_lookahead');
+        }
+      }
+      if (typeof fa.riskCritiqueJson !== 'string' || !fa.riskCritiqueJson.trim()) {
+        issues.push('pit_social_intel_missing_or_invalid_risk_critique');
+      } else {
+        let parsedCritique = null;
+        try {
+          parsedCritique = JSON.parse(fa.riskCritiqueJson);
+        } catch {
+          parsedCritique = null;
+        }
+        if (!parsedCritique || typeof parsedCritique !== 'object' || Array.isArray(parsedCritique)
+          || typeof parsedCritique.counterThesis !== 'string' || !parsedCritique.counterThesis.trim()
+          || !Array.isArray(parsedCritique.earlyFalsificationSignals) || parsedCritique.earlyFalsificationSignals.length === 0
+          || typeof parsedCritique.vetoTriggered !== 'boolean') {
+          issues.push('pit_social_intel_missing_or_invalid_risk_critique');
+        } else if (riskState === 'bounded' && parsedCritique.vetoTriggered === true) {
+          issues.push('bounded_blocked_by_red_team_risk_critique_veto');
+        }
+      }
+    }
+
     let recommendedDisposition = 'shadow_candidate';
     if (issues.length > 0) {
       recommendedDisposition = 'reject_validation_gate';
