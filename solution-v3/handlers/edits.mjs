@@ -1,8 +1,9 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
-import { freezeReplication, attestReplication } from './replication.mjs';
-import { cexReplayActor } from './cex-replay.mjs';
+import { precommitForward, verifyForward } from './forward-replication.mjs';
+import { freezeReplication, attestReplication, replicationMode } from './replication.mjs';
+import { CEX_REPLAY_FAMILIES, cexReplayActor } from './cex-replay.mjs';
 import { replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
@@ -537,6 +538,8 @@ export function createEdits({ domainRelations }) {
           ...(supersededByRef ? { supersededByRef } : {}),
           recordedAt,
           recordedBy,
+          ...([...CEX_REPLAY_FAMILIES.values()].includes(scope) && cexReplayActor(context.principal)
+            ? { registeredBy: cexReplayActor(context.principal), registeredAt: new Date().toISOString() } : {}),
           dataClassification,
           markings,
         });
@@ -1408,6 +1411,8 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    PrecommitForwardReplication: precommitForward,
+    VerifyForwardReplicationInputs: verifyForward,
     FreezeResearchReplication: freezeReplication,
     AttestResearchReplication: attestReplication,
 
@@ -1455,7 +1460,11 @@ export function createEdits({ domainRelations }) {
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async graph => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const approvesForward = replicationMode(current.properties) === 'forward'
+          && current.properties.state === 'AwaitingPlanApproval' && toState === 'Executing';
+        await graph.edit(study, current.revision, {
+          state: toState, ...(approvesForward ? { forwardPlanApprover: cexReplayActor(context.principal) } : {}),
+        });
       });
     },
 

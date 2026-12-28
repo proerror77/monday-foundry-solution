@@ -3804,13 +3804,31 @@ const replayUnits = value => {
   return BigInt(whole + fraction.padEnd(8, '0'));
 };
 
+// Historical inputs end 24h before September 2026. Forward inputs start only
+// after the registered December protection and a full day of separation.
+const FORWARD_REQUEST_SCHEMA = 'monday.cex_replay.forward_request.v1';
+const FORWARD_RECIPE_KEYS = CEX_REPLAY_KEYS.filter(k => k !== 'tapeSha256');
 function parseCexReplayRequest(raw) {
+  return replayPayload(raw, false);
+}
+
+// Precommit the full recipe before data exists. A recipe can never be executed.
+function parseForwardRecipe(raw) {
+  // Compact ASCII only. Reserve exactly the serialized key and SHA-256 without fabricating evidence.
+  if (typeof raw !== 'string' || raw.length + ',"tapeSha256":""'.length + 64 > 16_384) return null;
+  return replayPayload(raw, true);
+}
+
+function replayPayload(raw, recipe) {
   const r = compactReplayObject(raw, 16_384);
-  if (!r || !replayKeys(r, CEX_REPLAY_KEYS) || r.schema !== 'monday.cex_replay.request.v1'
-      || !replayId(r.studyId) || !replayId(r.splitId) || !replayHash(r.tapeSha256)
+  if (!r || !replayKeys(r, recipe ? FORWARD_RECIPE_KEYS : CEX_REPLAY_KEYS)) return null;
+  if (r.schema === FORWARD_REQUEST_SCHEMA) {
+    if (r.fromUs < 1_798_848_000_000_000 || (!recipe && r.toUs > Date.now() * 1000)) return null;
+  } else if (recipe || r.schema !== 'monday.cex_replay.request.v1' || r.toUs > 1_788_134_400_000_000) return null;
+  if (!replayId(r.studyId) || !replayId(r.splitId) || (!recipe && !replayHash(r.tapeSha256))
       || !CEX_REPLAY_FAMILIES.has(r.venue) || typeof r.symbol !== 'string' || !/^[A-Z0-9]{1,28}USDT$/.test(r.symbol)
       || !Number.isSafeInteger(r.fromUs) || !Number.isSafeInteger(r.toUs) || r.fromUs % 1000 || r.toUs % 1000
-      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000 || r.toUs > 1_788_134_400_000_000
+      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000
       || !Number.isInteger(r.intervalMs) || r.intervalMs < 1 || r.intervalMs > 86_400_000
       || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > CEX_REPLAY_SILENCE_MS
       || !Number.isFinite(r.threshold) || r.threshold < 0 || typeof r.formula !== 'object') return null;
@@ -3828,14 +3846,19 @@ function replayDecimal(raw) {
   return coefficient.length < 29 || (coefficient.length === 29 && coefficient <= '79228162514264337593543950335');
 }
 
-function parseCexReplayResult(raw, req, requestSha256, engineSha256) {
+function parseCexReplayResult(raw, req, requestSha256, engineSha256, forwardPermitSha256) {
   const r = compactReplayObject(raw, 4096);
   if (!r || r.schema !== 'monday.cex_replay.result.v1' || r.requestSha256 !== requestSha256 || r.engineSha256 !== engineSha256) return null;
+  let keys = CEX_REPLAY_RESULT_BASE;
+  if (req.schema === FORWARD_REQUEST_SCHEMA) {
+    if (!replayHash(forwardPermitSha256) || r.forwardPermitSha256 !== forwardPermitSha256) return null;
+    keys = [...keys, 'forwardPermitSha256'];
+  }
   if (r.state === 'failed') {
-    return replayKeys(r, [...CEX_REPLAY_RESULT_BASE, 'failureCode'])
+    return replayKeys(r, [...keys, 'failureCode'])
       && ['host_failed', 'timeout', 'invalid_receipt'].includes(r.failureCode) ? r : null;
   }
-  if (r.state !== 'completed' || !replayKeys(r, [...CEX_REPLAY_RESULT_BASE, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
+  if (r.state !== 'completed' || !replayKeys(r, [...keys, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
     ...CEX_REPLAY_BALANCES, 'minEventTsUs', 'maxEventTsUs'])) return null;
   if (!CEX_REPLAY_TRACES.every(k => replayHash(r[k])) || !CEX_REPLAY_BALANCES.every(k => replayDecimal(r[k]))
       || !CEX_REPLAY_COUNTS.every(k => Number.isSafeInteger(r[k]) && r[k] >= 0)
@@ -3856,6 +3879,7 @@ function cexReplayActor(principal) {
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+
 
 
 
@@ -4527,14 +4551,18 @@ function replayKnownMs(raw) {
   return Date.parse(raw);
 }
 
+const forwardStudyRows = objects => queryAllGuard(objects, { type: 'Study' }, 1000, true);
+const validReplayRefs = req => !QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
+  && !HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
+  && ![req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id));
+
 const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) => {
   const cutoff = replayKnownMs(requestedAt);
   if (!(cutoff <= Date.now() && replayKnownMs(p.knownAt) <= cutoff)) return null;
   const family = CEX_REPLAY_FAMILIES.get(req.venue);
   if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
-      || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
-      || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
-      || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
+      || !replayTime(p.periodTo, req.toUs) || !validReplayRefs(req)
+      || (replicationMode(p) === 'forward') !== (req.schema === FORWARD_REQUEST_SCHEMA)) return null;
   const rows = prefetched ?? await replaySplits(objects);
   if (!rows) return null;
   const row = rows.find(s => s.ref?.id === req.splitId);
@@ -4574,12 +4602,16 @@ const studyTrials = (objects, studyId) => queryAllGuard(objects, {
 
 // State transitions and provenance edits do not alter an experiment's approved design.
 // Include new Study fields by default so a future input cannot silently escape the binding.
-function trialPlanDigest(study, split) {
+function trialDesign(study) {
   const {
     state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
     ...plan
   } = study;
-  return sha256HexBoundary(canonicalJsonBoundary({ plan, splitKnownAt: split.properties.knownAt }));
+  return plan;
+}
+
+function trialPlanDigest(study, split) {
+  return sha256HexBoundary(canonicalJsonBoundary({ plan: trialDesign(study), splitKnownAt: split.properties.knownAt }));
 }
 
 function trialParameters(req) {
@@ -4631,9 +4663,13 @@ const inspectTrial = async (runId, p, objects, snapshot) => {
   if (['requested', 'approved'].includes(p.state) && (p.receiptJson || p.receiptSha256)) return blocked;
   if (p.state === 'requested' && !p.approvedBy) return { ...base, status: 'pending' };
   if (!p.approvedBy || p.approvedBy === p.requestedBy || p.approvedBy === sp.owner) return blocked;
-  const request = { ...base, requestJson: p.requestJson };
+  const forward = req.schema === FORWARD_REQUEST_SCHEMA;
+  if (forward && !snapshot?.checkingPair && !await reviewedForwardRun(objects, p)) return blocked;
+  const request = { ...base, requestJson: p.requestJson, ...(forward ? {
+    replicationDigest: p.replicationDigest, forwardAuditDigest: p.forwardAuditDigest, forwardPermitSha256: p.forwardPermitSha256,
+  } : {}) };
   if (p.state === 'approved') return { ...request, status: 'ready' };
-  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256);
+  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256, p.forwardPermitSha256);
   if (!receipt || receipt.state !== p.state || sha256HexBoundary(p.receiptJson) !== p.receiptSha256
       || Object.entries(trialMeasures(receipt)).some(([key, value]) => p[key] !== value)) return blocked;
   return { ...request, status: receipt.state, receiptJson: p.receiptJson, receiptSha256: p.receiptSha256 };
@@ -4642,7 +4678,13 @@ const inspectTrial = async (runId, p, objects, snapshot) => {
 const inspectCexReplay = async ({ runId }, context) => {
   if (!replayUser(context, 'RequestCexReplay')) return { runId, status: 'blocked' };
   const row = await tryReadGuard(context.objects, { type: 'ResearchRun', id: runId });
-  return inspectTrial(runId, row?.properties, context.objects);
+  const p = row?.properties;
+  // The worker uses this same public gate for preview, recheck, result writes and terminal retries.
+  if (p && p.requestedBy !== cexReplayActor(context.principal)) {
+    const req = parseCexReplayRequest(p.requestJson);
+    if (!req || req.schema === FORWARD_REQUEST_SCHEMA) return { runId, status: 'blocked' };
+  }
+  return inspectTrial(runId, p, context.objects);
 };
 
 const compareTrials = async ({ studyId }, context) => {
@@ -4932,6 +4974,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
+    CanPrecommitForwardReplication: canPrecommitForward,
+    CanVerifyForwardReplicationInputs: canVerifyForward,
     CanFreezeResearchReplication: canFreezeReplication,
     CanAttestResearchReplication: canAttestReplication,
 
@@ -4949,8 +4993,14 @@ function createGuards({ machineryTransitions = {} } = {}) {
           || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
       const splits = await replaySplits(context.objects);
       if (!splits) return false;
-      const split = await replaySplitForRequest(context.objects, sp, req, splits, new Date().toISOString());
+      const knownAt = new Date().toISOString();
+      const split = await replaySplitForRequest(context.objects, sp, req, splits, knownAt);
       if (!split) return false;
+      if (req.schema === FORWARD_REQUEST_SCHEMA) {
+        const design = await readForwardDesign(context.objects, sp, splits);
+        const requestedBy = cexReplayActor(context.principal);
+        if (!matchesForwardRecipe(design, req, { requestedBy, variable, arm, engineSha256, knownAt })) return false;
+      }
       const trials = await studyTrials(context.objects, study.id);
       if (!trials || trials.length > trialBudget(sp)) return false;
       const runId = researchRunRef(requestJson).id;
@@ -4983,6 +5033,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!p || p.runId !== run.id || p.requestSha256 !== requestSha256 || p.engineSha256 !== engineSha256
           || p.requestedBy === actor || p.receiptJson || p.receiptSha256) return false;
       const scope = await trialScope(p, context.objects);
+      if (scope?.req.schema === FORWARD_REQUEST_SCHEMA && (actor === p.forwardReviewer
+          || !await reviewedForwardRun(context.objects, p))) return false;
       return Boolean(scope) && (!replicationMode(scope.sp) || replayHash(p.replicationDigest)) && scope.sp.owner !== actor && (
         (p.state === 'requested' && !p.approvedBy) || (p.state === 'approved' && p.approvedBy === actor));
     },
@@ -4992,7 +5044,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
-      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
+      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256, current.forwardPermitSha256));
     },
 
     async CanCreateStudy(
@@ -5010,6 +5062,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim() || parentStudyRef === studyId) return false;
         if (objects && !(await tryReadGuard(objects, { type: 'Study', id: parentStudyRef }))) return false;
       }
+      if (replicationMode({ budgetCapJson }) === 'forward' && knownAt !== undefined) return false;
       if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
       }
@@ -5037,7 +5090,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
         addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
       ].some((v) => v !== undefined);
-      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+      if (mutatesExecutionCriticalPlan && (doc.properties.forwardDigest || !['Proposed', 'Planning', 'Blocked'].includes(currentState))) {
         return false;
       }
 
@@ -5132,10 +5185,9 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterValidationSplit(
-      { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings },
-      { objects },
-    ) {
+    async CanRegisterValidationSplit(input, context) {
+      const { objects } = context;
+      const { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings } = input;
       if (typeof splitId !== 'string' || !splitId || SOURCE_MIRROR_KEY_RE.test(splitId)) return false;
       if (role === 'boundary_projection') return false;
       const startMs = Date.parse(rangeFrom ?? '');
@@ -5150,21 +5202,32 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const studyDoc = await tryReadGuard(objects, { type: 'Study', id: studyRef });
       if (!studyDoc) return false;
       const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
-      if (!reqFamily) return false;
+      if (!reqFamily || (datasetFamily !== reqFamily && [...CEX_REPLAY_FAMILIES.values()].includes(reqFamily))) return false;
       const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
         ? studyDoc.properties.datasetFamily.trim()
         : null;
       if (studyFamily && studyFamily !== reqFamily) return false;
+      if (PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(role) && replicationMode(studyDoc.properties) === 'forward') {
+        if (!replicationPrincipal(context, 'research-agent', 'PrecommitForwardReplication')
+            || replicationPrincipal(context, 'independent-evaluator', 'VerifyForwardReplicationInputs')
+            || replicationPrincipal(context, 'operator', 'ApproveResearchRun')
+            || cexReplayActor(context.principal) !== studyDoc.properties.forwardCommittedBy
+            || !forwardSplitAllowed(studyDoc.properties, input)) return false;
+      }
 
+      // Only a frozen or restricted holdout takes priority over a reserved split key.
+      if (role === 'holdout' && input.frozen === false && !hasRestrictedMarkingGuard(input)) {
+        const studies = await forwardStudyRows(objects);
+        return Boolean(studies) && !studies.some(st => forwardSplitConflict(st.properties, [splitId], input));
+      }
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
         // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
-        const [allSplits, allStudies] = await Promise.all([
-          queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
-          queryAllGuard(objects, { type: 'Study' }),
-        ]);
+        const [allSplits, allStudies] = await Promise.all([replaySplits(objects), forwardStudyRows(objects)]);
+        if (!allSplits || !allStudies) return false;
         const studyFamilyById = new Map();
         for (const st of allStudies) {
+          if (forwardSplitConflict(st.properties, [splitId], input)) return false;
           const id = st.ref?.id ?? st.properties?.studyId;
           if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
         }
@@ -6184,6 +6247,11 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)
         && await hasBlockingStudyReview(objects, study.id)) return false;
 
+    if (replicationMode(sp) === 'forward') {
+      if (toState === 'RunningOnCloud' || (sp.forwardDigest && toState === 'Planning')) return false;
+      if (fromState === 'AwaitingPlanApproval' && toState === 'Executing'
+          && !isAuthorizedP3ActionGuardPrincipal(principal, objects, new Set(['independent-evaluator', 'operator']), 'VerifyForwardReplicationInputs')) return false;
+    }
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
       const owner = sp.owner;
@@ -18226,10 +18294,11 @@ const queries = {
 
 
 
+
 // Reserve the marker at creation. Malformed values stay quarantined even on older rows.
 function replicationBudgetMode(budget) {
   if (!budget || !Object.hasOwn(budget, 'replication')) return undefined;
-  return budget.maxTrials === 2 && ['historical', 'synthetic'].includes(budget.replication)
+  return budget.maxTrials === 2 && ['historical', 'synthetic', 'forward'].includes(budget.replication)
     ? budget.replication : 'invalid';
 }
 
@@ -18242,22 +18311,29 @@ const replicationPrincipal = (ctx, role, action) => Boolean(cexReplayActor(ctx.p
   && !ctx.scenarioEvaluation && !ctx.objects?.model?.scenario
   && isAuthorizedP3ActionGuardPrincipal(ctx.principal, ctx.objects, new Set([role]), action);
 
-async function eligibleLesson(objects, directiveId, datasetFamily, asOf) {
+const eligibleLesson = async (objects, directiveId, datasetFamily, asOf, forward = false) => {
   // Limit privileged callers to the same unmarked inputs as the research principal.
+  let registration;
   const reader = {
-    query(spec) {
+    async query(spec) {
       if (!['ValidationSplit', 'EvaluationReport', 'LearningDirective'].includes(spec.type)) return objects.query(spec);
-      return objects.query({ ...spec, filter: replicationUnmarkedFilter() });
+      const page = await objects.query({ ...spec, filter: replicationUnmarkedFilter() });
+      if (spec.type === 'LearningDirective') {
+        const row = page.items.find(item => item.properties.directiveId === directiveId);
+        if (row) registration = { registeredBy: row.properties.registeredBy, registeredAt: row.properties.registeredAt };
+      }
+      return page;
     },
   };
   const { eligibleDirectives } = await queries.ListEligibleResearchDirectives({ datasetFamily, asOf }, { objects: reader });
-  return eligibleDirectives.find(d => d.directiveId === directiveId && d.scope === datasetFamily);
-}
+  const match = eligibleDirectives.find(d => d.directiveId === directiveId && d.scope === datasetFamily);
+  return forward && match ? { ...match, ...registration } : match;
+};
 
 async function replicationPair(objects, studyId, splits, directiveId) {
   const study = await objects.read({ type: 'Study', id: studyId });
   const p = study?.properties;
-  if (p?.studyId !== studyId || !['historical', 'synthetic'].includes(replicationMode(p))
+  if (p?.studyId !== studyId || !['historical', 'synthetic', 'forward'].includes(replicationMode(p))
       || p.targetMetric !== 'paired_net_lift_usd' || p.targetThreshold !== 0
       || trialBudget(p) !== 2 || !p.addressedDirectiveRefs?.includes(directiveId)
       || !['Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded'].includes(p.state)
@@ -18271,7 +18347,7 @@ async function replicationPair(objects, studyId, splits, directiveId) {
     const r = row?.properties;
     if (!r || r.studyRef !== studyId || r.maxTrials !== 2
         || !(Date.parse(p.knownAt) <= Date.parse(r.knownAt) && Date.parse(r.knownAt) <= Date.now())) return null;
-    const view = await inspectTrial(row.ref.id, r, objects, { study, splits, reviewBlocked: false });
+    const view = await inspectTrial(row.ref.id, r, objects, { study, splits, reviewBlocked: false, checkingPair: true });
     if (view.status === 'blocked') return null;
     requests.push(JSON.parse(r.requestJson));
   }
@@ -18317,14 +18393,23 @@ async function replicationPlan(objects, run, directiveId, replicationStudyId) {
   const lesson = await eligibleLesson(objects, directiveId, first.p.datasetFamily, first.p.knownAt);
   if (!lesson || !(Date.parse(lesson.recordedAt) <= a.fromUs / 1000)
       || !(Date.parse(first.p.knownAt) <= Date.parse(later.p.knownAt))) return null;
+  const mode = replicationMode(first.p);
+  let forward;
+  if (mode === 'forward') {
+    forward = await readForwardDesign(objects, first.p, splits);
+    if (!forward || forward.input.directiveId !== directiveId || forward.input.replicationStudyId !== replicationStudyId
+        || ![...first.requests, ...later.requests].every((req, i) => matchesForwardRecipe(forward, req, trials[i]))) return null;
+  }
   const digest = replicationHash({
+    ...(forward ? { forwardDigest: forward.patch.forwardDigest } : {}),
     protocol: 'monday.net_replay_replication.v1', lesson,
     budget: JSON.parse(first.p.budgetCapJson),
     trials: trials.map(t => [t.runId, t.arm, t.variable, t.requestSha256, t.engineSha256, t.studyRevision, t.splitRevision]),
   });
   const actors = new Set([first.p.owner, later.p.owner, lesson.recordedBy,
     ...trials.flatMap(t => [t.requestedBy, t.approvedBy])]);
-  return { digest, rows, trials, actors, mode: replicationMode(first.p) };
+  if (forward) actors.add(forward.registeredBy);
+  return { digest, rows, trials, actors, mode, forward };
 }
 
 const canFreezeReplication = async ({ run, directiveId, replicationStudyId }, ctx) => {
@@ -18359,16 +18444,23 @@ function replicationLift(base, guided) {
   return (delta < 0n ? '-' : '') + digits.slice(0, -28) + '.' + digits.slice(-28);
 }
 
+const frozenReplication = async (objects, run) => {
+  const anchor = (await objects.read(run))?.properties;
+  if (!anchor?.adoptedDirectiveId || anchor.replicationAnchorId !== run.id) return null;
+  const plan = await replicationPlan(objects, run, anchor.adoptedDirectiveId, anchor.replicationStudyId);
+  if (!plan || !plan.trials.every(t => t.replicationDigest === plan.digest && t.replicationAnchorId === run.id
+      && t.replicationFrozenAt === anchor.replicationFrozenAt && Date.parse(t.knownAt) <= Date.parse(t.replicationFrozenAt)
+      && Date.parse(t.replicationFrozenAt) <= Date.now())) return null;
+  return plan;
+};
+
 async function replicationEvidence(objects, run) {
   const unavailable = {
     adopted: false, consumed: false, feedbackEligible: false, verdict: 'inconclusive', reason: 'unavailable_or_not_frozen',
   };
-  const anchor = (await objects.read(run))?.properties;
-  if (!anchor?.adoptedDirectiveId || anchor.replicationAnchorId !== run.id) return { view: unavailable };
-  const plan = await replicationPlan(objects, run, anchor.adoptedDirectiveId, anchor.replicationStudyId);
-  if (!plan || !plan.trials.every(t => t.replicationDigest === plan.digest && t.replicationAnchorId === run.id
-      && t.replicationFrozenAt === anchor.replicationFrozenAt && Date.parse(t.knownAt) <= Date.parse(t.replicationFrozenAt)
-      && Date.parse(t.replicationFrozenAt) <= Date.now())) return { view: unavailable };
+  const plan = await frozenReplication(objects, run);
+  if (!plan) return { view: unavailable };
+  const anchor = plan.trials[1];
   const { trials, actors } = plan;
   const view = {
     ...unavailable, adopted: true, directiveId: anchor.adoptedDirectiveId,
@@ -18376,6 +18468,12 @@ async function replicationEvidence(objects, run) {
     arms: trials.map(t => ({ runId: t.runId, arm: t.arm, studyId: t.studyRef, state: t.state })),
   };
   const gap = reason => ({ view: { ...view, reason } });
+  if (plan.forward) {
+    if (!validForwardReview(plan)) return gap('independent_input_review_required');
+
+    view.forwardReviewDigest = anchor.forwardReviewDigest;
+    view.forwardAuditDigest = anchor.forwardAuditDigest;
+  }
   if (!trials.every(t => t.state === 'completed')) return gap(trials.some(t => t.state === 'failed') ? 'failed_arm' : 'pending_arms');
   const results = trials.map(t => JSON.parse(t.receiptJson));
   if (new Set(results.map(r => r.hostReceiptSha256)).size !== 4) return gap('duplicate_receipt');
@@ -18394,10 +18492,13 @@ async function replicationEvidence(objects, run) {
   view.firstNetLiftUsd = replicationLift(results[0], results[1]);
   view.laterNetLiftUsd = replicationLift(results[2], results[3]);
   if (plan.mode === 'synthetic') return gap('synthetic_only');
-  view.receiptDigest = replicationHash({ protocol: plan.digest, receipts: trials.map(t => t.receiptSha256) });
-  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors };
+  view.receiptDigest = replicationHash({ protocol: plan.digest,
+    ...(plan.forward ? { forwardReviewDigest: anchor.forwardReviewDigest } : {}), receipts: trials.map(t => t.receiptSha256) });
+  const validAudit = digest => replayHash(digest)
+    && (!plan.forward || distinctForwardOutcomeAudit(plan, results, view.receiptDigest, digest));
+  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors, validAudit };
   if (actors.has(anchor.replicationEvaluator) || anchor.replicationReceiptDigest !== view.receiptDigest
-      || !replayHash(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
+      || !validAudit(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
   const positive = [view.firstNetLiftUsd, view.laterNetLiftUsd].every(n => replicationUnits(n) > 0n);
   return { view: { ...view, verdict: positive ? 'supported' : 'refuted',
     reason: 'reviewed_net_lift', auditDigest: anchor.replicationAuditDigest } };
@@ -18418,8 +18519,9 @@ const canAttestReplication = async ({ run, receiptDigest, auditDigest }, ctx) =>
   if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
       || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
       || !replayHash(auditDigest) || !replayHash(receiptDigest) || auditDigest === receiptDigest) return false;
-  const { view, actors } = await replicationEvidence(ctx.objects, run);
+  const { view, actors, validAudit } = await replicationEvidence(ctx.objects, run);
   return view.reason === 'independent_review_required' && receiptDigest === view.receiptDigest
+    && validAudit(auditDigest)
     && !actors.has(cexReplayActor(ctx.principal));
 };
 
@@ -18433,10 +18535,272 @@ const attestReplication = ({ run, receiptDigest, auditDigest }, ctx) =>
     });
   });
 
+// --- forward-replication.mjs ---
+// A forward reservation predates both tapes. It contains no tape or executable path.
+// The second review binds the archived bytes, after observation and before approval.
+
+
+
+
+const FORWARD_DAY_MS = 86_400_000;
+const forwardExample = /synthetic|fixture|example/i;
+const forwardState = p => ['Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded'].includes(p.state);
+const forwardGap = (a, b) => a.toUs + FORWARD_DAY_MS * 1000 <= b.fromUs || b.toUs + FORWARD_DAY_MS * 1000 <= a.fromUs;
+const sameForwardFamily = (stored, family) => typeof stored !== 'string' || !stored.trim() || stored.trim() === family;
+const forwardRange = p => ({ fromUs: replayKnownMs(p.rangeFrom) * 1000, toUs: replayKnownMs(p.rangeTo) * 1000 });
+
+function forwardStudyPlan(p) {
+  const { forwardDigest, forwardPlanJson, forwardCommittedAt, forwardCommittedBy, ...design } = trialDesign(p);
+  return replicationHash(design);
+}
+
+function forwardWindowPair(input, first, later) {
+  const control = parseForwardRecipe(input.controlJson);
+  const guided = parseForwardRecipe(input.guidedJson);
+  if (!control || !guided || !['train', 'inner_dev'].includes(input.splitRole)
+      || !replayHash(input.selectionDigest) || !replayHash(input.engineSha256) || input.selectionDigest === input.engineSha256
+      || first.studyId !== control.studyId || input.study.id !== control.studyId || input.replicationStudyId !== later.studyId
+      || first.parentStudyRef || later.parentStudyRef !== first.studyId || later.studyId === first.studyId
+      || first.datasetFamily !== CEX_REPLAY_FAMILIES.get(control.venue) || first.datasetFamily !== later.datasetFamily
+      || first.paradigm !== later.paradigm || first.hypothesisAxis !== later.hypothesisAxis
+      || replicationHash(JSON.parse(first.budgetCapJson)) !== replicationHash(JSON.parse(later.budgetCapJson))
+      || !replayTime(first.periodFrom, control.fromUs) || !replayTime(first.periodTo, control.toUs)
+      || control.splitId === input.replicationSplitId) return null;
+  const changed = Object.keys(control).filter(k => canonicalJsonBoundary(control[k]) !== canonicalJsonBoundary(guided[k]));
+  if (changed.length !== 1 || !['latencyMs', 'intervalMs', 'threshold', 'formula'].includes(changed[0])) return null;
+  const second = {
+    studyId: later.studyId, splitId: input.replicationSplitId,
+    fromUs: replayKnownMs(later.periodFrom) * 1000, toUs: replayKnownMs(later.periodTo) * 1000,
+  };
+  if (!(second.fromUs >= control.toUs + FORWARD_DAY_MS * 1000)
+      || second.toUs - second.fromUs !== control.toUs - control.fromUs
+      || !replayTime(later.periodFrom, second.fromUs) || !replayTime(later.periodTo, second.toUs)
+      || ![control, guided].every(r => parseForwardRecipe(JSON.stringify({ ...r, ...second })))) return null;
+  return { windows: [control, { ...control, ...second }], guided, variable: changed[0] };
+}
+
+function forwardWindowsClear(pair, family, splits, reserving) {
+  const boundary = resolveDatasetBoundaryProjection(family, splits);
+  if (!boundary.ok) return false;
+  for (const w of pair.windows) {
+    if (!validReplayRefs(w) || [w.studyId, w.splitId].some(id => SOURCE_MIRROR_KEY_RE.test(id)
+        || boundary.restrictedRefDigests.has(sha256HexBoundary(id)))
+        || splitWindowViolatesHoldoutGuard(new Date(w.fromUs / 1000).toISOString(), new Date(w.toUs / 1000).toISOString(),
+          family, splits, new Map(), { purgeGapSeconds: 86_400, dynamicProtectedWindows: boundary.windows })) return false;
+  }
+  const ids = pair.windows.map(w => w.splitId);
+  const tapes = new Set();
+  for (const { properties: s } of splits) {
+    const i = ids.indexOf(s.splitId);
+    if (s.role === 'boundary_projection') {
+      if (i !== -1) return false;
+      continue;
+    }
+    if (i !== -1) {
+      if (reserving || s.studyRef !== pair.windows[i].studyId || s.datasetFamily !== family
+          || !replayHash(s.evidenceDigest) || tapes.has(s.evidenceDigest)) return false;
+      tapes.add(s.evidenceDigest);
+    } else if (sameForwardFamily(s.datasetFamily, family)) {
+      const range = forwardRange(s);
+      if (!(range.fromUs < range.toUs) || pair.windows.some(w => !forwardGap(range, w))) return false;
+    }
+  }
+  return !splits.some(({ properties: s }) => !ids.includes(s.splitId) && tapes.has(s.evidenceDigest));
+}
+
+// ValidationSplit keys are global. Both studies carry the reservation before either tape exists.
+// Only the named study may register its own reserved key, and only for its original role.
+function forwardSplitConflict(study, keys, registration) {
+  if (!study?.forwardDigest) return false;
+  let plan;
+  try { plan = JSON.parse(study.forwardPlanJson); } catch { return true; }
+  const control = parseForwardRecipe(plan?.controlJson);
+  if (!control || !plan.replicationStudyId || !plan.replicationSplitId) return true;
+  const conflict = (id, owner) => keys.includes(id)
+    && (!registration || registration.studyRef !== owner || registration.role !== plan.splitRole);
+  return conflict(control.splitId, control.studyId) || conflict(plan.replicationSplitId, plan.replicationStudyId);
+}
+
+async function forwardDesign(objects, input, splits, actor, committedAt, reserving) {
+  if (input?.study?.type !== 'Study' || !actor || !splits) return null;
+  const rows = [];
+  const at = replayKnownMs(committedAt);
+  for (const id of [input.study.id, input.replicationStudyId]) {
+    const row = await objects.read({ type: 'Study', id });
+    const p = row?.properties;
+    if (!p || p.studyId !== id || replicationMode(p) !== 'forward' || trialBudget(p) !== 2
+        || p.targetMetric !== 'paired_net_lift_usd' || p.targetThreshold !== 0
+        || !p.forwardPlanApprover || [actor, p.owner].includes(p.forwardPlanApprover)
+        || !p.falsifiableHypothesis?.trim() || !p.acceptanceCriteria?.trim()
+        || !p.addressedDirectiveRefs?.includes(input.directiveId) || !forwardState(p)
+        || !(replayKnownMs(p.knownAt) <= at && at <= Date.now())
+        || Object.keys(p).some(k => k.startsWith('cexReplay'))
+        || forwardExample.test([p.studyId, p.title, p.owner, p.problem, p.falsifiableHypothesis, p.acceptanceCriteria].join(' '))
+        || await replicationReviewBlocked(objects, id)) return null;
+    if (reserving && (p.state !== 'Executing' || p.forwardDigest || p.forwardPlanJson || p.forwardCommittedAt
+        || p.forwardCommittedBy || (await studyTrials(objects, id))?.length !== 0)) return null;
+    rows.push(row);
+  }
+  const [first, later] = rows.map(row => row.properties);
+  const pair = forwardWindowPair(input, first, later);
+  if (!pair || !(at * 1000 < pair.windows[0].fromUs) || replayKnownMs(first.knownAt) > replayKnownMs(later.knownAt)
+      || forwardExample.test([actor, input.directiveId, ...pair.windows.map(w => w.splitId)].join(' '))
+      || !forwardWindowsClear(pair, first.datasetFamily, splits, reserving)) return null;
+  // Do not reserve multiple treatments for one period and choose a winner after observation.
+  const reservedKeys = pair.windows.map(w => w.splitId);
+  const others = await forwardStudyRows(objects);
+  if (!others || others.some(({ properties: other }) => {
+    if (!other.forwardDigest || [first.studyId, later.studyId].includes(other.studyId)) return false;
+    if (reserving && forwardSplitConflict(other, reservedKeys)) return true;
+    if (!sameForwardFamily(other.datasetFamily, first.datasetFamily)) return false;
+    const range = forwardRange({ rangeFrom: other.periodFrom, rangeTo: other.periodTo });
+    return !(range.fromUs < range.toUs) || pair.windows.some(w => !forwardGap(range, w));
+  })) return null;
+  const lesson = await eligibleLesson(objects, input.directiveId, first.datasetFamily, first.knownAt, true);
+  if (!lesson?.registeredBy || lesson.registeredBy.startsWith('org:')
+      || !(replayKnownMs(lesson.registeredAt) <= replayKnownMs(first.knownAt))
+      || !(replayKnownMs(lesson.recordedAt) <= replayKnownMs(first.knownAt)) || !lesson.recordedBy
+      || forwardExample.test([lesson.title, lesson.summary, lesson.falsifiedClaim, lesson.recordedBy, lesson.registeredBy].join(' '))) return null;
+  const forwardPlanJson = canonicalJsonBoundary(input);
+  if (forwardPlanJson.length > 65_536) return null;
+  const forwardDigest = replicationHash({
+    protocol: 'monday.forward_precommit.v1', actor, committedAt, input, lesson,
+    studies: [first, later].map(forwardStudyPlan),
+  });
+  const patch = { forwardPlanJson, forwardDigest, forwardCommittedBy: actor, forwardCommittedAt: committedAt };
+  if (!reserving && [first, later].some(p => Object.entries(patch).some(([k, v]) => p[k] !== v))) return null;
+  return { rows, patch, ...pair, input, actor, registeredBy: lesson.registeredBy };
+}
+
+const canPrecommitForward = async (input, ctx) => {
+  if (!replicationPrincipal(ctx, 'research-agent', 'PrecommitForwardReplication')
+      || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')) return false;
+  const splits = await replaySplits(ctx.objects);
+  return Boolean(await forwardDesign(ctx.objects, input, splits, cexReplayActor(ctx.principal), new Date().toISOString(), true));
+};
+
+const precommitForward = (input, ctx) => ctx.edit(input.study, async graph => {
+  const splits = await replaySplits(graph);
+  const plan = await forwardDesign(graph, input, splits, cexReplayActor(ctx.principal), new Date().toISOString(), true);
+  if (!plan || Date.now() * 1000 >= plan.windows[0].fromUs) throw new Error('Forward reservation unavailable');
+  for (const row of plan.rows) await graph.edit(row.ref, row.revision, plan.patch);
+});
+
+const readForwardDesign = async (objects, study, splits) => {
+  let input;
+  try { input = JSON.parse(study.forwardPlanJson); } catch { return null; }
+  const design = await forwardDesign(objects, input, splits, study.forwardCommittedBy, study.forwardCommittedAt, false);
+  if (!design || design.patch.forwardDigest !== study.forwardDigest
+      || design.windows[1].toUs > Date.now() * 1000) return null;
+  // Both tapes must be available before any of the four requests can consume a trial.
+  const now = new Date().toISOString();
+  for (const [i, w] of design.windows.entries()) {
+    const split = splits.find(row => row.properties.splitId === w.splitId)?.properties;
+    if (!split || split.role !== design.input.splitRole || !(replayKnownMs(split.knownAt) * 1000 >= w.toUs)
+        || forwardExample.test([split.title, split.rule, split.inputSnapshotResourceId].join(' '))
+        || !await replaySplitForRequest(objects, design.rows[i].properties, { ...w, tapeSha256: split.evidenceDigest }, splits, now)) return null;
+  }
+  return design;
+};
+
+function matchesForwardRecipe(design, req, run) {
+  const w = design?.windows.find(window => window.studyId === req.studyId);
+  if (!w || run.requestedBy !== design.actor || run.engineSha256 !== design.input.engineSha256
+      || !(replayKnownMs(run.knownAt) * 1000 >= design.windows[1].toUs)) return false;
+  const { tapeSha256, ...recipe } = req;
+  if (run.arm === 'unguided_control' && run.variable === 'baseline') return replicationHash(recipe) === replicationHash(w);
+  if (run.arm !== 'guided' || run.variable !== design.variable) return false;
+  return replicationHash(recipe) === replicationHash({ ...w, [design.variable]: design.guided[design.variable] });
+}
+
+function forwardSplitAllowed(p, s) {
+  let input;
+  try { input = JSON.parse(p.forwardPlanJson); } catch { return false; }
+  const first = parseForwardRecipe(input?.controlJson);
+  const splitId = first?.studyId === p.studyId ? first.splitId : input?.replicationSplitId;
+  return Boolean(first && p.state === 'Executing' && p.forwardDigest && s.knownAt === undefined && s.frozen !== false
+    && replayHash(s.evidenceDigest) && s.splitId === splitId && s.role === input.splitRole
+    && s.rangeFrom === p.periodFrom && s.rangeTo === p.periodTo && replayKnownMs(p.periodTo) <= Date.now()
+    && ['PUBLIC', 'INTERNAL'].includes(s.dataClassification?.sensitivity)
+    && s.markings?.length === 0 && s.dataClassification?.compartments?.length === 0);
+}
+
+function forwardInputDigests(plan) {
+  return new Set([plan.digest, plan.forward.patch.forwardDigest, plan.forward.input.selectionDigest,
+    ...plan.forward.rows.map(r => r.properties.screeningSpecDigest),
+    ...plan.trials.flatMap(t => [t.engineSha256, t.requestSha256, t.tapeSha256, t.planDigest, t.formulaDigest])]);
+}
+
+// An outcome audit is a separate artifact. Check the same exclusions on submission and every verdict read.
+function distinctForwardOutcomeAudit(plan, results, receiptDigest, auditDigest) {
+  if (receiptDigest === auditDigest || forwardInputDigests(plan).has(auditDigest)) return false;
+  return plan.trials.every((t, i) => ![t.forwardAuditDigest, t.forwardReviewDigest, t.forwardPermitSha256,
+    t.receiptSha256, results[i].hostReceiptSha256, results[i].bboTraceSha256, results[i].executionEventsSha256,
+    results[i].ledgerCheckpointDigest].includes(auditDigest));
+}
+
+// Only digests cross the Ontology boundary. The independently keyed offline verifier
+// validates each detached permit against the executable and the exact request bytes.
+function reviewedInputs(plan, reviewer, reviewedAt, auditDigest, permits) {
+  if (!reviewer || plan.actors.has(reviewer) || !replayHash(auditDigest)
+      || !Array.isArray(permits) || permits.length !== 4 || !permits.every(p => replayHash(p?.permitSha256))
+      || new Set(permits.map(p => p.permitSha256)).size !== 4
+      || !(replayKnownMs(plan.trials[0].replicationFrozenAt) <= replayKnownMs(reviewedAt)
+        && replayKnownMs(reviewedAt) <= Date.now())) return null;
+  const reserved = forwardInputDigests(plan);
+  if (reserved.has(auditDigest)) return null;
+  const files = plan.trials.map(t => permits.find(p => p.runId === t.runId));
+  if (files.some(p => !p || p.permitSha256 === auditDigest || reserved.has(p.permitSha256))) return null;
+  const forwardReviewDigest = replicationHash({
+    protocol: 'monday.forward_review.v1', replicationDigest: plan.digest, auditDigest, reviewer, reviewedAt, permits: files,
+  });
+  return files.map(file => ({
+    forwardReviewDigest, forwardReviewer: reviewer, forwardReviewedAt: reviewedAt,
+    forwardAuditDigest: auditDigest, forwardPermitSha256: file.permitSha256,
+  }));
+}
+
+async function newForwardReview(objects, input, actor) {
+  const plan = await frozenReplication(objects, input.run);
+  if (!plan?.forward || plan.digest !== input.replicationDigest || !plan.trials.every(t =>
+    t.state === 'requested' && !t.approvedBy && !Object.keys(t).some(k => k.startsWith('forward')))) return null;
+  const patches = reviewedInputs(plan, actor, new Date().toISOString(), input.auditDigest, input.permits);
+  return patches && { rows: plan.rows, patches };
+}
+
+const canVerifyForward = async (input, ctx) =>
+  input.run?.type === 'ResearchRun' && replicationPrincipal(ctx, 'independent-evaluator', 'VerifyForwardReplicationInputs')
+  && !replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
+  && !replicationPrincipal(ctx, 'research-agent', 'RequestCexReplay')
+  && Boolean(await newForwardReview(ctx.objects, input, cexReplayActor(ctx.principal)));
+
+const verifyForward = (input, ctx) => ctx.edit(input.run, async graph => {
+  const review = await newForwardReview(graph, input, cexReplayActor(ctx.principal));
+  if (!review) throw new Error('Forward inputs changed or already reviewed');
+  for (const [i, row] of review.rows.entries()) await graph.edit(row.ref, row.revision, review.patches[i]);
+});
+
+function validForwardReview(plan) {
+  if (!plan?.forward) return false;
+  const [first] = plan.trials;
+  const permits = plan.trials.map(t => ({ runId: t.runId, permitSha256: t.forwardPermitSha256 }));
+  const patches = reviewedInputs(plan, first.forwardReviewer, first.forwardReviewedAt, first.forwardAuditDigest, permits);
+  return Boolean(patches) && plan.trials.every((t, i) => Object.entries(patches[i]).every(([k, v]) => t[k] === v));
+}
+
+// Recompute all four runs and both protected intervals. Never use an old review
+// as a replacement for a currently valid, unmarked input set.
+const reviewedForwardRun = async (objects, p) => {
+  if (!p.replicationAnchorId || !p.forwardReviewer) return false;
+  const plan = await frozenReplication(objects, { type: 'ResearchRun', id: p.replicationAnchorId });
+  return validForwardReview(plan) && plan.trials.some(t => t.runId === p.runId && replicationHash(p) === replicationHash(t));
+};
+
 // --- edits.mjs ---
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+
 
 
 
@@ -18954,6 +19318,8 @@ function createEdits({ domainRelations }) {
           ...(supersededByRef ? { supersededByRef } : {}),
           recordedAt,
           recordedBy,
+          ...([...CEX_REPLAY_FAMILIES.values()].includes(scope) && cexReplayActor(context.principal)
+            ? { registeredBy: cexReplayActor(context.principal), registeredAt: new Date().toISOString() } : {}),
           dataClassification,
           markings,
         });
@@ -19825,6 +20191,8 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    PrecommitForwardReplication: precommitForward,
+    VerifyForwardReplicationInputs: verifyForward,
     FreezeResearchReplication: freezeReplication,
     AttestResearchReplication: attestReplication,
 
@@ -19872,7 +20240,11 @@ function createEdits({ domainRelations }) {
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async graph => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const approvesForward = replicationMode(current.properties) === 'forward'
+          && current.properties.state === 'AwaitingPlanApproval' && toState === 'Executing';
+        await graph.edit(study, current.revision, {
+          state: toState, ...(approvesForward ? { forwardPlanApprover: cexReplayActor(context.principal) } : {}),
+        });
       });
     },
 
