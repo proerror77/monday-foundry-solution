@@ -15428,10 +15428,18 @@ const queries = {
       .map((i) => i.ref?.id ?? i.properties?.instrumentId)
       .filter(Boolean);
     const predUIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
-    const [underlyings, markets] = await Promise.all([
+    const [initialUnderlyings, markets] = await Promise.all([
       queryAllByIn(objects, 'Underlying', 'underlyingId', predUIds),
       queryAllByIn(objects, 'Market', 'instrumentRef', predInstIds),
     ]);
+    const loadedUIds = new Set(initialUnderlyings.map((u) => u.ref?.id ?? u.properties?.underlyingId).filter(Boolean));
+    const missingCliqueUIds = initialUnderlyings
+      .flatMap((u) => (Array.isArray(u.properties?.mutuallyExclusiveRefs) ? u.properties.mutuallyExclusiveRefs : []))
+      .filter((id) => typeof id === 'string' && id.trim() !== '' && !loadedUIds.has(id));
+    const extraUnderlyings = missingCliqueUIds.length
+      ? await queryAllByIn(objects, 'Underlying', 'underlyingId', missingCliqueUIds)
+      : [];
+    const underlyings = [...initialUnderlyings, ...extraUnderlyings];
     const activeVenueIds = new Set(
       venues
         .filter((v) => {
