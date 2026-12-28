@@ -8,6 +8,7 @@
 // Runs on its own throwaway Compose project (`monday-foundry-v2-p6-e2e`) and port (`3392`), never touching
 // monday-foundry-local (3310), monday-foundry-v2 (3312), or any other e2e test.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ import { buildManifestIndex } from '../integrations/domain-collectors.mjs';
 import { collectAndSyncDomains } from '../integrations/domain-sync.mjs';
 import { makeCompleteDomainsFixture } from './fixtures/domains-fixture.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p6-backups-'));
 const env = environment('monday-foundry-v2-p6-e2e', 3392, { backups });
 

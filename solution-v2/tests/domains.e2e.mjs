@@ -3,6 +3,7 @@
 // & Pipelines + RelateDomainRecords + partial-run non-unknown preservation + idempotency.
 // Runs on its own throwaway Compose project & port (3395), never touching monday-foundry-local or monday-foundry-v2.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,7 @@ import { collectAndSyncDomains } from '../integrations/domain-sync.mjs';
 import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCE_TYPES } from '../resources/domains.mjs';
 import { makeCompleteDomainsFixture } from './fixtures/domains-fixture.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p4-sources-backups-'));
 const env = environment('monday-foundry-v2-p4-sources-e2e', 3395, { backups });
 

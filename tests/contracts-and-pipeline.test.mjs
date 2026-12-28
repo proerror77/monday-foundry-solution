@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { MANIFEST_INDEX_SCHEMA_VERSION, verifyManifestIndex } from '../solution-v2/integrations/domain-collectors.mjs';
 import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCE_TYPES } from '../solution-v2/resources/domains.mjs';
 
+holdTestSlot();
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CONTRACTS_DIR = join(REPO_ROOT, 'contracts');
 const PIPELINE_DIR = join(REPO_ROOT, 'research-pipeline');

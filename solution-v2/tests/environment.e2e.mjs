@@ -1,5 +1,6 @@
 // V2 starts by itself, in its own throwaway Compose project, and each Agent may see its own Domains only.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import { DOMAINS } from '../ontology/index.mjs';
 
 const policies = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-backups-'));
 const env = environment('monday-foundry-v2-e2e', 3398, { backups });
 const roles = { operator: null };
