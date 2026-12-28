@@ -31,6 +31,7 @@ import {
 } from '../../scripts/install-monday-v3.mjs';
 import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
+import { digestReplay, syntheticReplay } from './cex-replay-fixture.mjs';
 
 holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
@@ -398,7 +399,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.13.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.14.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -3163,7 +3164,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.13.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.14.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3172,7 +3173,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.13.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.14.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
@@ -3245,4 +3246,48 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     rmSync(p3Backups, { recursive: true, force: true });
   }
+});
+
+test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
+  const f = syntheticReplay('binance_usdm');
+  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
+  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
+  const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
+  await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
+  await research.apply('CreateStudy', f.studyPayload);
+  await research.apply('RegisterValidationSplit', f.split);
+  await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
+  await research.apply('RequestCexReplay', f.request);
+  assert.equal((await inspect()).status, 'pending');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await advance(research, 'Planning');
+  await advance(research, 'AwaitingPlanApproval');
+  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
+  await advance(evaluator, 'Executing');
+  const ready = await inspect();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.requestJson, f.request.requestJson);
+  assert.equal(ready.requestSha256, f.result.requestSha256);
+  const reviewId = 'gov:review:synthetic-cex-pickup';
+  await evaluator.apply('OpenOperationalReview', {
+    reviewId, target: f.study, priority: 'P0', reason: 'Check the replay input after approval.',
+  });
+  assert.equal((await inspect()).status, 'blocked');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await evaluator.apply('AdvanceOperationalReview', {
+    review: { type: 'OperationalReview', id: reviewId }, toStatus: 'dismissed',
+  });
+  assert.deepEqual(await inspect(), ready);
+  await research.apply('RecordCexReplayResult', f.result);
+  const written = await studyRow();
+  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
+  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
+  await research.apply('RecordCexReplayResult', f.result);
+  assert.equal((await studyRow()).revision, written.revision);
+  await assert.rejects(research.apply('RecordCexReplayResult', {
+    ...f.result, receiptJson: JSON.stringify(f.failure),
+  }), err => err.status === 409);
+  assert.deepEqual(await inspect(), {
+    ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
+  });
 });

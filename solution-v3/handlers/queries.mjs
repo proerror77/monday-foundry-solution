@@ -1,6 +1,7 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
-// All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
+// InspectCexReplay only serves live governance records, never Scenario projections.
+import { inspectCexReplay } from './guards.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -3167,6 +3168,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 }
 
 export const queries = {
+  InspectCexReplay: inspectCexReplay,
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),

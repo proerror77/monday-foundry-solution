@@ -1,0 +1,177 @@
+// One explicitly requested replay. All paths and the trusted engine pin are local operator inputs.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync,
+  mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { resolveFoundryClient } from '../../lib/foundry-target.mjs';
+import { parseCexReplayRequest, parseCexReplayResult } from '../../solution-v3/handlers/cex-replay.mjs';
+
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const schema = 'monday.cex_replay.result.v1';
+const writeOnce = (file, bytes) => writeFileSync(file, bytes, { flag: 'wx', mode: 0o400 });
+
+function check(ok, reason) {
+  if (!ok) throw new Error(reason);
+}
+
+async function stageFile(source, dest, hash, maxBytes) {
+  const info = lstatSync(source);
+  check(info.isFile() && info.size > 0 && info.size <= maxBytes, 'invalid local replay input');
+  copyFileSync(source, dest, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  const hasher = createHash('sha256');
+  for await (const chunk of createReadStream(dest)) hasher.update(chunk);
+  check(hasher.digest('hex') === hash, 'local replay digest mismatch');
+}
+
+function validateResult(text, request, binding) {
+  const result = parseCexReplayResult(text, request, binding.requestSha256, binding.engineSha256);
+  check(result, 'invalid replay result');
+  return result;
+}
+
+// Only the fixed projection crosses into the Ontology. Hash original stdout, including its newline.
+function project(bytes, request, binding) {
+  const host = JSON.parse(bytes);
+  const { summary: s, account: a } = host;
+  check(host.schema === 'monday.cex_replay.receipt.v1' && host.engine === 'hft-runtime/ReplayDriver'
+    && host.studyId === request.studyId && host.splitId === request.splitId
+    && host.requestSha256 === binding.requestSha256 && s.fixture_sha256 === request.tapeSha256,
+  'host identity mismatch');
+  check(s.crossed_frames === 0 && s.gapped_frames === 0 && s.stale_frames === 0, 'invalid host feed');
+  return validateResult(JSON.stringify({
+    schema, state: 'completed', ...binding, hostReceiptSha256: sha(bytes),
+    frameCount: s.frame_count, eventCount: s.event_count, orderCount: s.order_count,
+    fillCount: s.fill_count, cancelCount: s.cancel_count,
+    minEventTsUs: s.min_event_ts_us, maxEventTsUs: s.max_event_ts_us,
+    bboTraceSha256: s.bbo_trace_sha256, executionEventsSha256: s.execution_events_sha256,
+    ledgerCheckpointDigest: s.ledger_checkpoint_digest, cashBalanceUsd: a.cashBalanceUsd,
+    realizedPnlUsd: a.realizedPnlUsd, totalFeesUsd: a.totalFeesUsd, positionQty: a.positionQty,
+  }), request, binding);
+}
+
+function execute(binary, tape, dir, request, binding, timeout) {
+  const run = spawnSync(binary, [join(dir, 'request.json'), tape], {
+    cwd: dir, shell: false, env: {}, timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const failed = failureCode => ({ schema, state: 'failed', ...binding, failureCode });
+  if (run.error?.code === 'ETIMEDOUT') return failed('timeout');
+  if (run.error || run.status !== 0) return failed('host_failed');
+  writeOnce(join(dir, 'host-receipt.json'), run.stdout);
+  try {
+    return project(run.stdout, request, binding);
+  } catch {
+    return failed('invalid_receipt');
+  }
+}
+
+function loadResult(dir, requestJson, request, binding) {
+  check(lstatSync(dir).isDirectory() && readFileSync(join(dir, 'request.json'), 'utf8') === requestJson,
+    'conflicting local request');
+  const bytes = readFileSync(join(dir, 'result.json'), 'utf8');
+  const result = validateResult(bytes, request, binding);
+  if (result.state === 'completed') {
+    const original = project(readFileSync(join(dir, 'host-receipt.json')), request, binding);
+    check(JSON.stringify(original) === bytes, 'conflicting local evidence');
+  }
+  return result;
+}
+
+function verified(record, dir, requestJson, request, binding) {
+  const { requestSha256, engineSha256 } = binding;
+  const result = validateResult(record.receiptJson, request, binding);
+  const receiptSha256 = sha(record.receiptJson);
+  check(record.studyId === request.studyId && record.status === result.state
+    && record.requestJson === requestJson && record.requestSha256 === requestSha256
+    && record.engineSha256 === engineSha256
+    && record.receiptSha256 === receiptSha256, 'replay readback mismatch');
+  check(existsSync(dir), 'missing local replay evidence');
+  const local = loadResult(dir, requestJson, request, binding);
+  check(JSON.stringify(local) === record.receiptJson, 'replay readback mismatch');
+  return { studyId: record.studyId, status: record.status, requestSha256, receiptSha256 };
+}
+
+export async function runCexReplay({ client, studyId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000 }) {
+  const inspect = () => client.call('InspectCexReplay', { studyId });
+  const initial = await inspect();
+  check(initial.studyId === studyId && typeof studyId === 'string' && studyId.length > 0, 'wrong study');
+  const { requestJson, requestSha256, status } = initial;
+  if (status !== 'ready' && status !== 'completed' && status !== 'failed') return { studyId, status };
+  if (status === 'ready' && initial.state !== 'Executing') return { studyId, status: 'blocked' };
+  const request = parseCexReplayRequest(requestJson);
+  check(request?.studyId === studyId && requestSha256 === sha(requestJson)
+    && /^[0-9a-f]{64}$/.test(engineSha256) && initial.engineSha256 === engineSha256, 'invalid request or engine identity');
+  const binding = { requestSha256, engineSha256 };
+  const dir = resolve(evidenceDir, requestSha256);
+  if (status !== 'ready') {
+    // A submit can succeed even when its response never arrives.
+    return verified(initial, dir, requestJson, request, binding);
+  }
+  check(isAbsolute(engine) && Number.isSafeInteger(timeoutMs) && timeoutMs > 0
+    && timeoutMs <= 300000, 'invalid replay worker options');
+  mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+  const stage = mkdtempSync(resolve(evidenceDir, '.stage-'));
+  let result;
+  try {
+    const binary = join(stage, 'engine');
+    const wire = join(stage, tape.endsWith('.gz') ? 'tape.ndjson.gz' : 'tape.ndjson');
+    await stageFile(engine, binary, engineSha256, 1024 ** 3);
+    chmodSync(binary, 0o500);
+    await stageFile(tape, wire, request.tapeSha256, 64 * 1024 ** 2);
+    chmodSync(wire, 0o400);
+    const current = await inspect();
+    check(current.studyId === studyId && current.status === 'ready' && current.state === 'Executing'
+      && current.requestJson === requestJson && current.requestSha256 === requestSha256
+      && current.engineSha256 === engineSha256, 'replay authorization changed');
+    if (existsSync(dir)) {
+      // A partial directory may belong to an active or interrupted worker. Never rerun it blindly.
+      result = loadResult(dir, requestJson, request, binding);
+    } else {
+      mkdirSync(dir, { mode: 0o700 });
+      writeOnce(join(dir, 'request.json'), requestJson);
+      result = execute(binary, wire, dir, request, binding, timeoutMs);
+      writeOnce(join(dir, 'result.json'), JSON.stringify(result));
+    }
+  } finally {
+    rmSync(stage, { force: true, recursive: true });
+  }
+
+  await client.apply('RecordCexReplayResult', {
+    study: { type: 'Study', id: studyId }, ...binding, receiptJson: JSON.stringify(result),
+  }, 'cex-replay-' + requestSha256);
+  return verified(await inspect(), dir, requestJson, request, binding);
+}
+
+async function main() {
+  const names = ['study-id', 'engine', 'engine-sha256', 'tape', 'evidence-dir', 'foundry-url', 'token-file'];
+  const { values } = parseArgs({ options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
+  check(names.every(k => values[k]?.trim()), 'missing required arguments');
+  const url = new URL(values['foundry-url']);
+  check(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)),
+    'Foundry requires HTTPS or loopback');
+  // Explicitly scope function reads too. unifiedClient sets the organization on actions only.
+  const client = await resolveFoundryClient({ foundryUrl: url.href, tokenFile: values['token-file'] }, 'research-agent', {
+    fetchImpl: (endpoint, options) => fetch(endpoint, {
+      ...options, redirect: 'error', signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({ ...JSON.parse(options.body), organization: 'monday', ontology: 'MondayV3' }),
+    }),
+  });
+  const result = await runCexReplay({
+    client, studyId: values['study-id'], engine: values.engine, engineSha256: values['engine-sha256'],
+    tape: values.tape, evidenceDir: values['evidence-dir'],
+  });
+  console.log(JSON.stringify(result));
+  if (result.status !== 'completed') process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => {
+    console.error('Replay did not complete. Check authorization, artifact pins and recorded evidence.');
+    process.exitCode = 1;
+  });
+}

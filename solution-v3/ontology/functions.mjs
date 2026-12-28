@@ -4,6 +4,7 @@
 //    Interface diagnostics, Counterfactual Stress, and DecisionPolicy Functions
 // 3. Submission Guards (re-evaluated under write lock)
 // 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
+import { replayGuards, replayEdits, replayInspection } from './cex-replay.mjs';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 
 const FN_VER = '2.0.0';
@@ -222,6 +223,7 @@ export const EMBED_TEXT_LOCAL_DEFINITION = {
 };
 
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
+  replayInspection,
   EMBED_TEXT_LOCAL_DEFINITION,
   {
     apiName: 'ReadV3DomainSource',
@@ -897,6 +899,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
 ];
 
 export const GUARD_FUNCTIONS = [
+  ...replayGuards,
   {
     apiName: 'CanCreateGovernanceRecord',
     description: '校验新建治理对象主键归属治理可写命名空间（严禁使用 src:/sync:/ledger:/rollup:/mirror: 只读源管道前缀）',
@@ -1635,7 +1638,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['Study', 'ValidationSplit'] },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -1750,6 +1753,7 @@ export const GUARD_FUNCTIONS = [
 ];
 
 export const EDIT_FUNCTIONS = [
+  ...replayEdits,
   {
     apiName: 'CreateStudy',
     description: '在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），支持统一路径编号、分叉父课题、可证伪假设/预算契约及 Git/报告锚定，并自动建立 StudyParentStudy 与 StudyAddressedDirectives 关联边',
