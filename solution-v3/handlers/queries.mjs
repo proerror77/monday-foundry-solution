@@ -2,6 +2,7 @@
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
 import { factorWindowsAllowed, inspectCexReplay, compareTrials, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
+import { inspectReplication, replicationMode } from './replication.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -594,6 +595,11 @@ async function collectPermittedResearchFeedbackQuery(
   for (const st of allStudies) {
     const sid = st.ref?.id ?? st.properties?.studyId;
     const p = st.properties ?? {};
+    if (replicationMode(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'replication_excluded' });
+      continue;
+    }
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
     if (globalBoundaryUnavailable) {
@@ -1559,6 +1565,11 @@ async function collectPitPermittedKnowledgePoolQuery(
   for (const st of allStudies) {
     const sid = st.ref?.id ?? st.properties?.studyId;
     const p = st.properties ?? {};
+    if (replicationMode(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'replication_excluded' });
+      continue;
+    }
     if (!sid) continue;
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
@@ -2705,7 +2716,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
     const sp = st.properties ?? {};
     if (!sid) continue;
     if (sp.datasetFamily) studyFamilyById.set(sid, sp.datasetFamily);
-    if (hasRestrictedMarkingQuery(sp) || QUARANTINED_STUDY_IDS_QUERY.has(sid)) continue;
+    if (replicationMode(sp) || hasRestrictedMarkingQuery(sp) || QUARANTINED_STUDY_IDS_QUERY.has(sid)) continue;
     const pit = evaluateExhaustivePitTimestampsQuery(sp, {
       requiredAny: ['knownAt', 'createdAt', 'periodTo'],
       checkAll: ['knownAt', 'createdAt', 'periodFrom', 'periodTo'],
@@ -3329,10 +3340,11 @@ async function evaluateReportPurpose(reportId, objects, collected) {
 }
 
 export const queries = {
-  InspectCexReplay: inspectCexReplay,
   InspectResearchDecision: inspectResearchDecision,
   InspectEvaluationReport: inspectEvaluationReport,
-  CompareResearchRuns: compareTrials,
+  InspectCexReplay: (...args) => inspectCexReplay(...args),
+  InspectResearchReplication: (...args) => inspectReplication(...args),
+  CompareResearchRuns: (...args) => compareTrials(...args),
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
@@ -5454,6 +5466,7 @@ export const queries = {
         queryAll(objects, { type: 'ValidationSplit' }),
         queryAll(objects, { type: 'Study' }),
       ]);
+      if (replicationMode(studyDoc?.properties)) return reject('replication_excluded', 'Replication results cannot enter research feedback');
       if (!studyDoc) return reject('study_not_found', `Linked Study ${dp.studyRef} not found`);
       if (!ev) return reject('evaluation_report_not_found', `Linked EvaluationReport ${op.evaluationReportRef} not found`);
       if (!sp) return reject('validation_split_not_found', `Linked ValidationSplit ${op.splitRef} not found`);

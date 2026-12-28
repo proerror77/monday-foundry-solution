@@ -38,7 +38,7 @@ export const V3_AGENT_PROFILES = [
     objects: ['Study', 'ResearchRun', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
-      'InspectResearchDecision', 'InspectEvaluationReport', 'InspectHoldoutWindow', 'InspectCexReplay', 'CompareResearchRuns', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
+      'InspectResearchDecision', 'InspectEvaluationReport', 'InspectHoldoutWindow', 'InspectCexReplay', 'CompareResearchRuns', 'InspectResearchReplication', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
       'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
       'MatchResearchDecision',
@@ -46,7 +46,7 @@ export const V3_AGENT_PROFILES = [
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources', 'QueryResearchLabIndex',
     ],
     actions: [
-      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
+      'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'FreezeResearchReplication', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
       'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
@@ -75,10 +75,10 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'IndependentEvaluatorAgent',
     terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict', 'prediction', 'polymarket', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'admission', 'alphapilot', 'datasource'],
-    objects: ['Study', 'HistoricalDataSource', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
+    objects: ['Study', 'ResearchRun', 'HistoricalDataSource', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: [
-      'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
+      'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectResearchReplication', 'MatchTradingDecision',
       'EvaluateTradingDecisionOutcome', 'MatchResearchDecision', 'EvaluateResearchDecisionOutcome',
       'QueryProcessTransitions',
       'QueryActiveLearningDirectives', 'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback',
@@ -87,7 +87,7 @@ export const V3_AGENT_PROFILES = [
       'QueryFactorAssets', 'QueryModelFactorLineage', 'QueryFactorFactoryStatus', 'QueryHistoricalDataSources', 'QueryResearchLabIndex',
     ],
     actions: [
-      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'AttestResearchReplication', 'ConfirmTradingDecisionOutcome',
       'UpdateFactorStatus', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'OpenOperationalReview', 'AdvanceOperationalReview',

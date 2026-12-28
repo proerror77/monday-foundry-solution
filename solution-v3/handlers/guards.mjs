@@ -1,5 +1,6 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+import { canAttestReplication, canFreezeReplication, replicationBudgetMode, replicationMode } from './replication.mjs';
 import { CEX_REPLAY_FAMILIES, cexReplayActor, parseCexReplayRequest, parseCexReplayResult, replayHash } from './cex-replay.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
@@ -76,7 +77,7 @@ function hasMarkingsPropertyGuard(objects, typeName) {
   return Boolean(objects.model.object(typeName)?.properties?.markings);
 }
 
-function isAuthorizedP3ActionGuardPrincipal(principal, objects, allowedRoles, requiredLiveAction) {
+export function isAuthorizedP3ActionGuardPrincipal(principal, objects, allowedRoles, requiredLiveAction) {
   if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return false;
   const access = objects?.access;
   const modelId = objects?.model?.document?.id;
@@ -700,7 +701,8 @@ const replayTime = (iso, us) => {
   return iso === normalized || iso === normalized.replace('.000Z', 'Z');
 };
 
-const replaySplits = objects => queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+export const replicationUnmarkedFilter = () => UNMARKED_SQL_FILTER_GUARD;
+export const replaySplits = objects => queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
 
 // Compare at the server's millisecond precision. Date.parse alone normalizes impossible dates
 // and truncates sub-millisecond values, which can move future evidence onto the cutoff.
@@ -744,14 +746,16 @@ export const replaySplitForRequest = async (objects, p, req, prefetched, request
 export const researchRunRef = requestJson => ({ type: 'ResearchRun', id: 'gov:run:' + sha256HexBoundary(requestJson) });
 export function trialBudget(study) {
   try {
-    const n = JSON.parse(study.budgetCapJson).maxTrials;
+    const budget = JSON.parse(study.budgetCapJson);
+    if (replicationBudgetMode(budget) === 'invalid') return 0;
+    const n = budget.maxTrials;
     return Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 0;
   } catch {
     return 0;
   }
 }
 
-const studyTrials = (objects, studyId) => queryAll(objects, {
+export const studyTrials = (objects, studyId) => queryAll(objects, {
   type: 'ResearchRun', where: { studyRef: studyId }, limit: 33,
 }, 2, true);
 
@@ -779,7 +783,7 @@ export function trialMeasures(receipt) {
   return { realizedPnlUsd, totalFeesUsd, positionQty, fillCount, orderCount, eventCount };
 }
 
-function oneVariableChange(baseline, request, variable) {
+export function oneVariableChange(baseline, request, variable) {
   const base = parseCexReplayRequest(baseline.requestJson);
   if (!base || !['threshold', 'formula', 'intervalMs', 'latencyMs'].includes(variable)) return false;
   const keys = Object.keys(base).filter(k => canonicalJsonBoundary(base[k]) !== canonicalJsonBoundary(request[k]));
@@ -803,7 +807,8 @@ const trialScope = async (p, objects, snapshot) => {
   return { req, sp };
 };
 
-async function inspectTrial(runId, p, objects, snapshot) {
+export const replicationReviewBlocked = (objects, studyId) => hasBlockingStudyReview(objects, studyId, true);
+export const inspectTrial = async (runId, p, objects, snapshot) => {
   const blocked = { runId, status: 'blocked' };
   if (!p || p.runId !== runId) return blocked;
   const scope = await trialScope(p, objects, snapshot);
@@ -1078,6 +1083,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (replicationBudgetMode(parsed) === 'invalid') return false;
     const entries = Object.entries(parsed);
     if (entries.length === 0) return false;
     let hasPositiveNumericCap = false;
@@ -1112,6 +1118,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
+
+    CanFreezeResearchReplication: canFreezeReplication,
+    CanAttestResearchReplication: canAttestReplication,
 
     async CanRequestCexReplay({ study, arm, variable, requestJson, engineSha256 }, context) {
       if (!replayUser(context, 'RequestCexReplay') || replayUser(context, 'ApproveResearchRun')
@@ -1161,7 +1170,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!p || p.runId !== run.id || p.requestSha256 !== requestSha256 || p.engineSha256 !== engineSha256
           || p.requestedBy === actor || p.receiptJson || p.receiptSha256) return false;
       const scope = await trialScope(p, context.objects);
-      return Boolean(scope) && scope.sp.owner !== actor && (
+      return Boolean(scope) && (!replicationMode(scope.sp) || replayHash(p.replicationDigest)) && scope.sp.owner !== actor && (
         (p.state === 'requested' && !p.approvedBy) || (p.state === 'approved' && p.approvedBy === actor));
     },
 
@@ -1220,6 +1229,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      // A blocked Study must never become feedback by removing or relabelling its replication mode.
+      if (budgetCapJson !== undefined && replicationMode(doc.properties) !== replicationMode({ budgetCapJson })) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
         if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
@@ -2542,7 +2553,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
         queryAll(objects, { type: 'Study' }),
       ]);
-      if (!studyDoc || !evalDoc || !splitDoc) return false;
+      if (!studyDoc || !evalDoc || !splitDoc || replicationMode(studyDoc.properties)) return false;
 
       const ep = evalDoc.properties ?? {};
       const sp = splitDoc.properties ?? {};
