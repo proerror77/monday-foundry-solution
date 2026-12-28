@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from pathlib import Path
+import subprocess
 import threading
 import unittest
 
@@ -557,6 +559,220 @@ class TestP4ResearcherLoop(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_codex_thread4_canonical_json_ecma262_float_parity_with_node(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        edge_policy = {
+            "policySchema": "monday.v3.researcher_policy.v1",
+            "strategyMode": "v1_ontology_guided",
+            "pruneKnownFailurePatterns": True,
+            "preEvalExpressionDedup": True,
+            "prioritizeOrthogonalHypotheses": True,
+            "zero": 0.0,
+            "negZero": -0.0,
+            "oneFloat": 1.0,
+            "negOne": -1.0,
+            "small1e4": 1e-4,
+            "small1e5": 1e-5,
+            "minThreshold": 1e-6,
+            "belowThresholdEdge": 9.999999e-7,
+            "epsilon": 1e-7,
+            "negEpsilon": -1e-7,
+            "tiny1e8": 1e-8,
+            "tiny1e9": 1e-9,
+            "tiny1e10": 1e-10,
+            "subnormalMin": 5e-324,
+            "large1e15": 1e15,
+            "large1e16": 1e16,
+            "scaleCap": 1e20,
+            "largeBound": 1e21,
+            "largeBoundFrac": 1.5e21,
+            "negLargeBound": -1e21,
+            "intLargeBound": 10**21,
+            "nested": [1e-7, 1e-6, 1e20, 1e21, -0.0, {"k": 9.999999e-7}],
+        }
+        py_canonical = p4.canonical_json(edge_policy)
+        py_digest = p4.compute_config_digest(edge_policy)
+
+        # Verify exact ECMA-262 formatting without zero-padded exponents
+        self.assertIn('"epsilon":1e-7', py_canonical)
+        self.assertIn('"belowThresholdEdge":9.999999e-7', py_canonical)
+        self.assertIn('"minThreshold":0.000001', py_canonical)
+        self.assertIn('"scaleCap":100000000000000000000', py_canonical)
+        self.assertIn('"largeBound":1e+21', py_canonical)
+        self.assertIn('"largeBoundFrac":1.5e+21', py_canonical)
+        self.assertIn('"intLargeBound":1e+21', py_canonical)
+        self.assertIn('"negZero":0', py_canonical)
+        self.assertIn('"subnormalMin":5e-324', py_canonical)
+
+        # Cross-verify byte-for-byte string & SHA-256 parity against REAL Node canonicalJsonBoundary!
+        node_script = (
+            'import("./solution-v3/handlers/index.mjs").then((h) => {'
+            ' const raw = process.argv[1];'
+            ' const parsed = JSON.parse(raw);'
+            ' const canonical = h.canonicalJsonBoundary(parsed);'
+            ' const digest = h.computeResearcherConfigDigest(canonical);'
+            ' process.stdout.write(JSON.stringify({ canonical, digest }));'
+            '});'
+        )
+        node_res = json.loads(
+            subprocess.check_output(
+                ["node", "-e", node_script, py_canonical],
+                cwd=str(repo_root),
+                text=True,
+            )
+        )
+        self.assertEqual(py_canonical, node_res["canonical"])
+        self.assertEqual(py_digest, node_res["digest"])
+
+        # Non-finite floats must fail closed
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                p4.canonical_json({"bad": bad})
+
+        # Mock HTTP run_live_next_round consuming Node-hashed float-heavy policySpecJson -> zero config_digest_mismatch!
+        recorded = []
+
+        class FloatPolicyHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if self.path == "/ontology/functions":
+                    fn = body["function"]
+                    if fn == "ResolveActiveResearcherVersion":
+                        resp = {
+                            "value": {
+                                "versionId": "gov:researcher:float-edge:v1",
+                                "policySpecJson": node_res["canonical"],
+                                "configDigest": node_res["digest"],
+                            }
+                        }
+                    else:
+                        resp = {
+                            "value": {
+                                "nextRoundPolicyDigest": node_res["digest"],
+                                "activeVersion": {"versionId": "gov:researcher:float-edge:v1"},
+                                "trajectories": [{"cumulativeTrialsDenominator": 24}],
+                                "efficiencies": [],
+                            }
+                        }
+                else:
+                    recorded.append(body)
+                    resp = {"ref": {"type": "ResearchTrajectory", "id": body["input"]["trajectoryId"]}}
+                encoded = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        srv = HTTPServer(("127.0.0.1", 0), FloatPolicyHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = p4.run_live_next_round(
+                foundry_url=f"http://127.0.0.1:{srv.server_port}",
+                token="tok",
+                organization="monday",
+                ontology="MondayV3",
+                family="float_edge_family",
+                as_of="2026-07-20T00:00:00.000Z",
+                study_ref="gov:study:p4-synth",
+                dataset_family="synth-p4-family",
+                benchmark_id="p4-synth-bench-1",
+                dataset_source_digest=SYNTH_SOURCE_DIGEST,
+                dataset_source_uri="artifact://synthetic/p4-unseen-v1.parquet",
+                eval_split_ref="gov:split:p4-unseen",
+                eval_label_range_from="2026-07-01T00:00:00.000Z",
+                eval_label_range_to="2026-07-15T00:00:00.000Z",
+                eval_label_horizon_hours=24.0,
+                eval_purge_hours=24.0,
+                seed="p4-synth-seed-101",
+                prior_cumulative_trials=0,
+                trajectory_id="gov:traj:float-edge-1",
+                started_at="2026-07-16T00:00:00.000Z",
+                completed_at="2026-07-16T00:05:00.000Z",
+                known_at="2026-07-16T00:06:00.000Z",
+            )
+            self.assertEqual(res["resolvedConfigDigest"], node_res["digest"])
+            self.assertEqual(len(recorded), 1)
+            # Thread 2 carry-forward check: prior_cumulative_trials=0 carried forward observed 24 -> 24 + executed!
+            self.assertEqual(
+                res["trajectory"]["cumulativeTrialsDenominator"],
+                24 + res["trajectory"]["trialsExecuted"],
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_codex_thread2_cross_seed_cumulative_trials_accounting(self) -> None:
+        protocol, _ = p4.load_frozen_protocol()
+        cohort_zero = p4.execute_synthetic_cohort(
+            policy_spec=V0_POLICY,
+            protocol=protocol,
+            benchmark_id="p4-synth-bench-1",
+            prior_cumulative_trials=0,
+            researcher_version_ref="gov:researcher:t2:v0",
+            study_ref="gov:study:p4-synth",
+            dataset_family="synth-p4-family",
+            dataset_source_digest=SYNTH_SOURCE_DIGEST,
+            dataset_source_uri="artifact://synthetic/p4-unseen-v1.parquet",
+            eval_split_ref="gov:split:p4-unseen",
+            eval_label_range_from="2026-07-01T00:00:00.000Z",
+            eval_label_range_to="2026-07-15T00:00:00.000Z",
+            eval_label_horizon_hours=24.0,
+            eval_purge_hours=24.0,
+            trajectory_id_prefix="gov:traj:t2-z",
+            started_at="2026-07-16T00:00:00.000Z",
+            completed_at="2026-07-16T00:05:00.000Z",
+            known_at="2026-07-16T00:06:00.000Z",
+        )
+        self.assertEqual([t["cumulativeTrialsDenominator"] for t in cohort_zero], [8, 16, 24])
+        eff_zero = p4.recompute_efficiency_metrics(cohort_zero, protocol)
+        self.assertEqual(eff_zero["totalTrialsExecuted"], 24)
+        self.assertEqual(eff_zero["cumulativeTrialsDenominator"], 24)
+
+        cohort_nonzero = p4.execute_synthetic_cohort(
+            policy_spec=V0_POLICY,
+            protocol=protocol,
+            benchmark_id="p4-synth-bench-1",
+            prior_cumulative_trials=16,
+            researcher_version_ref="gov:researcher:t2:v0",
+            study_ref="gov:study:p4-synth",
+            dataset_family="synth-p4-family",
+            dataset_source_digest=SYNTH_SOURCE_DIGEST,
+            dataset_source_uri="artifact://synthetic/p4-unseen-v1.parquet",
+            eval_split_ref="gov:split:p4-unseen",
+            eval_label_range_from="2026-07-01T00:00:00.000Z",
+            eval_label_range_to="2026-07-15T00:00:00.000Z",
+            eval_label_horizon_hours=24.0,
+            eval_purge_hours=24.0,
+            trajectory_id_prefix="gov:traj:t2-nz",
+            started_at="2026-07-16T00:00:00.000Z",
+            completed_at="2026-07-16T00:05:00.000Z",
+            known_at="2026-07-16T00:06:00.000Z",
+        )
+        self.assertEqual([t["cumulativeTrialsDenominator"] for t in cohort_nonzero], [24, 32, 40])
+        eff_nz = p4.recompute_efficiency_metrics(cohort_nonzero, protocol)
+        self.assertEqual(eff_nz["totalTrialsExecuted"], 24)
+        self.assertEqual(eff_nz["cumulativeTrialsDenominator"], 40)
+
+        # Reject reset (8, 8, 8), regression (8, 16, 12), partial overlap (8, 14, 22), and chronological backwards!
+        for bad_cums in ([8, 8, 8], [8, 16, 12], [8, 14, 22]):
+            bad_cohort = [dict(t, cumulativeTrialsDenominator=c) for t, c in zip(cohort_zero, bad_cums)]
+            with self.assertRaisesRegex(ValueError, "cumulative_trials_overlap_or_reset"):
+                p4.recompute_efficiency_metrics(bad_cohort, protocol)
+
+        chrono_bad = [
+            dict(cohort_zero[0], cumulativeTrialsDenominator=24, startedAt="2026-07-16T01:00:00.000Z", completedAt="2026-07-16T01:05:00.000Z", knownAt="2026-07-16T01:06:00.000Z"),
+            dict(cohort_zero[1], cumulativeTrialsDenominator=16, startedAt="2026-07-16T01:06:00.000Z", completedAt="2026-07-16T01:10:00.000Z", knownAt="2026-07-16T01:11:00.000Z"),
+            dict(cohort_zero[2], cumulativeTrialsDenominator=8, startedAt="2026-07-16T01:11:00.000Z", completedAt="2026-07-16T01:15:00.000Z", knownAt="2026-07-16T01:16:00.000Z"),
+        ]
+        with self.assertRaisesRegex(ValueError, "cumulative_trials_chronological_regression"):
+            p4.recompute_efficiency_metrics(chrono_bad, protocol)
 
 
 if __name__ == "__main__":

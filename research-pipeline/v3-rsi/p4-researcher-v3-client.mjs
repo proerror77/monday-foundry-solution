@@ -1643,13 +1643,52 @@ export async function runIsolatedP4Gate1ContractProof({
   assert.equal(liveRunAfterRollback.resolvedVersionId, v0Id, 'After rollback, live next-round runner MUST revert to v0');
   assert.equal(liveRunAfterRollback.policyStrategyMode, 'v0_naive_baseline');
 
-  // Verify PIT bi-temporal reconstruction across reject -> adopt -> rollback!
-  const pitBeforeAdopt = await research.call('ResolveActiveResearcherVersion', { family: mainFamily, asOf: '2026-07-16T03:30:00.000Z', datasetFamily });
-  const pitDuringAdopt = await research.call('ResolveActiveResearcherVersion', { family: mainFamily, asOf: '2026-07-16T04:30:00.000Z', datasetFamily });
-  const pitAfterRollback = await research.call('ResolveActiveResearcherVersion', { family: mainFamily, asOf: '2026-07-16T05:30:00.000Z', datasetFamily });
-  assert.equal(pitBeforeAdopt.versionId, v0Id);
-  assert.equal(pitDuringAdopt.versionId, adoptedWinnerId);
-  assert.equal(pitAfterRollback.versionId, v0Id);
+  // Verify PIT bi-temporal reconstruction across reject -> adopt -> rollback, INCLUDING Codex Thread 1 (5077799783)
+  // exact 5-point asOf boundary synchronization when decidedAt < knownAt (adopt: 04:00/04:01, rollback: 05:00/05:01)!
+  const adoptWinDecisionId = adoptRace[0].status === 'fulfilled' ? 'gov:dec:p4-adopt-v1-good' : 'gov:dec:p4-adopt-v1-race2';
+  for (const [label, asOf, expectVer, expectHasAdopt, expectHasRb] of [
+    ['before adopt decidedAt', '2026-07-16T03:59:59.000Z', v0Id, false, false],
+    ['at adopt decidedAt (< knownAt)', '2026-07-16T04:00:00.000Z', v0Id, false, false],
+    ['between adopt decidedAt and knownAt', '2026-07-16T04:00:30.000Z', v0Id, false, false],
+    ['at adopt knownAt', '2026-07-16T04:01:00.000Z', adoptedWinnerId, true, false],
+    ['after adopt knownAt', '2026-07-16T04:30:00.000Z', adoptedWinnerId, true, false],
+    ['before rollback decidedAt', '2026-07-16T04:59:59.000Z', adoptedWinnerId, true, false],
+    ['at rollback decidedAt (< knownAt)', '2026-07-16T05:00:00.000Z', adoptedWinnerId, true, false],
+    ['between rollback decidedAt and knownAt', '2026-07-16T05:00:30.000Z', adoptedWinnerId, true, false],
+    ['at rollback knownAt', '2026-07-16T05:01:00.000Z', v0Id, true, true],
+    ['after rollback knownAt', '2026-07-16T05:30:00.000Z', v0Id, true, true],
+  ]) {
+    const pitResolved = await research.call('ResolveActiveResearcherVersion', { family: mainFamily, asOf, datasetFamily });
+    const pitStatus = await research.call('QueryResearcherImprovementStatus', { family: mainFamily, asOf, datasetFamily });
+    assert.equal(pitResolved.versionId, expectVer, `Live Docker Codex Thread 1 ResolveActive (${label})`);
+    assert.equal(pitStatus.activeVersion?.versionId, expectVer, `Live Docker Codex Thread 1 Status.activeVersion (${label})`);
+    assert.equal(pitStatus.decisions.some((d) => d.decisionId === adoptWinDecisionId), expectHasAdopt, `Live Docker Codex Thread 1 adopt presence (${label})`);
+    assert.equal(pitStatus.decisions.some((d) => d.decisionId === 'gov:dec:p4-rollback-to-v0'), expectHasRb, `Live Docker Codex Thread 1 rollback presence (${label})`);
+  }
+
+  // Codex Thread 1 negative: knownAt < decidedAt -> HTTP 409!
+  await assert.rejects(
+    evaluator.apply('RecordImprovementDecision', {
+      decisionId: 'gov:dec:p4-codex-t1-known-before-decided',
+      title: 'Codex T1 knownAt < decidedAt',
+      studyRef: studyId,
+      family: mainFamily,
+      datasetFamily,
+      benchmarkId,
+      frozenProtocolDigest,
+      baselineVersionRef: v0Id,
+      candidateVersionRef: v1Race2Id === adoptedWinnerId ? v1GoodId : v1Race2Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseSuite.effId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: v1Race2Id === adoptedWinnerId ? goodSuite.effId : race2Suite.effId },
+      verdict: 'reject',
+      rationale: 'Must reject knownAt < decidedAt',
+      overlapAuditJson: overlapAuditOkJson,
+      decidedAt: '2026-07-16T05:10:00.000Z',
+      knownAt: '2026-07-16T05:09:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Live Docker Codex Thread 1: knownAt < decidedAt must fail closed 409',
+  );
 
   // 4D-2. LIVE DOCKER LEGITIMATE CHAINED ROLLBACK: adopt(c0 -> c1) -> adopt(c1 -> c2) -> reject skip(c2 -> c0) 409 -> rollback(c2 -> c1) 200 -> rollback(c1 -> c0) 200!
   const chainFamily = 'p4_chain_rollback_family';
@@ -2086,6 +2125,205 @@ export async function runIsolatedP4Gate1ContractProof({
     verdict: 'adopt', rationale: 'wallClockRatio === 1.10 passes',
     overlapAuditJson: overlapAuditOkJson, decidedAt: '2026-07-16T05:40:00.000Z', knownAt: '2026-07-16T05:40:00.000Z',
   });
+
+  // 4D-4. LIVE DOCKER CODEX THREAD 2 (5077799794), THREAD 3 (5077799803), & THREAD 4 (5077799811) PROOFS!
+  // Thread 2: Live Docker cross-seed cumulativeTrialsDenominator 409 rejections (reset, regression, partial overlap, chrono backwards) + valid non-zero prior (24, 32, 40) -> 200!
+  // Use baseSuite.trajs (v0 baseline executes exactly 8 trials per seed -> 3x8 = 24 total trials)
+  assert.equal(baseSuite.trajs.every((t) => t.trialsExecuted === 8), true, 'Expected 8 trialsExecuted per seed in baseSuite');
+  for (const [tag, badCums, timings] of [
+    ['reset-8-8-8', [8, 8, 8], null],
+    ['reg-8-16-12', [8, 16, 12], null],
+    ['ovlp-8-14-22', [8, 14, 22], null],
+    ['chrono-24-16-8', [24, 16, 8], [
+      { startedAt: '2026-07-16T01:00:00.000Z', completedAt: '2026-07-16T01:05:00.000Z', knownAt: '2026-07-16T01:06:00.000Z' },
+      { startedAt: '2026-07-16T01:06:00.000Z', completedAt: '2026-07-16T01:10:00.000Z', knownAt: '2026-07-16T01:11:00.000Z' },
+      { startedAt: '2026-07-16T01:11:00.000Z', completedAt: '2026-07-16T01:15:00.000Z', knownAt: '2026-07-16T01:16:00.000Z' },
+    ]],
+  ]) {
+    const badIds = [];
+    for (let i = 0; i < seeds.length; i += 1) {
+      const tid = `gov:traj:p4-codex-t2-${tag}-s${i + 1}`;
+      badIds.push(tid);
+      await research.apply('RecordResearchTrajectory', {
+        ...baseSuite.trajs[i],
+        trajectoryId: tid,
+        cumulativeTrialsDenominator: badCums[i],
+        ...(timings ? timings[i] : {}),
+      });
+    }
+    await assert.rejects(
+      evaluator.apply('RecordResearchEfficiency', {
+        ...baseSuite.effInput,
+        efficiencyId: `gov:eff:p4-codex-t2-${tag}`,
+        trajectoryRefsJson: JSON.stringify(badIds.sort()),
+        cumulativeTrialsDenominator: Math.max(...badCums),
+      }),
+      (err) => err.status === 409,
+      `Live Docker Codex Thread 2 (${tag}): invalid cross-seed cumulativeTrialsDenominator must fail closed 409`,
+    );
+  }
+  const nzTrajs = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    const t = {
+      ...baseSuite.trajs[i],
+      trajectoryId: `gov:traj:p4-codex-t2-nz-s${i + 1}`,
+      cumulativeTrialsDenominator: 16 + (i + 1) * 8,
+    };
+    await research.apply('RecordResearchTrajectory', t);
+    nzTrajs.push(t);
+  }
+  const nzEff = buildEfficiencyInput({
+    efficiencyId: 'gov:eff:p4-codex-t2-nonzero-prior',
+    title: 'Live Docker Codex T2 Valid Non-Zero Prior (24,32,40)',
+    studyRef: studyId,
+    researcherVersionRef: v0Id,
+    datasetFamily,
+    benchmarkId,
+    frozenProtocolDigest,
+    trajectories: nzTrajs,
+    datasetSourceDigest: UNSEEN_SOURCE_DIGEST,
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    evaluatedAt: '2026-07-16T02:00:00.000Z',
+    knownAt: '2026-07-16T02:01:00.000Z',
+  });
+  assert.equal(nzEff.cumulativeTrialsDenominator, 40);
+  await evaluator.apply('RecordResearchEfficiency', nzEff);
+
+  // Thread 3: Live Docker empty-family candidate-first rejection (409) leaves family unbricked for valid zero-prior active baseline + idempotent replay!
+  const t3EmptyFam = 'p4_codex_t3_empty_family';
+  const t3CandFirstPol = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', strategyMode: 't3_cand_first' });
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', {
+      versionId: 'gov:researcher:p4-t3:cand-first',
+      title: 'Live Docker Codex T3 Candidate First',
+      family: t3EmptyFam,
+      status: 'candidate',
+      policySpecJson: t3CandFirstPol,
+      configDigest: computeResearcherConfigDigest(t3CandFirstPol),
+      codeCommitSha: COMMIT_SHA_A,
+      codeDigest: CODE_DIGEST_A,
+      addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+      feedbackLineageJson: cleanPriorLineage,
+      createdAt: '2026-06-21T00:00:00.000Z',
+      knownAt: '2026-06-21T00:00:00.000Z',
+      effectiveAt: '2026-06-21T00:00:00.000Z',
+      updatedAt: '2026-06-21T00:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'Live Docker Codex Thread 3: candidate-first in empty family must fail closed 409',
+  );
+  const t3BaseInput = {
+    versionId: 'gov:researcher:p4-t3:v0',
+    title: 'Live Docker Codex T3 Unbricked Active Baseline v0',
+    family: t3EmptyFam,
+    status: 'active',
+    policySpecJson: v0PolicyJson,
+    configDigest: computeResearcherConfigDigest(v0PolicyJson),
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage,
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  };
+  await evaluator.apply('RegisterResearcherVersion', t3BaseInput);
+  await evaluator.apply('RegisterResearcherVersion', t3BaseInput); // exact idempotent replay -> 200!
+  await assert.rejects(
+    evaluator.apply('RegisterResearcherVersion', { ...t3BaseInput, title: 'Mutated Replay Must Fail 409' }),
+    (err) => err.status === 409,
+    'Live Docker Codex Thread 3: mutated replay must fail closed 409',
+  );
+
+  // Thread 4: Live Docker scientific-notation float policy (1e-7, 1e-6, 1e20, 1e21) consumed by real Python run_live_next_round over live HTTP!
+  const t4FloatFam = 'p4_codex_t4_float_family';
+  const t4FloatV0Id = 'gov:researcher:p4-t4:v0';
+  const t4FloatPol = canonicalJsonBoundary({
+    policySchema: 'monday.v3.researcher_policy.v1',
+    strategyMode: 'v1_ontology_guided',
+    pruneKnownFailurePatterns: true,
+    preEvalExpressionDedup: true,
+    prioritizeOrthogonalHypotheses: true,
+    epsilon: 1e-7,
+    belowThresholdEdge: 9.999999e-7,
+    minThreshold: 1e-6,
+    scaleCap: 1e20,
+    largeBound: 1e21,
+  });
+  const t4FloatDigest = computeResearcherConfigDigest(t4FloatPol);
+  await evaluator.apply('RegisterResearcherVersion', {
+    versionId: t4FloatV0Id,
+    title: 'Live Docker Codex T4 Scientific Float Policy v0',
+    family: t4FloatFam,
+    status: 'active',
+    policySpecJson: t4FloatPol,
+    configDigest: t4FloatDigest,
+    codeCommitSha: COMMIT_SHA_A,
+    codeDigest: CODE_DIGEST_A,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage,
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  });
+  const liveFloatRun1 = executeNextRoundFromLiveOntology({
+    foundryUrl,
+    token: researchToken,
+    organization,
+    ontology,
+    family: t4FloatFam,
+    asOf: '2026-07-16T06:00:00.000Z',
+    studyRef: studyId,
+    datasetFamily,
+    benchmarkId,
+    datasetSourceDigest: SECOND_UNSEEN_SOURCE_DIGEST,
+    datasetSourceUri: 'artifact://synthetic/p4-unseen-next-round.parquet',
+    evalSplitRef: nextRoundSplitId,
+    evalLabelRangeFrom: '2026-07-20T00:00:00.000Z',
+    evalLabelRangeTo: '2026-08-05T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    seed: seeds[0],
+    priorCumulativeTrials: 0,
+    trajectoryId: 'gov:traj:p4-codex-t4-float-live-1',
+    startedAt: '2026-08-06T06:05:00.000Z',
+    completedAt: '2026-08-06T06:10:00.000Z',
+    knownAt: '2026-08-06T06:11:00.000Z',
+  });
+  assert.equal(liveFloatRun1.resolvedVersionId, t4FloatV0Id);
+  assert.equal(liveFloatRun1.resolvedConfigDigest, t4FloatDigest, 'Live Docker Codex Thread 4: Python configDigest must match JS for 1e-7/1e-6/1e20/1e21');
+  const liveFloatRun2 = executeNextRoundFromLiveOntology({
+    foundryUrl,
+    token: researchToken,
+    organization,
+    ontology,
+    family: t4FloatFam,
+    asOf: '2026-08-06T06:15:00.000Z',
+    studyRef: studyId,
+    datasetFamily,
+    benchmarkId,
+    datasetSourceDigest: SECOND_UNSEEN_SOURCE_DIGEST,
+    datasetSourceUri: 'artifact://synthetic/p4-unseen-next-round.parquet',
+    evalSplitRef: nextRoundSplitId,
+    evalLabelRangeFrom: '2026-07-20T00:00:00.000Z',
+    evalLabelRangeTo: '2026-08-05T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    seed: seeds[1],
+    priorCumulativeTrials: 0,
+    trajectoryId: 'gov:traj:p4-codex-t4-float-live-2',
+    startedAt: '2026-08-06T06:20:00.000Z',
+    completedAt: '2026-08-06T06:25:00.000Z',
+    knownAt: '2026-08-06T06:26:00.000Z',
+  });
+  assert.equal(
+    liveFloatRun2.trajectory.cumulativeTrialsDenominator,
+    liveFloatRun1.trajectory.cumulativeTrialsDenominator + liveFloatRun2.trajectory.trialsExecuted,
+    'Live Docker Codex Thread 2+4: second live next-round must carry forward prior cumulativeTrialsDenominator monotonically',
+  );
 
   // 4E. POST-ROLLBACK LIVE DOCKER REGRESSIONS FOR ATTACK_1B (rolled_back revival) + ATTACK_3D + ATTACK_3B + ATTACK_3A
   const waitApplied = async (batchId) => {

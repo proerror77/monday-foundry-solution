@@ -4488,6 +4488,7 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories, protocol = nu
   let commonCpuCap = null;
   let commonWallCap = null;
   const seeds = new Set();
+  const cumEntries = [];
 
   for (const t of trajectories) {
     const p = t?.properties ?? t;
@@ -4540,6 +4541,9 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories, protocol = nu
     if (![trialsExec, valid, falsified, preEval, repeated, cpu, wall, netBps, orthoBps, cumTrials].every((n) => Number.isFinite(n))) {
       return { ok: false, reason: 'non_finite_trajectory_metric' };
     }
+    if (!Number.isInteger(trialsExec) || trialsExec < 0 || !Number.isInteger(cumTrials) || cumTrials < trialsExec) {
+      return { ok: false, reason: 'invalid_cumulative_trials_denominator' };
+    }
     if (valid + falsified !== trialsExec) return { ok: false, reason: 'trajectory_funnel_mismatch' };
     const stopForbid = protocol?.equalBudgetCaps?.stopReasonCompletenessContract?.adoptForbidsStopReasons ?? ['fail_closed_gate_error'];
     const isFailedOrIncomplete = (
@@ -4564,14 +4568,59 @@ function recomputeResearchEfficiencyFromTrajectories(trajectories, protocol = nu
 
     const fMs = Date.parse(p.evalLabelRangeFrom ?? '');
     const tMs = Date.parse(p.evalLabelRangeTo ?? '');
+    const sMs = Date.parse(p.startedAt ?? '');
     const cMs = Date.parse(p.completedAt ?? '');
     const kMs = Date.parse(p.knownAt ?? '');
-    if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || !Number.isFinite(cMs) || !Number.isFinite(kMs)) {
+    if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || !Number.isFinite(sMs) || !Number.isFinite(cMs) || !Number.isFinite(kMs)) {
       return { ok: false, reason: 'invalid_trajectory_timestamps' };
     }
+    if (cMs < sMs || kMs < cMs) {
+      return { ok: false, reason: 'invalid_trajectory_timestamps' };
+    }
+    cumEntries.push({
+      seed,
+      trialsExec,
+      priorTrials: cumTrials - trialsExec,
+      cumTrials,
+      startedMs: sMs,
+      completedMs: cMs,
+    });
     if (fMs < minCoverageFromMs) minCoverageFromMs = fMs;
     if (tMs > maxCoverageToMs) maxCoverageToMs = tMs;
     if (Math.max(cMs, kMs) > maxCompletedOrKnownMs) maxCompletedOrKnownMs = Math.max(cMs, kMs);
+  }
+
+  // Cross-seed cumulative trials accounting: every trajectory covers a disjoint non-overlapping interval
+  // [priorTrials, cumTrials] = [cumTrials - trialsExecuted, cumTrials]. Rejects resets (8,8,8), regressions
+  // (8,16,12), partial overlaps ([0,8],[6,14],[14,22]), chronological backwards ordering, and undercounts,
+  // while supporting both zero prior (8,16,24) and non-zero prior (24,32,40).
+  const byInterval = [...cumEntries].sort(
+    (a, b) => (a.priorTrials - b.priorTrials) || (a.cumTrials - b.cumTrials) || (a.startedMs - b.startedMs),
+  );
+  for (let i = 1; i < byInterval.length; i += 1) {
+    if (byInterval[i].priorTrials < byInterval[i - 1].cumTrials) {
+      return { ok: false, reason: 'cumulative_trials_overlap_or_reset' };
+    }
+  }
+  for (let i = 0; i < cumEntries.length; i += 1) {
+    for (let j = 0; j < cumEntries.length; j += 1) {
+      if (i === j) continue;
+      const a = cumEntries[i];
+      const b = cumEntries[j];
+      if (b.startedMs >= a.completedMs) {
+        if (b.priorTrials < a.cumTrials || b.cumTrials < a.cumTrials) {
+          return { ok: false, reason: 'cumulative_trials_chronological_regression' };
+        }
+      } else if (b.startedMs > a.startedMs && b.completedMs > a.completedMs) {
+        if (b.cumTrials < a.cumTrials) {
+          return { ok: false, reason: 'cumulative_trials_chronological_regression' };
+        }
+      }
+    }
+  }
+  const minPriorTrials = byInterval[0].priorTrials;
+  if (maxCumulativeTrials < minPriorTrials + totalTrialsExecuted || maxCumulativeTrials < totalTrialsExecuted) {
+    return { ok: false, reason: 'cumulative_trials_below_total_executed' };
   }
 
   const seedCount = trajectories.length;
@@ -9389,18 +9438,13 @@ function createGuards({ machineryTransitions = {} } = {}) {
     }
 
     // P0-1 & P0-2: Strict initial creation status & baseline zero-prior-feedback discipline:
-    // - status='active' is allowed ONLY when bootstrapping the very first version of an empty family
-    //   (existingFamilyVersions.length === 0, parentVersionRef == null, isBaselineZeroPriorFeedback === true).
+    // - An empty family MUST be bootstrapped ONLY with the zero-prior active baseline
+    //   (existingFamilyVersions.length === 0, status === 'active', parentVersionRef == null, isBaselineZeroPriorFeedback === true).
+    //   Rejecting candidate-first prevents permanently bricking an empty family with zero active baseline.
     // - Every subsequent version in that family MUST be created with status='candidate' ONLY and isBaselineZeroPriorFeedback === false.
     const isZeroPrior = lineageVerdict.value.isBaselineZeroPriorFeedback === true;
     if (existingFamilyVersions.length === 0) {
-      if (status === 'active') {
-        if (cleanParentRef !== null || !isZeroPrior) return false;
-      } else if (status === 'candidate') {
-        if (isZeroPrior) return false;
-      } else {
-        return false;
-      }
+      if (status !== 'active' || cleanParentRef !== null || !isZeroPrior) return false;
     } else {
       if (status !== 'candidate') return false;
       if (isZeroPrior) return false;
@@ -10049,6 +10093,26 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
+    // Effective bi-temporal transition timestamp is max(decidedAt, knownAt) (which equals knownAt since knownMs >= decidedMs).
+    // Enforce strict forward monotonicity against prior active-state transitions in the family so no transition can backdate
+    // before a prior decision's effective knowledge time!
+    const familyDecisions = [];
+    for (const d of allDecisions ?? []) {
+      const dp = d?.properties ?? d;
+      if (!dp || dp.family !== cleanFamily) continue;
+      const dMs = Date.parse(dp.decidedAt ?? '');
+      const kMs = Date.parse(dp.knownAt ?? dp.decidedAt ?? '');
+      if (!Number.isFinite(dMs) || !Number.isFinite(kMs)) return false;
+      familyDecisions.push({ dp, dMs, kMs, effMs: Math.max(dMs, kMs) });
+    }
+    if (verdict === 'adopt' || verdict === 'rollback') {
+      for (const prior of familyDecisions) {
+        if (prior.dp.verdict === 'adopt' || prior.dp.verdict === 'rollback') {
+          if (decidedMs <= prior.effMs) return false;
+        }
+      }
+    }
+
     if (verdict === 'adopt') {
       if (bvp.status !== 'active' || cvp.status !== 'candidate') return false;
       if (decidedMs <= baseUpdMs || decidedMs <= candUpdMs) return false;
@@ -10062,33 +10126,24 @@ function createGuards({ machineryTransitions = {} } = {}) {
       // P0-R2-1: Enforce ImprovementDecision lineage on rollback!
       // A rollback may ONLY unwind the most recent prior `adopt(cleanBaseVer -> cleanCandVer)` in the same family,
       // and a rejected candidate can NEVER become the target of a rollback (closes 2-step `reject -> rollback` hijack!).
-      const priorFamilyDecisions = [];
-      for (const d of allDecisions ?? []) {
-        const dp = d?.properties ?? d;
-        if (!dp || dp.family !== cleanFamily) continue;
-        const dMs = Date.parse(dp.decidedAt ?? '');
-        if (!Number.isFinite(dMs)) return false;
-        if (dMs < decidedMs) {
-          priorFamilyDecisions.push({ dp, dMs });
-        }
-      }
       // Defense-in-depth: never allow rolling back to any version that was previously rejected!
-      if (priorFamilyDecisions.some(({ dp }) => dp.verdict === 'reject' && dp.candidateVersionRef === cleanBaseVer)) {
+      if (familyDecisions.some(({ dp }) => dp.verdict === 'reject' && dp.candidateVersionRef === cleanBaseVer)) {
         return false;
       }
+      const priorFamilyDecisions = familyDecisions.filter(({ dMs, effMs }) => dMs < decidedMs && effMs < decidedMs);
       // Require an unambiguous latest prior `adopt` that activated `cleanCandVer` by replacing `cleanBaseVer`
       const priorAdoptsForCand = priorFamilyDecisions.filter(
         ({ dp }) => dp.verdict === 'adopt' && dp.candidateVersionRef === cleanCandVer,
       );
       if (priorAdoptsForCand.length === 0) return false;
-      const maxAdoptMs = Math.max(...priorAdoptsForCand.map((x) => x.dMs));
-      const latestAdopts = priorAdoptsForCand.filter((x) => x.dMs === maxAdoptMs);
+      const maxAdoptEffMs = Math.max(...priorAdoptsForCand.map((x) => x.effMs));
+      const latestAdopts = priorAdoptsForCand.filter((x) => x.effMs === maxAdoptEffMs);
       const distinctBaselines = new Set(latestAdopts.map((x) => x.dp.baselineVersionRef));
       if (distinctBaselines.size !== 1) return false;
       const latestAdopt = latestAdopts[0];
       if (latestAdopt.dp.baselineVersionRef !== cleanBaseVer) return false;
       // Reject stale adopt replay if `cleanCandVer` was already rolled back at or after that adopt
-      if (priorFamilyDecisions.some(({ dp, dMs }) => dp.verdict === 'rollback' && dp.candidateVersionRef === cleanCandVer && dMs >= maxAdoptMs)) {
+      if (priorFamilyDecisions.some(({ dp, effMs }) => dp.verdict === 'rollback' && dp.candidateVersionRef === cleanCandVer && effMs >= maxAdoptEffMs)) {
         return false;
       }
     }
@@ -10157,6 +10212,17 @@ function createGuards({ machineryTransitions = {} } = {}) {
       candBySeed.set(tp.seed, tp);
     }
     if (baseBySeed.size !== requiredSeeds.length || candBySeed.size !== requiredSeeds.length) return false;
+    const baseRecomp = recomputeResearchEfficiencyFromTrajectories(baseTrajDocs, protocol);
+    const candRecomp = recomputeResearchEfficiencyFromTrajectories(candTrajDocs, protocol);
+    if (!baseRecomp.ok || !candRecomp.ok) return false;
+    if (
+      Number(baseEffP.totalTrialsExecuted) !== baseRecomp.metrics.totalTrialsExecuted
+      || Number(baseEffP.cumulativeTrialsDenominator) !== baseRecomp.metrics.cumulativeTrialsDenominator
+      || Number(candEffP.totalTrialsExecuted) !== candRecomp.metrics.totalTrialsExecuted
+      || Number(candEffP.cumulativeTrialsDenominator) !== candRecomp.metrics.cumulativeTrialsDenominator
+    ) {
+      return false;
+    }
     for (const reqSeed of requiredSeeds) {
       const btp = baseBySeed.get(reqSeed);
       const ctp = candBySeed.get(reqSeed);
@@ -24581,6 +24647,11 @@ function createEdits({ domainRelations }) {
         await ensureLinked(graph, 'ImprovementDecisionCandEff', decisionRef, 'candidateEfficiency', candidateEfficiency);
 
         // Atomic Bi-Temporal Active-Version Transition under the same write lock!
+        // Use the decision's effective knowledge time max(decidedAt, knownAt) so ResearcherVersion
+        // bi-temporal visibility stays strictly synchronized with ImprovementDecision visibility at every asOf.
+        const transitionEffectiveAt = Date.parse(normKnownAt) >= Date.parse(normDecidedAt)
+          ? normKnownAt
+          : normDecidedAt;
         const baseRef = { type: 'ResearcherVersion', id: cleanBaseVer };
         const candRef = { type: 'ResearcherVersion', id: cleanCandVer };
         const [baseDoc, candDoc] = await Promise.all([graph.read(baseRef), graph.read(candRef)]);
@@ -24592,29 +24663,29 @@ function createEdits({ domainRelations }) {
           batchUpdates.push({
             ref: baseRef,
             revision: baseDoc.revision,
-            properties: { ...baseProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...baseProps, status: 'retired', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'active', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         } else if (verdict === 'reject') {
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'retired', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         } else if (verdict === 'rollback') {
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'rolled_back', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'rolled_back', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
           batchUpdates.push({
             ref: baseRef,
             revision: baseDoc.revision,
-            properties: { ...baseProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...baseProps, status: 'active', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         }
 
@@ -24623,7 +24694,7 @@ function createEdits({ domainRelations }) {
             await graph.ingestBatch(
               batchUpdates.map(({ ref, properties }) => ({ ref, properties })),
               'researcher-version',
-              normDecidedAt,
+              transitionEffectiveAt,
             );
           } else {
             for (const u of batchUpdates) {

@@ -17,6 +17,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import urllib.error
@@ -29,12 +30,16 @@ MIN_PURGE_HOURS = 24.0
 
 
 def _normalize_canonical_value(obj: Any) -> Any:
-    """Normalize JSON numbers to match ECMA-262 / JS canonicalJsonBoundary exactly."""
+    """Normalize JSON structures recursively without corrupting IEEE-754 float formatting (e.g., 1e21)."""
     if isinstance(obj, bool) or obj is None:
         return obj
     if isinstance(obj, float):
-        if obj.is_integer():
-            return int(obj)
+        if not math.isfinite(obj):
+            raise ValueError(f"non_finite_canonical_json_number:{obj!r}")
+        return obj
+    if isinstance(obj, int):
+        if abs(obj) >= 10**21:
+            return float(obj)
         return obj
     if isinstance(obj, list):
         return [_normalize_canonical_value(v) for v in obj]
@@ -44,20 +49,50 @@ def _normalize_canonical_value(obj: Any) -> Any:
 
 
 def _format_canonical_float(val: float) -> str:
-    """Format finite non-integer float matching JS JSON.stringify (decimal in [1e-6, 1e21))."""
+    """
+    Exact ECMA-262 Number::toString(x, 10) for finite IEEE-754 doubles,
+    matching V8 / Node JSON.stringify bit-for-bit across all ranges (subnormals, 1e-7,
+    1e-6, 1e16, 1e20, 1e21, -0.0, etc.) without zero-padded exponents.
+    """
+    if not math.isfinite(val):
+        raise ValueError(f"non_finite_canonical_json_number:{val!r}")
+    if val == 0.0:
+        return "0"
+    sign = "-" if val < 0 else ""
     abs_v = abs(val)
-    if 1e-6 <= abs_v < 1e21:
-        # Use repr() precision without scientific notation when JS uses fixed decimal
-        s = repr(val)
-        if "e" not in s and "E" not in s:
-            return s
-        from decimal import Decimal
-        d = Decimal(str(val)).normalize()
-        fixed = format(d, "f")
-        if "." in fixed:
-            fixed = fixed.rstrip("0").rstrip(".")
-        return fixed
-    return json.dumps(val)
+    raw = repr(abs_v).lower()
+    if "e" in raw:
+        mant, exp_str = raw.split("e", 1)
+        exp = int(exp_str)
+    else:
+        mant = raw
+        exp = 0
+    if "." in mant:
+        int_part, frac_part = mant.split(".", 1)
+        raw_digits = int_part + frac_part
+        exp -= len(frac_part)
+    else:
+        raw_digits = mant
+    stripped_leading = raw_digits.lstrip("0")
+    if not stripped_leading:
+        return "0"
+    stripped_trailing = stripped_leading.rstrip("0")
+    exp += len(stripped_leading) - len(stripped_trailing)
+    digits = stripped_trailing
+    k = len(digits)
+    n = exp + k  # abs_v == 0.<digits> * 10^n
+
+    if k <= n <= 21:
+        return sign + digits + ("0" * (n - k))
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + ("0" * (-n)) + digits
+    e = n - 1
+    exp_sign = "+" if e >= 0 else "-"
+    if k == 1:
+        return f"{sign}{digits}e{exp_sign}{abs(e)}"
+    return f"{sign}{digits[0]}.{digits[1:]}e{exp_sign}{abs(e)}"
 
 
 def canonical_json(obj: Any) -> str:
@@ -65,10 +100,12 @@ def canonical_json(obj: Any) -> str:
     norm = _normalize_canonical_value(obj)
 
     def _encode(v: Any) -> str:
-        if v is None or isinstance(v, (bool, int, str)):
+        if v is None or isinstance(v, (bool, str)):
             return json.dumps(v, ensure_ascii=False)
         if isinstance(v, float):
             return _format_canonical_float(v)
+        if isinstance(v, int):
+            return str(v)
         if isinstance(v, list):
             return "[" + ",".join(_encode(item) for item in v) + "]"
         if isinstance(v, dict):
@@ -403,6 +440,66 @@ def execute_synthetic_seed_round(
     }
 
 
+def execute_synthetic_cohort(
+    *,
+    policy_spec: Dict[str, Any],
+    protocol: Dict[str, Any],
+    benchmark_id: str,
+    prior_cumulative_trials: int = 0,
+    researcher_version_ref: str,
+    study_ref: str,
+    dataset_family: str,
+    dataset_source_digest: str,
+    dataset_source_uri: str,
+    eval_split_ref: str,
+    eval_label_range_from: str,
+    eval_label_range_to: str,
+    eval_label_horizon_hours: float,
+    eval_purge_hours: float,
+    trajectory_id_prefix: str,
+    started_at: str,
+    completed_at: str,
+    known_at: str,
+    seeds: Optional[Sequence[str]] = None,
+    factory_run_ref: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Executes a multi-seed synthetic cohort strictly under `policy_spec` and `protocol`,
+    threading `cumulativeTrialsDenominator` monotonically across seeds from `prior_cumulative_trials`.
+    """
+    if isinstance(prior_cumulative_trials, bool) or not isinstance(prior_cumulative_trials, int) or prior_cumulative_trials < 0:
+        raise ValueError(f"invalid_prior_cumulative_trials:{prior_cumulative_trials!r}")
+    seed_list = list(seeds) if seeds is not None else list(protocol["equalBudgetCaps"]["seeds"])
+    out: List[Dict[str, Any]] = []
+    running_cum = prior_cumulative_trials
+    for idx, seed in enumerate(seed_list):
+        traj = execute_synthetic_seed_round(
+            policy_spec=policy_spec,
+            protocol=protocol,
+            benchmark_id=benchmark_id,
+            seed=seed,
+            prior_cumulative_trials=running_cum,
+            researcher_version_ref=researcher_version_ref,
+            study_ref=study_ref,
+            dataset_family=dataset_family,
+            dataset_source_digest=dataset_source_digest,
+            dataset_source_uri=dataset_source_uri,
+            eval_split_ref=eval_split_ref,
+            eval_label_range_from=eval_label_range_from,
+            eval_label_range_to=eval_label_range_to,
+            eval_label_horizon_hours=eval_label_horizon_hours,
+            eval_purge_hours=eval_purge_hours,
+            trajectory_id=f"{trajectory_id_prefix}-s{idx + 1}",
+            started_at=started_at,
+            completed_at=completed_at,
+            known_at=known_at,
+            factory_run_ref=factory_run_ref,
+        )
+        running_cum = int(traj["cumulativeTrialsDenominator"])
+        out.append(traj)
+    return out
+
+
 def validate_trajectory_stop_reason_and_budget(
     traj: Dict[str, Any],
     protocol: Dict[str, Any],
@@ -499,13 +596,25 @@ def recompute_efficiency_metrics(
     common_trials_plan: Optional[int] = None
     common_cpu_cap: Optional[float] = None
     common_wall_cap: Optional[float] = None
+    cum_entries: List[Dict[str, Any]] = []
 
     for t in trajectories:
         seed = str(t["seed"]).strip()
         if not seed or seed in seen_seeds:
             raise ValueError(f"duplicate_or_missing_seed:{seed}")
         seen_seeds.add(seed)
-        if int(t["validCount"]) + int(t["falsifiedCount"]) != int(t["trialsExecuted"]):
+        trials_exec = t["trialsExecuted"]
+        cum_trials = t["cumulativeTrialsDenominator"]
+        if (
+            isinstance(trials_exec, bool)
+            or not isinstance(trials_exec, int)
+            or trials_exec < 0
+            or isinstance(cum_trials, bool)
+            or not isinstance(cum_trials, int)
+            or cum_trials < trials_exec
+        ):
+            raise ValueError("invalid_cumulative_trials_denominator")
+        if int(t["validCount"]) + int(t["falsifiedCount"]) != trials_exec:
             raise ValueError("funnel_conservation_violation")
         cost = json.loads(t["costAccountingJson"])
         ok_cost, cost_err = verify_cost_accounting_identity(cost, t["netReturnBps"])
@@ -533,7 +642,7 @@ def recompute_efficiency_metrics(
                     or abs(common_cpu_cap - cc) > 1e-9 or abs(common_wall_cap - wc) > 1e-9):
                 raise ValueError("mismatched_budget_caps")
 
-        is_failed = t.get("stopReason") == "fail_closed_gate_error" or int(t["trialsExecuted"]) < 1
+        is_failed = t.get("stopReason") == "fail_closed_gate_error" or trials_exec < 1
         if protocol is not None:
             ok_bs, _ = validate_trajectory_stop_reason_and_budget(t, protocol)
             if not ok_bs:
@@ -541,7 +650,7 @@ def recompute_efficiency_metrics(
         if is_failed:
             incomplete_or_failed += 1
 
-        total_trials += int(t["trialsExecuted"])
+        total_trials += trials_exec
         total_valid += int(t["validCount"])
         total_falsified += int(t["falsifiedCount"])
         total_pre_eval += int(t["preEvalEliminatedCount"])
@@ -550,13 +659,45 @@ def recompute_efficiency_metrics(
         total_wall += float(t["wallClockSecondsUsed"])
         sum_net += float(t["netReturnBps"])
         sum_ortho += float(t["orthogonalizedIncrementalNetBps"])
-        max_cum = max(max_cum, int(t["cumulativeTrialsDenominator"]))
+        max_cum = max(max_cum, cum_trials)
         f_dt = parse_iso_utc(t["evalLabelRangeFrom"])
         t_dt = parse_iso_utc(t["evalLabelRangeTo"])
+        s_dt = parse_iso_utc(t["startedAt"])
+        c_dt = parse_iso_utc(t["completedAt"])
+        k_dt = parse_iso_utc(t["knownAt"])
+        if c_dt < s_dt or k_dt < c_dt:
+            raise ValueError("invalid_trajectory_timestamps")
+        cum_entries.append({
+            "seed": seed,
+            "trialsExec": trials_exec,
+            "priorTrials": cum_trials - trials_exec,
+            "cumTrials": cum_trials,
+            "startedDt": s_dt,
+            "completedDt": c_dt,
+        })
         if min_from is None or f_dt < min_from:
             min_from = f_dt
         if max_to is None or t_dt > max_to:
             max_to = t_dt
+
+    # Mirror MondayV3 cross-seed cumulative trials accounting: disjoint intervals, chronological monotonicity, lower bound.
+    by_interval = sorted(cum_entries, key=lambda e: (e["priorTrials"], e["cumTrials"], e["startedDt"]))
+    for i in range(1, len(by_interval)):
+        if by_interval[i]["priorTrials"] < by_interval[i - 1]["cumTrials"]:
+            raise ValueError("cumulative_trials_overlap_or_reset")
+    for i, a in enumerate(cum_entries):
+        for j, b in enumerate(cum_entries):
+            if i == j:
+                continue
+            if b["startedDt"] >= a["completedDt"]:
+                if b["priorTrials"] < a["cumTrials"] or b["cumTrials"] < a["cumTrials"]:
+                    raise ValueError("cumulative_trials_chronological_regression")
+            elif b["startedDt"] > a["startedDt"] and b["completedDt"] > a["completedDt"]:
+                if b["cumTrials"] < a["cumTrials"]:
+                    raise ValueError("cumulative_trials_chronological_regression")
+    min_prior = by_interval[0]["priorTrials"]
+    if max_cum < min_prior + total_trials or max_cum < total_trials:
+        raise ValueError("cumulative_trials_below_total_executed")
 
     n_seeds = len(trajectories)
     total_elims = total_falsified + total_pre_eval
@@ -871,13 +1012,26 @@ def run_live_next_round(
     if status_active_id != version_id:
         raise ValueError(f"status_and_resolver_version_id_mismatch:{status_active_id}!={version_id}")
 
+    # Carry forward prior cumulative trials monotonically from live QueryResearcherImprovementStatus
+    # so subsequent live rounds never reset the cumulativeTrialsDenominator below recorded history.
+    observed_prior_cum = 0
+    for rec in status.get("trajectories") or ():
+        val = rec.get("cumulativeTrialsDenominator")
+        if isinstance(val, int) and not isinstance(val, bool) and val > observed_prior_cum:
+            observed_prior_cum = val
+    for rec in status.get("efficiencies") or ():
+        val = rec.get("cumulativeTrialsDenominator")
+        if isinstance(val, int) and not isinstance(val, bool) and val > observed_prior_cum:
+            observed_prior_cum = val
+    effective_prior_cum = max(int(prior_cumulative_trials), observed_prior_cum)
+
     # 3. Execute synthetic seed round strictly under resolved policy_spec
     trajectory = execute_synthetic_seed_round(
         policy_spec=policy_spec,
         protocol=protocol,
         benchmark_id=benchmark_id,
         seed=seed,
-        prior_cumulative_trials=prior_cumulative_trials,
+        prior_cumulative_trials=effective_prior_cum,
         researcher_version_ref=version_id,
         study_ref=study_ref,
         dataset_family=dataset_family,

@@ -4171,18 +4171,13 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     }
 
     // P0-1 & P0-2: Strict initial creation status & baseline zero-prior-feedback discipline:
-    // - status='active' is allowed ONLY when bootstrapping the very first version of an empty family
-    //   (existingFamilyVersions.length === 0, parentVersionRef == null, isBaselineZeroPriorFeedback === true).
+    // - An empty family MUST be bootstrapped ONLY with the zero-prior active baseline
+    //   (existingFamilyVersions.length === 0, status === 'active', parentVersionRef == null, isBaselineZeroPriorFeedback === true).
+    //   Rejecting candidate-first prevents permanently bricking an empty family with zero active baseline.
     // - Every subsequent version in that family MUST be created with status='candidate' ONLY and isBaselineZeroPriorFeedback === false.
     const isZeroPrior = lineageVerdict.value.isBaselineZeroPriorFeedback === true;
     if (existingFamilyVersions.length === 0) {
-      if (status === 'active') {
-        if (cleanParentRef !== null || !isZeroPrior) return false;
-      } else if (status === 'candidate') {
-        if (isZeroPrior) return false;
-      } else {
-        return false;
-      }
+      if (status !== 'active' || cleanParentRef !== null || !isZeroPrior) return false;
     } else {
       if (status !== 'candidate') return false;
       if (isZeroPrior) return false;
@@ -4831,6 +4826,26 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
+    // Effective bi-temporal transition timestamp is max(decidedAt, knownAt) (which equals knownAt since knownMs >= decidedMs).
+    // Enforce strict forward monotonicity against prior active-state transitions in the family so no transition can backdate
+    // before a prior decision's effective knowledge time!
+    const familyDecisions = [];
+    for (const d of allDecisions ?? []) {
+      const dp = d?.properties ?? d;
+      if (!dp || dp.family !== cleanFamily) continue;
+      const dMs = Date.parse(dp.decidedAt ?? '');
+      const kMs = Date.parse(dp.knownAt ?? dp.decidedAt ?? '');
+      if (!Number.isFinite(dMs) || !Number.isFinite(kMs)) return false;
+      familyDecisions.push({ dp, dMs, kMs, effMs: Math.max(dMs, kMs) });
+    }
+    if (verdict === 'adopt' || verdict === 'rollback') {
+      for (const prior of familyDecisions) {
+        if (prior.dp.verdict === 'adopt' || prior.dp.verdict === 'rollback') {
+          if (decidedMs <= prior.effMs) return false;
+        }
+      }
+    }
+
     if (verdict === 'adopt') {
       if (bvp.status !== 'active' || cvp.status !== 'candidate') return false;
       if (decidedMs <= baseUpdMs || decidedMs <= candUpdMs) return false;
@@ -4844,33 +4859,24 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       // P0-R2-1: Enforce ImprovementDecision lineage on rollback!
       // A rollback may ONLY unwind the most recent prior `adopt(cleanBaseVer -> cleanCandVer)` in the same family,
       // and a rejected candidate can NEVER become the target of a rollback (closes 2-step `reject -> rollback` hijack!).
-      const priorFamilyDecisions = [];
-      for (const d of allDecisions ?? []) {
-        const dp = d?.properties ?? d;
-        if (!dp || dp.family !== cleanFamily) continue;
-        const dMs = Date.parse(dp.decidedAt ?? '');
-        if (!Number.isFinite(dMs)) return false;
-        if (dMs < decidedMs) {
-          priorFamilyDecisions.push({ dp, dMs });
-        }
-      }
       // Defense-in-depth: never allow rolling back to any version that was previously rejected!
-      if (priorFamilyDecisions.some(({ dp }) => dp.verdict === 'reject' && dp.candidateVersionRef === cleanBaseVer)) {
+      if (familyDecisions.some(({ dp }) => dp.verdict === 'reject' && dp.candidateVersionRef === cleanBaseVer)) {
         return false;
       }
+      const priorFamilyDecisions = familyDecisions.filter(({ dMs, effMs }) => dMs < decidedMs && effMs < decidedMs);
       // Require an unambiguous latest prior `adopt` that activated `cleanCandVer` by replacing `cleanBaseVer`
       const priorAdoptsForCand = priorFamilyDecisions.filter(
         ({ dp }) => dp.verdict === 'adopt' && dp.candidateVersionRef === cleanCandVer,
       );
       if (priorAdoptsForCand.length === 0) return false;
-      const maxAdoptMs = Math.max(...priorAdoptsForCand.map((x) => x.dMs));
-      const latestAdopts = priorAdoptsForCand.filter((x) => x.dMs === maxAdoptMs);
+      const maxAdoptEffMs = Math.max(...priorAdoptsForCand.map((x) => x.effMs));
+      const latestAdopts = priorAdoptsForCand.filter((x) => x.effMs === maxAdoptEffMs);
       const distinctBaselines = new Set(latestAdopts.map((x) => x.dp.baselineVersionRef));
       if (distinctBaselines.size !== 1) return false;
       const latestAdopt = latestAdopts[0];
       if (latestAdopt.dp.baselineVersionRef !== cleanBaseVer) return false;
       // Reject stale adopt replay if `cleanCandVer` was already rolled back at or after that adopt
-      if (priorFamilyDecisions.some(({ dp, dMs }) => dp.verdict === 'rollback' && dp.candidateVersionRef === cleanCandVer && dMs >= maxAdoptMs)) {
+      if (priorFamilyDecisions.some(({ dp, effMs }) => dp.verdict === 'rollback' && dp.candidateVersionRef === cleanCandVer && effMs >= maxAdoptEffMs)) {
         return false;
       }
     }
@@ -4939,6 +4945,17 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       candBySeed.set(tp.seed, tp);
     }
     if (baseBySeed.size !== requiredSeeds.length || candBySeed.size !== requiredSeeds.length) return false;
+    const baseRecomp = recomputeResearchEfficiencyFromTrajectories(baseTrajDocs, protocol);
+    const candRecomp = recomputeResearchEfficiencyFromTrajectories(candTrajDocs, protocol);
+    if (!baseRecomp.ok || !candRecomp.ok) return false;
+    if (
+      Number(baseEffP.totalTrialsExecuted) !== baseRecomp.metrics.totalTrialsExecuted
+      || Number(baseEffP.cumulativeTrialsDenominator) !== baseRecomp.metrics.cumulativeTrialsDenominator
+      || Number(candEffP.totalTrialsExecuted) !== candRecomp.metrics.totalTrialsExecuted
+      || Number(candEffP.cumulativeTrialsDenominator) !== candRecomp.metrics.cumulativeTrialsDenominator
+    ) {
+      return false;
+    }
     for (const reqSeed of requiredSeeds) {
       const btp = baseBySeed.get(reqSeed);
       const ctp = candBySeed.get(reqSeed);

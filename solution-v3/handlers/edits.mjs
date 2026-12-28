@@ -2973,6 +2973,11 @@ export function createEdits({ domainRelations }) {
         await ensureLinked(graph, 'ImprovementDecisionCandEff', decisionRef, 'candidateEfficiency', candidateEfficiency);
 
         // Atomic Bi-Temporal Active-Version Transition under the same write lock!
+        // Use the decision's effective knowledge time max(decidedAt, knownAt) so ResearcherVersion
+        // bi-temporal visibility stays strictly synchronized with ImprovementDecision visibility at every asOf.
+        const transitionEffectiveAt = Date.parse(normKnownAt) >= Date.parse(normDecidedAt)
+          ? normKnownAt
+          : normDecidedAt;
         const baseRef = { type: 'ResearcherVersion', id: cleanBaseVer };
         const candRef = { type: 'ResearcherVersion', id: cleanCandVer };
         const [baseDoc, candDoc] = await Promise.all([graph.read(baseRef), graph.read(candRef)]);
@@ -2984,29 +2989,29 @@ export function createEdits({ domainRelations }) {
           batchUpdates.push({
             ref: baseRef,
             revision: baseDoc.revision,
-            properties: { ...baseProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...baseProps, status: 'retired', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'active', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         } else if (verdict === 'reject') {
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'retired', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'retired', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         } else if (verdict === 'rollback') {
           batchUpdates.push({
             ref: candRef,
             revision: candDoc.revision,
-            properties: { ...candProps, status: 'rolled_back', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...candProps, status: 'rolled_back', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
           batchUpdates.push({
             ref: baseRef,
             revision: baseDoc.revision,
-            properties: { ...baseProps, status: 'active', effectiveAt: normDecidedAt, updatedAt: normDecidedAt },
+            properties: { ...baseProps, status: 'active', effectiveAt: transitionEffectiveAt, updatedAt: transitionEffectiveAt },
           });
         }
 
@@ -3015,7 +3020,7 @@ export function createEdits({ domainRelations }) {
             await graph.ingestBatch(
               batchUpdates.map(({ ref, properties }) => ({ ref, properties })),
               'researcher-version',
-              normDecidedAt,
+              transitionEffectiveAt,
             );
           } else {
             for (const u of batchUpdates) {

@@ -14098,6 +14098,292 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
       `CanRecordImprovementDecision boundary ${label}`,
     );
   }
+
+  // =========================================================================
+  // PR #192 Codex 4-Thread Regressions (Threads 1, 2, 3 — Thread 4 in Python)
+  // =========================================================================
+
+  // Codex Thread 1 (5077799783): Bi-temporal version transition timestamp synchronized with decision knowledge time
+  const t1Fam = 'codex_t1_bitemp_fam';
+  const t1V0Id = 'gov:researcher:codex-t1:v0';
+  const t1V1Id = 'gov:researcher:codex-t1:v1';
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: t1V0Id,
+    title: 'Codex T1 Base v0',
+    family: t1Fam,
+    status: 'active',
+  }, 'independent-evaluator');
+  await registerCand(t1V1Id, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], t1Fam, t1V0Id);
+  const t1BaseEff = await recordTrajAndEff('codex-t1-base', t1V0Id, { gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const t1CandEff = await recordTrajAndEff('codex-t1-cand', t1V1Id, { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+
+  // knownAt < decidedAt must fail closed
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:codex-t1-known-before-decided',
+      title: 'Codex T1 knownAt < decidedAt',
+      family: t1Fam,
+      baselineVersionRef: t1V0Id,
+      candidateVersionRef: t1V1Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+      verdict: 'adopt',
+      rationale: 'Must reject knownAt < decidedAt',
+      decidedAt: '2026-07-16T04:01:00.000Z',
+      knownAt: '2026-07-16T04:00:00.000Z',
+    }, evalCtx()),
+    false,
+    'Codex Thread 1: knownAt < decidedAt must fail closed',
+  );
+
+  // Adopt with decidedAt = 04:00, knownAt = 04:01 -> transition must become visible at 04:01, NOT 04:00!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:codex-t1-adopt',
+    title: 'Codex T1 Adopt (decidedAt < knownAt)',
+    family: t1Fam,
+    baselineVersionRef: t1V0Id,
+    candidateVersionRef: t1V1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+    verdict: 'adopt',
+    rationale: 'Adopt with decidedAt=04:00 and knownAt=04:01',
+    decidedAt: '2026-07-16T04:00:00.000Z',
+    knownAt: '2026-07-16T04:01:00.000Z',
+  }, 'independent-evaluator');
+
+  for (const [label, asOf, expectVer, expectHasAdopt] of [
+    ['adopt asOf < decidedAt', '2026-07-16T03:59:59.000Z', t1V0Id, false],
+    ['adopt asOf === decidedAt', '2026-07-16T04:00:00.000Z', t1V0Id, false],
+    ['adopt decidedAt < asOf < knownAt', '2026-07-16T04:00:30.000Z', t1V0Id, false],
+    ['adopt asOf === knownAt', '2026-07-16T04:01:00.000Z', t1V1Id, true],
+    ['adopt asOf > knownAt', '2026-07-16T04:02:00.000Z', t1V1Id, true],
+  ]) {
+    const resolved = await queries.ResolveActiveResearcherVersion({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    const st = await queries.QueryResearcherImprovementStatus({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    assert.equal(resolved.versionId, expectVer, `Codex Thread 1 ResolveActive (${label})`);
+    assert.equal(st.activeVersion?.versionId, expectVer, `Codex Thread 1 Status.activeVersion (${label})`);
+    assert.equal(st.decisions.some((d) => d.decisionId === 'gov:dec:codex-t1-adopt'), expectHasAdopt, `Codex Thread 1 Status.decisions (${label})`);
+  }
+
+  // Backdating rollback decidedAt before prior adopt knownAt (04:00:30 <= 04:01:00) must fail closed!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:codex-t1-backdate-rb',
+      title: 'Codex T1 Backdated Rollback Before Adopt knownAt',
+      family: t1Fam,
+      baselineVersionRef: t1V0Id,
+      candidateVersionRef: t1V1Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+      verdict: 'rollback',
+      rationale: 'Must reject rollback backdated before prior adopt knownAt',
+      decidedAt: '2026-07-16T04:00:30.000Z',
+      knownAt: '2026-07-16T04:02:00.000Z',
+    }, evalCtx()),
+    false,
+    'Codex Thread 1: rollback backdated before prior adopt knownAt must fail closed',
+  );
+
+  // Rollback with decidedAt = 05:00, knownAt = 05:01 -> verify all 5 boundary points!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:codex-t1-rollback',
+    title: 'Codex T1 Rollback (decidedAt < knownAt)',
+    family: t1Fam,
+    baselineVersionRef: t1V0Id,
+    candidateVersionRef: t1V1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+    verdict: 'rollback',
+    rationale: 'Rollback with decidedAt=05:00 and knownAt=05:01',
+    decidedAt: '2026-07-16T05:00:00.000Z',
+    knownAt: '2026-07-16T05:01:00.000Z',
+  }, 'independent-evaluator');
+
+  for (const [label, asOf, expectVer, expectHasRb] of [
+    ['rollback asOf < decidedAt', '2026-07-16T04:59:59.000Z', t1V1Id, false],
+    ['rollback asOf === decidedAt', '2026-07-16T05:00:00.000Z', t1V1Id, false],
+    ['rollback decidedAt < asOf < knownAt', '2026-07-16T05:00:30.000Z', t1V1Id, false],
+    ['rollback asOf === knownAt', '2026-07-16T05:01:00.000Z', t1V0Id, true],
+    ['rollback asOf > knownAt', '2026-07-16T05:02:00.000Z', t1V0Id, true],
+  ]) {
+    const resolved = await queries.ResolveActiveResearcherVersion({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    const st = await queries.QueryResearcherImprovementStatus({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    assert.equal(resolved.versionId, expectVer, `Codex Thread 1 ResolveActive (${label})`);
+    assert.equal(st.activeVersion?.versionId, expectVer, `Codex Thread 1 Status.activeVersion (${label})`);
+    assert.equal(st.decisions.some((d) => d.decisionId === 'gov:dec:codex-t1-rollback'), expectHasRb, `Codex Thread 1 Status.decisions (${label})`);
+  }
+
+  // Codex Thread 2 (5077799794): Cross-seed cumulativeTrialsDenominator accounting
+  const mkCumTrajs = (prefix, cums, timings = null) => CANONICAL_SEEDS.map((seed, idx) => {
+    const base = makeTraj(`gov:traj:${prefix}-s${idx + 1}`, t1V1Id, {
+      seed,
+      gross: 15.0,
+      validCount: 6,
+      falsifiedCount: 2,
+      preEval: 4,
+      repFail: 0,
+      ortho: 4.5,
+      cumTrials: cums[idx],
+    });
+    if (timings) {
+      base.startedAt = timings[idx].startedAt;
+      base.completedAt = timings[idx].completedAt;
+      base.knownAt = timings[idx].knownAt;
+    }
+    return base;
+  });
+
+  // Valid prior=0 (8, 16, 24) and valid non-zero prior=16 (24, 32, 40)
+  const t2ZeroPrior = recomputeResearchEfficiencyFromTrajectories(mkCumTrajs('t2-z', [8, 16, 24]), CANONICAL_P4_PROTOCOL_SPEC);
+  assert.equal(t2ZeroPrior.ok, true);
+  assert.equal(t2ZeroPrior.metrics.totalTrialsExecuted, 24);
+  assert.equal(t2ZeroPrior.metrics.cumulativeTrialsDenominator, 24);
+
+  const t2NonZeroTrajs = mkCumTrajs('t2-nz', [24, 32, 40]);
+  for (const t of t2NonZeroTrajs) {
+    await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
+  }
+  const t2NonZeroRecomp = recomputeResearchEfficiencyFromTrajectories(t2NonZeroTrajs, CANONICAL_P4_PROTOCOL_SPEC);
+  assert.equal(t2NonZeroRecomp.ok, true);
+  assert.equal(t2NonZeroRecomp.metrics.totalTrialsExecuted, 24);
+  assert.equal(t2NonZeroRecomp.metrics.cumulativeTrialsDenominator, 40);
+  await applyGuarded('CanRecordResearchEfficiency', 'RecordResearchEfficiency', {
+    efficiencyId: 'gov:eff:codex-t2-nonzero-prior',
+    title: 'Codex T2 Non-Zero Prior (24, 32, 40)',
+    studyRef: studyId,
+    researcherVersionRef: t1V1Id,
+    datasetFamily: FAM,
+    benchmarkId: 'unit-bench-1',
+    frozenProtocolDigest: PROTOCOL_DIGEST,
+    trajectoryRefsJson: JSON.stringify(t2NonZeroTrajs.map((t) => t.trajectoryId).sort()),
+    evalSplitRef: unseenSplitId,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    evalCoverageFrom: t2NonZeroRecomp.metrics.evalCoverageFrom,
+    evalCoverageTo: t2NonZeroRecomp.metrics.evalCoverageTo,
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    maxCandidatesPerSeed: t2NonZeroRecomp.metrics.maxCandidatesPerSeed,
+    trialsPlannedPerSeed: t2NonZeroRecomp.metrics.trialsPlannedPerSeed,
+    cpuSecondsCapPerSeed: t2NonZeroRecomp.metrics.cpuSecondsCapPerSeed,
+    wallClockSecondsCapPerSeed: t2NonZeroRecomp.metrics.wallClockSecondsCapPerSeed,
+    incompleteOrFailedSeedCount: 0,
+    seedCount: 3,
+    totalTrialsExecuted: 24,
+    validYieldPerTrial: t2NonZeroRecomp.metrics.validYieldPerTrial,
+    validYieldPerCpuSec: t2NonZeroRecomp.metrics.validYieldPerCpuSec,
+    repeatedFailureRate: t2NonZeroRecomp.metrics.repeatedFailureRate,
+    preEvalWasteRate: t2NonZeroRecomp.metrics.preEvalWasteRate,
+    meanNetReturnBps: t2NonZeroRecomp.metrics.meanNetReturnBps,
+    meanOrthogonalizedIncrementalNetBps: t2NonZeroRecomp.metrics.meanOrthogonalizedIncrementalNetBps,
+    totalCpuSeconds: t2NonZeroRecomp.metrics.totalCpuSeconds,
+    totalWallClockSeconds: t2NonZeroRecomp.metrics.totalWallClockSeconds,
+    cumulativeTrialsDenominator: 40,
+    evaluatedAt: '2026-07-16T02:00:00.000Z',
+    knownAt: '2026-07-16T02:01:00.000Z',
+  }, 'independent-evaluator');
+
+  // Invalid cross-seed cumulativeTrialsDenominator cases: reset (8,8,8), regression (8,16,12), partial overlap (8,14,22), chronological backwards!
+  for (const [caseTag, badCums, timings, expectedReason] of [
+    ['reset-8-8-8', [8, 8, 8], null, 'cumulative_trials_overlap_or_reset'],
+    ['regression-8-16-12', [8, 16, 12], null, 'cumulative_trials_overlap_or_reset'],
+    ['partial-overlap-8-14-22', [8, 14, 22], null, 'cumulative_trials_overlap_or_reset'],
+    ['chrono-backwards-24-16-8', [24, 16, 8], [
+      { startedAt: '2026-07-16T01:00:00.000Z', completedAt: '2026-07-16T01:05:00.000Z', knownAt: '2026-07-16T01:06:00.000Z' },
+      { startedAt: '2026-07-16T01:06:00.000Z', completedAt: '2026-07-16T01:10:00.000Z', knownAt: '2026-07-16T01:11:00.000Z' },
+      { startedAt: '2026-07-16T01:11:00.000Z', completedAt: '2026-07-16T01:15:00.000Z', knownAt: '2026-07-16T01:16:00.000Z' },
+    ], 'cumulative_trials_chronological_regression'],
+  ]) {
+    const badTrajs = mkCumTrajs(`t2-${caseTag}`, badCums, timings);
+    const r = recomputeResearchEfficiencyFromTrajectories(badTrajs, CANONICAL_P4_PROTOCOL_SPEC);
+    assert.equal(r.ok, false, `Codex Thread 2 (${caseTag}) must fail recompute`);
+    assert.equal(r.reason, expectedReason, `Codex Thread 2 (${caseTag}) reason`);
+    for (const bt of badTrajs) {
+      await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', bt, 'research-agent');
+    }
+    assert.equal(
+      await guards.CanRecordResearchEfficiency({
+        efficiencyId: `gov:eff:codex-t2-${caseTag}`,
+        title: `Codex T2 Reject ${caseTag}`,
+        studyRef: studyId,
+        researcherVersionRef: t1V1Id,
+        datasetFamily: FAM,
+        benchmarkId: 'unit-bench-1',
+        frozenProtocolDigest: PROTOCOL_DIGEST,
+        trajectoryRefsJson: JSON.stringify(badTrajs.map((t) => t.trajectoryId).sort()),
+        evalSplitRef: unseenSplitId,
+        datasetSourceDigest: SOURCE_UNSEEN,
+        evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+        evalCoverageTo: '2026-07-15T00:00:00.000Z',
+        evalLabelHorizonHours: 24,
+        evalPurgeHours: 24,
+        maxCandidatesPerSeed: 12,
+        trialsPlannedPerSeed: 8,
+        cpuSecondsCapPerSeed: 30,
+        wallClockSecondsCapPerSeed: 45,
+        incompleteOrFailedSeedCount: 0,
+        seedCount: 3,
+        totalTrialsExecuted: 24,
+        validYieldPerTrial: 0.75,
+        validYieldPerCpuSec: 0.6,
+        repeatedFailureRate: 0,
+        preEvalWasteRate: 0.333333,
+        meanNetReturnBps: 7,
+        meanOrthogonalizedIncrementalNetBps: 4.5,
+        totalCpuSeconds: 30,
+        totalWallClockSeconds: 36,
+        cumulativeTrialsDenominator: Math.max(...badCums),
+        evaluatedAt: '2026-07-16T02:00:00.000Z',
+        knownAt: '2026-07-16T02:01:00.000Z',
+      }, evalCtx()),
+      false,
+      `Codex Thread 2: CanRecordResearchEfficiency must reject ${caseTag}`,
+    );
+  }
+
+  // Codex Thread 3 (5077799803): Empty family must reject candidate-first (prevents bricking family)
+  const t3Fam = 'codex_t3_empty_fam';
+  const t3CandFirst = {
+    versionId: 'gov:researcher:codex-t3:cand-first',
+    title: 'Codex T3 Candidate First In Empty Family',
+    family: t3Fam,
+    status: 'candidate',
+    policySpecJson: polV1Good,
+    configDigest: computeResearcherConfigDigest(polV1Good),
+    codeCommitSha: v0Input.codeCommitSha,
+    codeDigest: v0Input.codeDigest,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: cleanLineage(),
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  };
+  assert.equal(await guards.CanRegisterResearcherVersion(t3CandFirst, evalCtx()), false, 'Codex Thread 3: candidate-first in empty family must be rejected');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3CandFirst, versionId: 'gov:researcher:codex-t3:ret-first', status: 'retired' }, evalCtx()), false, 'Codex Thread 3: retired-first in empty family must be rejected');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3CandFirst, versionId: 'gov:researcher:codex-t3:act-nz', status: 'active' }, evalCtx()), false, 'Codex Thread 3: non-zero-prior active in empty family must be rejected');
+
+  // Family remains unbricked: valid zero-prior active baseline succeeds, idempotent replay succeeds, mutated replay fails!
+  const t3V0 = {
+    ...v0Input,
+    versionId: 'gov:researcher:codex-t3:v0',
+    title: 'Codex T3 Active Zero-Prior Baseline',
+    family: t3Fam,
+    status: 'active',
+  };
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', t3V0, 'independent-evaluator');
+  assert.equal(await guards.CanRegisterResearcherVersion(t3V0, evalCtx()), true, 'Codex Thread 3: exact idempotent replay of baseline v0 must succeed');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3V0, title: 'Mutated Title' }, evalCtx()), false, 'Codex Thread 3: mutated replay of baseline v0 must fail');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3V0, versionId: 'gov:researcher:codex-t3:v0-second' }, evalCtx()), false, 'Codex Thread 3: second active version in family must fail');
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...t3CandFirst,
+    versionId: 'gov:researcher:codex-t3:v1',
+    parentVersionRef: t3V0.versionId,
+  }, 'independent-evaluator');
 });
 
 test('Historical verification survives a rejected paper recheck, missing references and mismatched observations', async () => {

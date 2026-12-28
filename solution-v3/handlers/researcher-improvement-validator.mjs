@@ -667,6 +667,7 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories, protoc
   let commonCpuCap = null;
   let commonWallCap = null;
   const seeds = new Set();
+  const cumEntries = [];
 
   for (const t of trajectories) {
     const p = t?.properties ?? t;
@@ -719,6 +720,9 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories, protoc
     if (![trialsExec, valid, falsified, preEval, repeated, cpu, wall, netBps, orthoBps, cumTrials].every((n) => Number.isFinite(n))) {
       return { ok: false, reason: 'non_finite_trajectory_metric' };
     }
+    if (!Number.isInteger(trialsExec) || trialsExec < 0 || !Number.isInteger(cumTrials) || cumTrials < trialsExec) {
+      return { ok: false, reason: 'invalid_cumulative_trials_denominator' };
+    }
     if (valid + falsified !== trialsExec) return { ok: false, reason: 'trajectory_funnel_mismatch' };
     const stopForbid = protocol?.equalBudgetCaps?.stopReasonCompletenessContract?.adoptForbidsStopReasons ?? ['fail_closed_gate_error'];
     const isFailedOrIncomplete = (
@@ -743,14 +747,59 @@ export function recomputeResearchEfficiencyFromTrajectories(trajectories, protoc
 
     const fMs = Date.parse(p.evalLabelRangeFrom ?? '');
     const tMs = Date.parse(p.evalLabelRangeTo ?? '');
+    const sMs = Date.parse(p.startedAt ?? '');
     const cMs = Date.parse(p.completedAt ?? '');
     const kMs = Date.parse(p.knownAt ?? '');
-    if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || !Number.isFinite(cMs) || !Number.isFinite(kMs)) {
+    if (!Number.isFinite(fMs) || !Number.isFinite(tMs) || !Number.isFinite(sMs) || !Number.isFinite(cMs) || !Number.isFinite(kMs)) {
       return { ok: false, reason: 'invalid_trajectory_timestamps' };
     }
+    if (cMs < sMs || kMs < cMs) {
+      return { ok: false, reason: 'invalid_trajectory_timestamps' };
+    }
+    cumEntries.push({
+      seed,
+      trialsExec,
+      priorTrials: cumTrials - trialsExec,
+      cumTrials,
+      startedMs: sMs,
+      completedMs: cMs,
+    });
     if (fMs < minCoverageFromMs) minCoverageFromMs = fMs;
     if (tMs > maxCoverageToMs) maxCoverageToMs = tMs;
     if (Math.max(cMs, kMs) > maxCompletedOrKnownMs) maxCompletedOrKnownMs = Math.max(cMs, kMs);
+  }
+
+  // Cross-seed cumulative trials accounting: every trajectory covers a disjoint non-overlapping interval
+  // [priorTrials, cumTrials] = [cumTrials - trialsExecuted, cumTrials]. Rejects resets (8,8,8), regressions
+  // (8,16,12), partial overlaps ([0,8],[6,14],[14,22]), chronological backwards ordering, and undercounts,
+  // while supporting both zero prior (8,16,24) and non-zero prior (24,32,40).
+  const byInterval = [...cumEntries].sort(
+    (a, b) => (a.priorTrials - b.priorTrials) || (a.cumTrials - b.cumTrials) || (a.startedMs - b.startedMs),
+  );
+  for (let i = 1; i < byInterval.length; i += 1) {
+    if (byInterval[i].priorTrials < byInterval[i - 1].cumTrials) {
+      return { ok: false, reason: 'cumulative_trials_overlap_or_reset' };
+    }
+  }
+  for (let i = 0; i < cumEntries.length; i += 1) {
+    for (let j = 0; j < cumEntries.length; j += 1) {
+      if (i === j) continue;
+      const a = cumEntries[i];
+      const b = cumEntries[j];
+      if (b.startedMs >= a.completedMs) {
+        if (b.priorTrials < a.cumTrials || b.cumTrials < a.cumTrials) {
+          return { ok: false, reason: 'cumulative_trials_chronological_regression' };
+        }
+      } else if (b.startedMs > a.startedMs && b.completedMs > a.completedMs) {
+        if (b.cumTrials < a.cumTrials) {
+          return { ok: false, reason: 'cumulative_trials_chronological_regression' };
+        }
+      }
+    }
+  }
+  const minPriorTrials = byInterval[0].priorTrials;
+  if (maxCumulativeTrials < minPriorTrials + totalTrialsExecuted || maxCumulativeTrials < totalTrialsExecuted) {
+    return { ok: false, reason: 'cumulative_trials_below_total_executed' };
   }
 
   const seedCount = trajectories.length;
