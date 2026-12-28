@@ -38,6 +38,7 @@ export const researchRun = entity('ResearchRun', '研究实验', '课题内一�
   state: runField('实验审批与证据状态', oneOf('requested', 'approved', 'completed', 'failed')),
   maxTrials: runField('冻结的课题实验次数上限', count),
   studyRevision: runField('课题修订号', count),
+  planDigest: digest('冻结的课题执行计划摘要'),
   requestedBy: runField('发起主体', text),
   approvedBy: runField('独立审批主体', text, false),
   datasetFamily: runField('数据集家族', text),

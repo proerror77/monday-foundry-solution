@@ -29,6 +29,8 @@
 7. 用 `RecordCexReplayResult({run, requestSha256, engineSha256, receiptJson})` 登记结果。
    只在 `Executing` 时接受回执。重新读取并核对回执原文和 `receiptSha256`。
    终态 `completed` 和 `failed` 都禁止再次执行。相同阶段的原文重试不增加实验修订号。
+   后续申请按冻结的 `planDigest` 核对终态实验。课题状态往返或 Git、报告信息更新不会重置预算。
+   执行计划、程序、切分或证据不匹配时拒绝新实验。
 
 ## 验收问题
 

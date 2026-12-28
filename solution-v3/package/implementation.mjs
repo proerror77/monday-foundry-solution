@@ -4555,6 +4555,16 @@ const studyTrials = (objects, studyId) => queryAllGuard(objects, {
   type: 'ResearchRun', where: { studyRef: studyId }, limit: 33,
 }, 2, true);
 
+// State transitions and provenance edits do not alter an experiment's approved design.
+// Include new Study fields by default so a future input cannot silently escape the binding.
+function trialPlanDigest(study) {
+  const {
+    state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+    ...plan
+  } = study;
+  return sha256HexBoundary(canonicalJsonBoundary(plan));
+}
+
 function trialParameters(req) {
   return {
     symbol: req.symbol, threshold: req.threshold, intervalMs: req.intervalMs, latencyMs: req.latencyMs,
@@ -4582,12 +4592,13 @@ const trialScope = async (p, objects, snapshot) => {
   const req = parseCexReplayRequest(p.requestJson);
   if (!sp || !req || req.studyId !== p.studyRef || p.runId !== researchRunRef(p.requestJson).id
       || !p.requestedBy || sha256HexBoundary(p.requestJson) !== p.requestSha256 || !replayHash(p.engineSha256)
-      || p.datasetFamily !== sp.datasetFamily
+      || p.datasetFamily !== sp.datasetFamily || p.maxTrials !== trialBudget(sp)
+      || p.planDigest !== (snapshot?.planDigest ?? trialPlanDigest(sp))
       || Object.entries(trialParameters(req)).some(([key, value]) => p[key] !== value)) return null;
   const split = await replaySplitForRequest(objects, sp, req, snapshot?.splits);
   if (!split || split.revision !== p.splitRevision) return null;
   if (['requested', 'approved'].includes(p.state) && (
-    sp.state !== 'Executing' || study.revision !== p.studyRevision || !trialBudget(sp) || trialBudget(sp) !== p.maxTrials
+    sp.state !== 'Executing' || study.revision !== p.studyRevision || !trialBudget(sp)
     || (snapshot?.reviewBlocked ?? await hasBlockingStudyReview(objects, p.studyRef, true)))) return null;
   return { req, sp };
 };
@@ -4914,21 +4925,31 @@ function createGuards({ machineryTransitions = {} } = {}) {
           || Object.keys(sp).some(k => k.startsWith('cexReplay')) || !trialBudget(sp)
           || !sp.falsifiableHypothesis?.trim() || !sp.acceptanceCriteria?.trim()
           || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
-      const split = await replaySplitForRequest(context.objects, sp, req);
+      const splits = await replaySplits(context.objects);
+      if (!splits) return false;
+      const split = await replaySplitForRequest(context.objects, sp, req, splits);
       if (!split) return false;
       const trials = await studyTrials(context.objects, study.id);
       if (!trials || trials.length > trialBudget(sp)) return false;
       const runId = researchRunRef(requestJson).id;
-      const prev = trials.find(row => row.ref.id === runId)?.properties;
-      if (prev) return prev.state === 'requested' && prev.arm === arm && prev.variable === variable
-        && prev.requestedBy === cexReplayActor(context.principal) && prev.studyRevision === doc.revision
-        && prev.requestJson === requestJson && prev.splitRevision === split.revision && prev.engineSha256 === engineSha256;
-      if (trials.length >= trialBudget(sp)) return false;
       if (!trials.length) return variable === 'baseline' && arm !== 'guided';
-      for (const { properties: p } of trials) {
-        if (p.studyRef !== study.id || p.studyRevision !== doc.revision || p.engineSha256 !== engineSha256
-            || p.splitRevision !== split.revision || canonicalJsonBoundary(JSON.parse(p.requestJson)) === canonicalJsonBoundary(req)) return false;
+      const snapshot = { study: doc, splits, reviewBlocked: false, planDigest: trialPlanDigest(sp) };
+      const canonicalRequest = canonicalJsonBoundary(req);
+      let retry = false;
+      for (const { ref, properties: p } of trials) {
+        if (p.studyRef !== study.id || p.engineSha256 !== engineSha256
+            || p.splitId !== req.splitId || p.splitRevision !== split.revision) return false;
+        // Terminal runs still consume the original budget. Only open trials require the exact Study revision.
+        const view = await inspectTrial(ref.id, p, context.objects, snapshot);
+        if (view.status === 'blocked') return false;
+        if (ref.id === runId) {
+          if (view.status !== 'pending' || p.arm !== arm || p.variable !== variable
+              || p.requestedBy !== cexReplayActor(context.principal) || p.requestJson !== requestJson) return false;
+          retry = true;
+        } else if (canonicalJsonBoundary(JSON.parse(p.requestJson)) === canonicalRequest) return false;
       }
+      if (retry) return true;
+      if (trials.length >= trialBudget(sp)) return false;
       const baseline = trials.find(row => row.properties.variable === 'baseline')?.properties;
       return Boolean(baseline) && oneVariableChange(baseline, req, variable);
     },
@@ -19564,7 +19585,7 @@ function createEdits({ domainRelations }) {
         if (!split) throw new Error('Replay split is no longer eligible');
         await graph.create(run, {
           runId: run.id, title: req.symbol + ' · ' + arm + ' · ' + variable + ' · ' + run.id.slice(-8),
-          studyRef: study.id, studyRevision: current.revision,
+          studyRef: study.id, studyRevision: current.revision, planDigest: trialPlanDigest(current.properties),
           maxTrials: trialBudget(current.properties), datasetFamily: current.properties.datasetFamily,
           state: 'requested', arm, variable, ...trialParameters(req),
           requestedBy: cexReplayActor(context.principal), knownAt: new Date().toISOString(),

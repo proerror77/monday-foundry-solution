@@ -314,3 +314,57 @@ test('trial authorization is bound to the exact plan, principal and dataset', as
   assert.deepEqual(await queries.CompareResearchRuns({ studyId: f.studyId }, f.ctx),
     { studyId: f.studyId, status: 'blocked', runs: [] });
 });
+
+test('terminal baseline permits a new experiment after an evidence round trip without renewing the budget', async () => {
+  const f = setup();
+  const other = syntheticReplay('bybit_linear', true);
+  await f.requestReplay();
+  await f.approve();
+  await f.apply('RecordCexReplayResult', f.result);
+  for (const toState of ['AwaitingEvidence', 'Executing']) {
+    await f.apply('AdvanceStudyState', { study: f.study, toState });
+  }
+  assert.equal(f.studyRow.revision, 3);
+  await f.apply('RequestCexReplay', other.request);
+  const next = (await f.ctx.objects.read(other.run)).properties;
+  assert.equal(next.studyRevision, 3);
+  assert.equal(next.state, 'requested');
+  assert.equal(next.planDigest, f.doc.properties.planDigest);
+  assert.equal(await guards.CanRequestCexReplay({
+    ...other.request, requestJson: JSON.stringify({ ...other.payload, latencyMs: 50 }),
+  }, f.ctx), false);
+});
+
+test('terminal failure permits a Git-only update but rejects changed plan, split or tampered evidence', async () => {
+  const f = setup();
+  const other = syntheticReplay('bybit_linear', true);
+  await f.requestReplay();
+  await f.approve();
+  await f.apply('RecordCexReplayResult', { ...f.result, receiptJson: JSON.stringify(f.failure) });
+  await f.apply('UpdateStudyPlan', { study: f.study, gitCommitSha: 'abcdeff' });
+  assert.equal(f.studyRow.revision, 2);
+  const canRequest = () => guards.CanRequestCexReplay(other.request, f.ctx);
+  assert.equal(await canRequest(), true);
+  for (const patch of [
+    { budgetCapJson: '{"maxTrials":3}' }, { acceptanceCriteria: 'changed' }, { screeningSpecDigest: 'f'.repeat(64) },
+    { addressedDirectiveRefs: ['gov:dir:unrelated'] }, { inputSnapshotResourceIds: ['changed'] },
+  ]) {
+    const original = f.studyRow.properties;
+    f.studyRow.properties = { ...original, ...patch };
+    assert.equal(await canRequest(), false);
+    f.studyRow.properties = original;
+  }
+  f.splitRow.revision += 1;
+  assert.equal(await canRequest(), false);
+  f.splitRow.revision -= 1;
+  for (const patch of [
+    { planDigest: '0'.repeat(64) }, { requestSha256: 'f'.repeat(64) }, { receiptSha256: 'f'.repeat(64) },
+    { tapeSha256: 'd'.repeat(64) }, { maxTrials: 3 }, { state: 'approved' },
+  ]) {
+    const original = f.doc.properties;
+    f.doc.properties = { ...original, ...patch };
+    assert.equal(await canRequest(), false);
+    f.doc.properties = original;
+  }
+  assert.equal(await canRequest(), true);
+});

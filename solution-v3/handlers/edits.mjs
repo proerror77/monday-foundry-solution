@@ -2,7 +2,7 @@
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
 import { cexReplayActor } from './cex-replay.mjs';
-import { replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters } from './guards.mjs';
+import { replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
@@ -1418,7 +1418,7 @@ export function createEdits({ domainRelations }) {
         if (!split) throw new Error('Replay split is no longer eligible');
         await graph.create(run, {
           runId: run.id, title: req.symbol + ' · ' + arm + ' · ' + variable + ' · ' + run.id.slice(-8),
-          studyRef: study.id, studyRevision: current.revision,
+          studyRef: study.id, studyRevision: current.revision, planDigest: trialPlanDigest(current.properties),
           maxTrials: trialBudget(current.properties), datasetFamily: current.properties.datasetFamily,
           state: 'requested', arm, variable, ...trialParameters(req),
           requestedBy: cexReplayActor(context.principal), knownAt: new Date().toISOString(),
