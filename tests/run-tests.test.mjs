@@ -123,3 +123,57 @@ test('E2E waits outside the file timeout and keeps the lock through after()', { 
   assert.equal(readFileSync(join(two.cwd, 'trace'), 'utf8'), 'cleaned');
   assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', attempt], two).status, 0);
 });
+
+test('a busy macOS slot sleeps between immediate attempts and keeps one deadline', t => {
+  const [local] = sandbox(t);
+  // Simulate the macOS utility in a separate process, including on Linux CI.
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { fstatSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    let now = 0;
+    let outcomes = Array(5).fill({ status: 75 });
+    const attempts = [];
+    const waits = [];
+    Object.defineProperty(performance, 'now', { value: () => now });
+    Atomics.wait = (array, index, value, ms) => {
+      assert.equal(Atomics.load(array, index), value);
+      assert.ok(ms > 0 && Number.isFinite(ms));
+      waits.push(ms);
+      now += ms;
+    };
+    childProcess.spawnSync = (exe, args, { stdio }) => {
+      assert.equal(exe, '/usr/bin/lockf');
+      assert.deepEqual(args, ['-s', '-t', '0', '3']);
+      attempts.push(stdio[3]);
+      assert.ok(outcomes.length, 'unexpected lock attempt');
+      return outcomes.shift();
+    };
+    syncBuiltinESMExports();
+    const { holdTestSlot } = await import('${slot}');
+    assert.throws(() => holdTestSlot(Infinity), RangeError);
+    assert.throws(() => holdTestSlot(-1), RangeError);
+    assert.throws(() => holdTestSlot(3), /within 3s/);
+    assert.deepEqual(waits, [250, 500, 1000, 1000, 250]);
+    assert.equal(now, 3000);
+    assert.equal(attempts.length, 5);
+    assert.throws(() => fstatSync(attempts.at(-1)), { code: 'EBADF' });
+
+    outcomes = [{ status: 71 }, { error: new Error('spawn failed') }];
+    assert.throws(() => holdTestSlot(), /71/);
+    assert.throws(() => holdTestSlot(), /spawn failed/);
+    assert.equal(now, 3000);
+    assert.throws(() => fstatSync(attempts.at(-1)), { code: 'EBADF' });
+
+    outcomes = [{ status: 75 }, { status: 0 }];
+    const fd = holdTestSlot(2);
+    assert.equal(fd, attempts.at(-1));
+    assert.equal(holdTestSlot(0), fd);
+    assert.ok(fstatSync(fd).isFile());
+    assert.equal(now, 3250);
+  `], local);
+  assert.equal(result.status, 0, result.stderr);
+});

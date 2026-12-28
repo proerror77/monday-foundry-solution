@@ -399,13 +399,13 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.14.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.18.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 36);
+    assert.equal(applied.manifest.operations.objectViews.saved, 37);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -440,7 +440,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 36);
+    assert.equal(rerun.operations.objectViews.unchanged, 37);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -909,6 +909,17 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
   });
   assert.equal(proof.ontology, 'MondayV3 3.10.0');
   assert.equal(proof.schema, 'monday.v3.p0_feedback_loop_proof.v2');
+  // The P0 proof dates its synthetic observation five seconds ahead for ordering.
+  const inspectR1 = () => research.call('InspectResearchDecision', { decisionId: proof.objectIds.decisionLogs.fundingR1 });
+  let review = await inspectR1();
+  for (let retry = 0; retry < 6 && review.reason === 'pit_observation:future_observedAt_after_as_of'; retry++) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    review = await inspectR1();
+  }
+  assert.equal(review.recordedState, 'verified');
+  assert.equal(review.currentVerified, true, review.reason);
+  const reportUse = await research.call('InspectEvaluationReport', { reportId: proof.objectIds.evaluationReports.fundingR1InnerDevWinner });
+  assert.equal(reportUse.kind, 'inner_dev');
   assert.equal(proof.historicalFacts.strategyBStatus.admittedRealResearchWins, 0);
   assert.equal(proof.newGovernedReplayConfig.preFixedUnguidedConfig.hypothesisAxis, 'cost_decision_rule');
   assert.equal(proof.unguidedBaselineComparison.unguided.hypothesisAxis, 'cost_decision_rule');
@@ -1000,20 +1011,31 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
 // Run before the isolation suites tear down the shared Compose project.
 test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
   const f = syntheticReplay('binance_usdm');
-  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
-  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
+  const second = syntheticReplay('binance_usdm', true);
+  const inspect = (trial = f) => research.call('InspectCexReplay', { runId: trial.run.id });
+  const runRow = async () => (await research.query({ type: 'ResearchRun', where: { runId: f.run.id } })).items[0];
   const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
   await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
   await research.apply('CreateStudy', f.studyPayload);
   await research.apply('RegisterValidationSplit', f.split);
   await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
-  await research.apply('RequestCexReplay', f.request);
-  assert.equal((await inspect()).status, 'pending');
-  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await assert.rejects(research.apply('RequestCexReplay', f.request), err => err.status === 409);
   await advance(research, 'Planning');
   await advance(research, 'AwaitingPlanApproval');
-  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
   await advance(evaluator, 'Executing');
+  await research.apply('RequestCexReplay', f.request);
+  await research.apply('RequestCexReplay', second.request);
+  assert.equal((await inspect()).status, 'pending');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await assert.rejects(research.apply('ApproveResearchRun', f.approval), err => err.status === 403);
+  await operator.apply('ApproveResearchRun', f.approval);
+  assert.equal((await inspect(second)).status, 'pending');
+  await operator.apply('ApproveResearchRun', second.approval);
+  await assert.rejects(research.apply('RecordCexReplayResult', {
+    ...second.result, receiptJson: f.result.receiptJson,
+  }), err => err.status === 409);
+  await research.apply('RecordCexReplayResult', { ...second.result, receiptJson: JSON.stringify(second.failure) });
+  assert.equal((await inspect(second)).status, 'failed');
   const ready = await inspect();
   assert.equal(ready.status, 'ready');
   assert.equal(ready.requestJson, f.request.requestJson);
@@ -1029,17 +1051,72 @@ test('MondayV3 offline CEX replay through real Actions and independent principal
   });
   assert.deepEqual(await inspect(), ready);
   await research.apply('RecordCexReplayResult', f.result);
-  const written = await studyRow();
-  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
-  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
+  const written = await runRow();
+  assert.ok(written.properties.requestedBy && written.properties.approvedBy);
+  assert.notEqual(written.properties.requestedBy, written.properties.approvedBy);
   await research.apply('RecordCexReplayResult', f.result);
-  assert.equal((await studyRow()).revision, written.revision);
+  assert.equal((await runRow()).revision, written.revision);
   await assert.rejects(research.apply('RecordCexReplayResult', {
     ...f.result, receiptJson: JSON.stringify(f.failure),
   }), err => err.status === 409);
   assert.deepEqual(await inspect(), {
     ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
   });
+  const compare = await research.call('CompareResearchRuns', { studyId: f.studyId });
+  assert.equal(compare.status, 'ok');
+  assert.equal(compare.runs.length, 2);
+  assert.equal(compare.runs.find(r => r.variable === 'baseline').realizedPnlUsd, f.receipt.realizedPnlUsd);
+  assert.equal(compare.runs.find(r => r.variable === 'latencyMs').status, 'failed');
+  // An ordinary finished diagnostic cannot be retrofitted into an independent replication.
+  const binding = { run: second.run, directiveId: 'gov:dir:missing', replicationStudyId: f.studyId };
+  await assert.rejects(research.apply('FreezeResearchReplication', binding), err => err.status === 409);
+  const claim = { run: second.run, receiptDigest: digestReplay('receipt'), auditDigest: digestReplay('audit') };
+  await assert.rejects(research.apply('AttestResearchReplication', claim), err => err.status === 403);
+  await assert.rejects(evaluator.apply('AttestResearchReplication', claim), err => err.status === 409);
+  for (const client of [research, evaluator]) {
+    const review = await client.call('InspectResearchReplication', { runId: second.run.id });
+    assert.equal(review.adopted, false);
+    assert.equal(review.feedbackEligible, false);
+    assert.equal(review.verdict, 'inconclusive');
+  }
+});
+
+test('MondayV3 freezes the two-period synthetic comparison before per-run approval', { timeout: 120_000 }, async () => {
+  const trials = [4, 7].flatMap(day => [false, true].map(change => syntheticReplay('bybit_linear', change, day)));
+  const [first, guided, later] = trials;
+  const directiveId = 'gov:dir:synthetic-replication';
+  await evaluator.apply('RegisterProtectedWindowBoundary', first.boundary.actionInput);
+  await research.apply('CreateLearningDirective', {
+    directiveId, scope: first.studyPayload.datasetFamily, title: 'Synthetic latency test',
+    summary: 'Compare two fixed latency values.', falsifiedClaim: 'Latency is immaterial.',
+    recordedAt: '2026-05-01T00:00:00.000Z', recordedBy: 'synthetic-author',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+  });
+  for (const trial of [first, later]) {
+    await research.apply('CreateStudy', {
+      ...trial.studyPayload, addressedDirectiveRefs: [directiveId], knownAt: new Date().toISOString(),
+      targetMetric: 'paired_net_lift_usd', targetThreshold: 0,
+      budgetCapJson: '{"maxTrials":2,"replication":"synthetic"}',
+      ...(trial === later ? { parentStudyRef: first.studyId } : {}),
+    });
+    await research.apply('RegisterValidationSplit', { ...trial.split, knownAt: new Date().toISOString() });
+    for (const toState of ['Planning', 'AwaitingPlanApproval', 'Executing']) {
+      await (toState === 'Executing' ? evaluator : research).apply('AdvanceStudyState', { study: trial.study, toState });
+    }
+  }
+  for (const t of trials) await research.apply('RequestCexReplay', t.request);
+  await assert.rejects(operator.apply('ApproveResearchRun', first.approval), err => err.status === 409);
+  await research.apply('FreezeResearchReplication', { run: guided.run, directiveId, replicationStudyId: later.studyId });
+  for (const t of trials) {
+    await operator.apply('ApproveResearchRun', t.approval);
+    await research.apply('RecordCexReplayResult', t.result);
+  }
+  const result = await evaluator.call('InspectResearchReplication', { runId: guided.run.id });
+  assert.equal(result.adopted, true);
+  assert.equal(result.consumed, true);
+  assert.equal(result.reason, 'synthetic_only');
+  assert.equal(result.verdict, 'inconclusive');
+  assert.equal(result.feedbackEligible, false);
 });
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
@@ -1164,6 +1241,10 @@ test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic 
   // Confirm privileged operator CAN actually read those synthetic marked rows (proving the MAC precondition!)
   const opVisibleSealed = (await operator.query({ type: 'EvaluationReport', where: { reportId: 'src:eval:e2e-t1-synthetic-sealed' }, limit: 5 })).items;
   assert.equal(opVisibleSealed.length, 1, 'Operator must be cleared to see synthetic SEALED_HOLDOUT row');
+  for (const client of [research, operator]) {
+    const masked = await client.call('InspectEvaluationReport', { reportId: 'src:eval:e2e-t1-synthetic-sealed' });
+    assert.deepEqual(masked, { status: 'unavailable', kind: 'unclassified', reason: 'not_available', feedbackEligible: false });
+  }
 
   // Now run clean unmarked writes as BOTH privileged `operator` AND `independent-evaluator` -> ALL MUST SUCCEED with ZERO MAC taint!
   await operator.apply('CreateLearningDirective', {
@@ -3209,7 +3290,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.14.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.18.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3218,7 +3299,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.14.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.18.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
@@ -3293,7 +3374,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   }
 });
 
-test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 8ff5fcc1 (3.14.0)->P4 upgrade', { timeout: 900_000 }, async () => {
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 17bce4a0 (3.18.0)->P4 upgrade', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
     runIsolatedP4Gate1ContractProof,
@@ -3307,23 +3388,33 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     p4Env.reset({ quiet: true });
     await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Official in-place upgrade from actual latest origin/main @ 8ff5fcc1 (3.14.0) -> P4 HEAD (42/42 restrictedFunctions 403 probes + Research Lab/CEX Replay/Polymarket/R28 zero regressions)
+    // 1. Official in-place upgrade from actual mainline 17bce4a0 (3.18.0 + #189) -> P4 HEAD (42/42 restrictedFunctions 403 probes + pre/post parity across #180/#182/#185/#187/#188 + P4 independent bitemporal asOf)
     const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
       env: p4Env,
       project: p4Env.project,
       port: p4Env.port,
       unifiedClient,
     });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_8ff5fcc1_314_proof.v1');
-    assert.equal(upgradeProof.baselineCommit, '8ff5fcc1106d2ba3957b4dfb9c044d0889f93d3f');
-    assert.equal(upgradeProof.baselineVersion, '3.14.0');
-    assert.equal(upgradeProof.baselineDefinitionDigest, '5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9');
-    assert.equal(upgradeProof.upgradedVersion, '3.14.0');
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_17bce4a0_318_proof.v1');
+    assert.equal(upgradeProof.baselineCommit, '17bce4a07ef3db55add9f5938f884d676eff0ef6');
+    assert.equal(upgradeProof.baselineVersion, '3.18.0');
+    assert.equal(upgradeProof.baselineDefinitionDigest, 'e44b8796d08a4d175f9868eca9b88462a1c4be96f60ced37869746ea30111cdd');
+    assert.equal(upgradeProof.upgradedVersion, '3.18.0');
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
     assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
+    assert.equal(upgradeProof.prePostParityVerified.inspectCexReplayPositiveAndNegative, true);
+    assert.equal(upgradeProof.prePostParityVerified.compareResearchRuns, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectResearchReplication, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectResearchDecision, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectEvaluationReport, true);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexNoAsOf, true);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfBaselineStatus, 409);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfPostUpgradeStatus, 409);
+    assert.equal(upgradeProof.p4BitemporalAsOfIndependentVerified, true);
     assert.equal(upgradeProof.researchLab313PreservedVerified, true);
-    assert.equal(upgradeProof.cexReplay314PreservedVerified, true);
+    assert.equal(upgradeProof.cexReplayAndResearchRun317PreservedVerified, true);
+    assert.equal(upgradeProof.researchReplication318PreservedVerified, true);
     assert.equal(upgradeProof.r28EvidencePreservedVerified, true);
     assert.equal(upgradeProof.polymarket312PreservedVerified, true);
     assert.equal(upgradeProof.zeroRegressionsVerified, true);

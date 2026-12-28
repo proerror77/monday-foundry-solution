@@ -1,7 +1,9 @@
 # MondayV3 合约离线回测
 
-一个 `Study` 对应一份不可替换的请求和一份终态回执。研究员通过
-`ResearchAgent` 发现两个 Action 和一个只读 Function。Ontology 只校验并登记证据。
+`Study` 定义假设、验收条件和预算。`ResearchRun` 表示该课题下有独立身份和审批的一次参数实验。
+每次实验最多登记一份终态回执。重试共享实验身份，计算任务、重试队列与日志由平台管理。
+`ResearchAgent` 通过 `Study.researchRuns` 导航，或用 `CompareResearchRuns` 比较实验。
+`FactorFactoryRun` 仍然负责因子批量筛选和累计检验次数。
 离线工作进程单独运行已固定摘要的 Rust 二进制程序，负责验证行情文件和程序原始字节。
 本体不接收可执行路径、命令、URL 或原始行情。
 
@@ -12,17 +14,36 @@
 2. 核实该家族已有完整且有效的 `RegisterProtectedWindowBoundary` 投影。
    用 `RegisterValidationSplit` 登记与课题同一段 UTC 时间的冻结 `train` 或 `inner_dev` 切分。
    只使用无标记的 PUBLIC 或 INTERNAL 数据。把行情文件 SHA-256 存入 `evidenceDigest`。
-3. 在 `Proposed` 或 `Planning` 阶段提交 `RequestCexReplay({study, requestJson, engineSha256})`。
-   `study` 为 `{type:"Study",id:studyId}`。登记后，修改参数需要新课题。
-4. 按原有 `AdvanceStudyState` 流程进入 `AwaitingPlanApproval`。
-   由独立授权主体批准进入 `Executing`。不能由课题负责人或登记请求的认证主体自批。
-5. 工作进程调用 `InspectCexReplay({studyId})`。只有 `ready` 可以执行。
-   `none` 表示无请求，`pending` 等待审批，`blocked` 表示当前不可用。
-   检查时重新核对切分修订号、行情摘要、课题与切分时间、污染窗口和至少八小时隔离期。
-   获批后新增的未关闭 P0 或 `hard_blocked` 评审会阻止领取和登记。
-6. 用 `RecordCexReplayResult({study, requestSha256, engineSha256, receiptJson})` 登记结果。
+3. 用 `UpdateStudyPlan` 声明可证伪假设、验收标准和 `budgetCapJson.maxTrials`。次数上限为 1 至 32 的整数。
+   通过 `AdvanceStudyState` 进入 `AwaitingPlanApproval`，由独立审批人批准进入 `Executing`。
+4. 由研究员提交 `RequestCexReplay({study, arm, variable, requestJson, engineSha256})`。
+   `study` 为 `{type:"Study", id:studyId}`。返回 `run` 为 `{type:"ResearchRun", id:"gov:run:" + requestSha256}`。
+   首次提交 `variable=baseline`，`arm` 取 `unguided_control` 或 `manual`。
+   后续实验可选 `guided`，仅修改基线的 `latencyMs`、`intervalMs`、`threshold` 或 `formula` 之一。
+   将 `variable` 设为该字段名。每次申请占一次预算，包含失败。原文重试不重复计数。
+5. 独立操作员核对实验对象、所属课题及原始摘要，执行 `ApproveResearchRun({run, requestSha256, engineSha256})`。
+   课题负责人和实验申请人不能批准该实验。审批互不继承。
+6. 工作进程调用 `InspectCexReplay({runId})`。只有 `ready` 可以执行。
+   `pending` 表示等待审批，`blocked` 表示不可用。若未完成实验的课题修订号变化，实验将停止放行。
+   课题与冻结切分的 `knownAt` 必须有效，且不得晚于服务端记录的实验申请时间。审批和读回均使用该时间核查。
+   领取和登记均重新核验冻结切分、行情摘要、污染窗口、至少八小时隔离期与 P0 或硬阻断评审。
+7. 用 `RecordCexReplayResult({run, requestSha256, engineSha256, receiptJson})` 登记结果。
    只在 `Executing` 时接受回执。重新读取并核对回执原文和 `receiptSha256`。
-   终态 `completed` 和 `failed` 都禁止再次执行。相同阶段的原文重试不增加课题修订号。
+   终态 `completed` 和 `failed` 都禁止再次执行。相同阶段的原文重试不增加实验修订号。
+   后续申请按冻结的 `planDigest` 核对终态实验。课题状态往返或 Git、报告信息更新不会重置预算。
+   执行计划、程序、切分或证据不匹配时拒绝新实验。
+
+## 验收问题
+
+同一课题中，延迟从 10 增加到 25 毫秒后，是否获得独立审批，模拟费用有何变化？
+用 `CompareResearchRuns({studyId})` 找到基线和变更组，对照 `latencyMs`、`status` 和 `totalFeesUsd`。
+沿 `runId` 复核 `requestedBy`、`approvedBy`、请求与回执摘要。失败的实验不提供费用数据。
+这些数值只能支持技术诊断。独立样本效果需要独立评估证据。
+
+## 升级约束
+
+升级前须确认旧版 `Study.cexReplayStatus=requested` 没有未结任务。旧字段只读保留供审计。
+含旧回放字段的课题不接收新实验。工作进程升级后以实验 ID 领取请求。
 
 ## 运行并核对证据
 
@@ -38,7 +59,7 @@ cargo build --manifest-path rust_hft/Cargo.toml --locked -p hft-runtime \
 
 ```sh
 node research-pipeline/v3-rsi/cex-replay-worker.mjs \
-  --study-id "$STUDY_ID" --engine "$ABSOLUTE_ENGINE_PATH" --engine-sha256 "$ENGINE_SHA256" \
+  --run-id "$RUN_ID" --engine "$ABSOLUTE_ENGINE_PATH" --engine-sha256 "$ENGINE_SHA256" \
   --tape "$TAPE_PATH" --evidence-dir "$EVIDENCE_DIR" \
   --foundry-url "$FOUNDRY_URL" --token-file "$FOUNDRY_TOKEN_FILE"
 ```
@@ -72,4 +93,12 @@ node research-pipeline/v3-rsi/cex-replay-worker.mjs \
 `monday.cex_replay.result.v1` 记录模拟账本数值、事件计数和原始回执与轨迹摘要。
 失败时仅允许 `host_failed`、`timeout` 或 `invalid_receipt`，不能携带指标或错误原文。
 回执只证明已登记的技术结果。它不验证策略收益，不生成 `EvaluationReport`，
-不推进课题状态，不触发策略晋升或交易。只读检查不会锁定任务，同一课题应由单个受控工作进程消费。
+不推进课题状态，不触发策略晋升或交易。只读检查不会锁定任务，同一实验应由单个受控工作进程消费。
+
+## 在登记回执前预演
+
+给上面的工作进程命令加上 `--dry-run`。仍须使用同一审批、程序摘要、行情摘要和证据目录。
+工作进程在执行前后复核授权。它运行完整的本地模拟，返回 `status: preview` 和 `preview.state`。
+它不会调用登记 Action。预演结束时清理临时文件和本次创建的空目录。
+终态仍需核对原始证据，禁止重跑。已占用的请求目录会阻止预演，包括上次中断留下的目录。
+预演消耗计算资源。只有获准再次计算时才可正式执行。

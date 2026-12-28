@@ -1,7 +1,4 @@
-// MondayV3 (v3.14.0): True Ontology-Driven Quantitative Trading Brain & Rust Compiler Control Plane.
-// 28 Pure Business Objects (+ OntologyScenario + 5 active Machinery ProcessLog types) across 7 Chinese Domains,
-// 7 Polymorphic Domain Interfaces (+ Scenario + DecisionRecord + DecisionOutcomeObservation + ProcessLog),
-// Multi-Cloud Native Foundry Resources decoupling, Algebraic ObjectSets, and Rust 4-Archetype Compiler.
+// MondayV3 (v3.18.0). DOMAINS defines the business objects. The engine adds scenario and process types.
 import { decisionInterfaces } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { scenarioInterface, scenarioObjectType } from '@mdn-foundry/engine/packages/ontology/scenario-definition.js';
@@ -123,7 +120,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.14.0',
+  version: '3.18.0',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,

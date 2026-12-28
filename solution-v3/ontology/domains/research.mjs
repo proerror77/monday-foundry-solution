@@ -9,7 +9,7 @@ import {
   count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
-import { replayStudyProperties } from '../cex-replay.mjs';
+import { replayStudyProperties, researchRun } from '../cex-replay.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 const DECISION_RECORD_LABELS = {
@@ -188,28 +188,28 @@ export const researchDomain = domain(
       evidenceDigest: sharedField('evidenceDigest', false, ui('快照证据 SHA-256', '证据与密级')),
     }),
 
-    entity('EvaluationReport', '独立盲测评估报告', '由独立评估官在 GCP 隔离环境内出具的盲测与成本压力测试成绩单，产出 Rust 实盘验签必需的 sealedEvaluationHash', {
+    entity('EvaluationReport', '研究评估报告', '保留诊断、训练、内部开发与独立评估结果。通过 InspectEvaluationReport 核实证据用途。结论本身不授权晋升。', {
       id: 'reportId',
       classificationProperty: 'dataClassification',
       studyRef: reqRef('Study', 'evaluations', '所属研究课题', 'EvaluationReportStudy', ui('所属投研课题', '关联关系')),
       programRef: ref('PlaybookProgram', 'evaluations', '被评估的策略剧本程序', 'EvaluationReportProgram', ui('被评估策略剧本', '关联关系')),
       splitRef: ref('ValidationSplit', 'evaluations', '使用的冻结样本切分', 'EvaluationReportSplit', ui('使用样本切分集', '关联关系')),
-      conclusion: field('独立评估裁定结论', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true, ui('独立裁定结论', '评估结论', { prominent: true })),
-      evaluatorRole: field('执行评估的独立角色身份', text, true, ui('独立评估角色', '评估结论')),
+      conclusion: field('该评估协议下的结论', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true, ui('评估结论', '评估结论', { prominent: true })),
+      evaluatorRole: field('报告声明的评估角色', text, true, ui('评估角色', '评估结论')),
       protocolVersion: field('冻结评估协议版本', text, true, ui('评估协议版本', '评估结论')),
       modelArtifactResourceId: field('被评估的 Foundry 原生 ModelArtifact 资源 ID', text, false, ui('被评估模型产物 ID', '评估结论')),
       restatesReportId: field('本报告所重述的原始不可变评估报告 ID（保留原报告不覆盖）', text, false, ui('重述原报告 ID', '评估结论')),
       restatementBasis: field('重述会计口径说明（如 pre_all_costs_reconciliation_v36）', text, false, ui('重述口径说明', '评估结论')),
       reconciliationMethod: field('重述对账证据等级与方法（显式区分逐笔未封存回放与模型代数边界）', text, false, ui('对账证据方法', '评估结论')),
-      metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true, ui('实测绩效成绩单', '盲测指标与成本')),
-      costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown', false, ui('压力测试摩擦假设', '盲测指标与成本')),
-      predictionMetrics: structField('预测市场概率校准（Brier / Log-Loss / ECE）、扣除 V2 费率与无风险利率年化超额、NegRisk 单纯形漂移及 Maker 排队敏感度指标', 'PredictionMetricsSpec', false, ui('预测市场专项指标', '盲测指标与成本')),
-      predictionMetricsJson: field('预测市场专项评估完整结构化明细 JSON（含分到期桶 ECE、Maker 排队成交率折损敏感度曲线与 NegRisk 篮子一致性明细）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('预测市场专项明细 JSON', '盲测指标与成本')),
-      sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest', false, ui('盲测放行凭证哈希', '盲测签章与密级')),
-      evidenceDigest: sharedField('evidenceDigest', true, ui('评估证据 SHA-256', '盲测签章与密级')),
-      knownAt: sharedField('knownAt', false, ui('评估报告获知时间', '盲测签章与密级')),
-      dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '盲测签章与密级')),
-      markings: sharedField('markings', true, ui('盲测隔离标签', '盲测签章与密级')),
+      metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true, ui('实测绩效成绩单', '评估指标与成本')),
+      costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown', false, ui('压力测试摩擦假设', '评估指标与成本')),
+      predictionMetrics: structField('预测市场概率校准（Brier / Log-Loss / ECE）、扣除 V2 费率与无风险利率年化超额、NegRisk 单纯形漂移及 Maker 排队敏感度指标', 'PredictionMetricsSpec', false, ui('预测市场专项指标', '评估指标与成本')),
+      predictionMetricsJson: field('预测市场专项评估完整结构化明细 JSON（含分到期桶 ECE、Maker 排队成交率折损敏感度曲线与 NegRisk 篮子一致性明细）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('预测市场专项明细 JSON', '评估指标与成本')),
+      sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest', false, ui('盲测放行凭证哈希', '证据与密级')),
+      evidenceDigest: sharedField('evidenceDigest', true, ui('评估证据 SHA-256', '证据与密级')),
+      knownAt: sharedField('knownAt', false, ui('评估报告获知时间', '证据与密级')),
+      dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '证据与密级')),
+      markings: sharedField('markings', true, ui('盲测隔离标签', '证据与密级')),
       interfaces: {
         EvidenceBacked: {
           properties: { evidenceDigest: 'evidenceDigest', knownAt: 'knownAt' },
@@ -380,7 +380,18 @@ export const researchDomain = domain(
       ), true, ui('表达式类型', '表达式与配置分离')),
       expressionAstJson: field('可执行因子表达式 AST JSON（严禁混入策略配置或模型超参）', { type: 'string', minLength: 2, maxLength: 16384 }, false, ui('可执行表达式 AST JSON', '表达式与配置分离')),
       transformConfigJson: field('显式特征变换参数 JSON（横截面鲁棒 Z / 168h 时序 Z / 截断等，与逻辑定义和 AST 严格分离）', { type: 'string', minLength: 2, maxLength: 16384 }, true, ui('变换配置参数 JSON', '表达式与配置分离')),
-      horizonMappingJson: field('Bar 周期、回望窗口、目标前瞻周期与 Purge 间隔映射 JSON', { type: 'string', minLength: 2, maxLength: 8192 }, true, ui('周期与预测窗口映射 JSON', '表达式与配置分离')),
+      productionSchema: field('特征生产契约版本，历史空值表示未知', shortText, false, ui('生产契约版本', '生产契约')),
+      eventClock: field('输入时间戳的业务语义', oneOf('bar_open_utc'), false, ui('事件时钟', '生产契约')),
+      nullPolicy: field('计算中缺失与非有限值的处理方式', shortText, false, ui('缺失值处理', '生产契约')),
+      inputColumns: field('按逻辑定义顺序列出的因子输入，单位与精度见生产契约', list(shortText), false, ui('输入列', '生产契约')),
+      availabilityBasis: field('行情可用时间依据，未知时不得推定逐行采集时间', oneOf('bar_close', 'unknown'), false, ui('可用时点依据', '生产契约')),
+      outputPrecision: field('特征矩阵元素精度', oneOf('float32', 'float64'), false, ui('输出精度', '生产契约')),
+      labelHorizons: field('标签前瞻周期', list(shortText), false, ui('标签周期', '生产契约')),
+      labelCostBasis: field('标签已包含的摩擦成本范围', shortText, false, ui('标签成本口径', '生产契约')),
+      labelExecution: field('标签价格采样约定，不代表可成交价格', shortText, false, ui('标签参考价格', '生产契约')),
+      purgeGapHours: field('标签隔离间隔小时数', number, false, ui('隔离间隔（小时）', '生产契约')),
+      parityEvidenceDigest: valueField('离线实现与 Rust 对照报告摘要，登记本身不证明一致', 'Sha256Digest', false, ui('一致性证据摘要', '生产契约')),
+      horizonMappingJson: field('Bar 周期、回望窗口、标签周期与隔离间隔，含版本化 productionContract（输入列与单位、时钟、缺失值、输出精度、标签、可选 Rust 对照证据）', { type: 'string', minLength: 2, maxLength: 8192 }, true, ui('周期与预测窗口映射 JSON', '表达式与配置分离')),
       datasetFamily: field('所属数据集家族标识（须与 Factor 与 ValidationSplit 严格一致）', shortText, true, ui('数据集家族', 'PIT 与源码血缘')),
       codeRepo: field('因子实现代码仓库（如 proerror77/monday-foundry-solution）', shortText, true, ui('代码仓库', 'PIT 与源码血缘')),
       codeCommitSha: field('因子实现 Git Commit SHA（7-64 位小写十六进制）', { type: 'string', pattern: '^[a-f0-9]{7,64}$' }, true, ui('代码 Commit SHA', 'PIT 与源码血缘')),
@@ -406,6 +417,8 @@ export const researchDomain = domain(
         },
       },
     }),
+
+    researchRun,
 
     entity('FactorFactoryRun', '因子自动化工厂批次台账', '受治理的预算约束因子挖掘批次运行台账：冻结事前评估规则 SHA-256、硬算力与搜索预算、两阶段去重漏斗、全摩擦与正交化增量价值门禁、单调递增的累计多重检验总分母（N_cumulative）及零自动晋升准入台账', {
       id: 'factoryRunId',

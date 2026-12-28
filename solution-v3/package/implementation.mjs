@@ -839,6 +839,16 @@ const V3_DOMAIN_RELATIONS = [
   },
   {
     "domain": "Research",
+    "type": "ResearchRun",
+    "key": "studyRef",
+    "link": "ResearchRunStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
     "type": "FactorFactoryRun",
     "key": "studyRef",
     "link": "FactorFactoryRunStudy",
@@ -2623,7 +2633,173 @@ export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRe
   return null;
 }
 
+// --- r28-factor-ast.mjs ---
+// The R28 producer and FactorVersion guard must use the same executable formulas.
+function clipFactorAst(expr, loStr, hiStr) {
+  const hiConst = { Terminal: { Constant: String(hiStr) } };
+  const loConst = { Terminal: { Constant: String(loStr) } };
+  const upperClipped = {
+    Call: {
+      operator: 'IfElse',
+      args: [
+        { Call: { operator: 'GreaterThan', args: [expr, hiConst] } },
+        hiConst,
+        expr,
+      ],
+    },
+  };
+  return {
+    Call: {
+      operator: 'IfElse',
+      args: [
+        { Call: { operator: 'LessThan', args: [upperClipped, loConst] } },
+        loConst,
+        upperClipped,
+      ],
+    },
+  };
+}
+
+const R28_RET_CLIP_BPS = {
+  1: 1000,
+  4: 1500,
+  12: 2000,
+  24: 2500,
+  72: 3500,
+  168: 5000,
+};
+
+const R28_OI_CLIP_BPS = {
+  4: 1500,
+  24: 2500,
+  72: 3500,
+};
+
+/**
+ * Builds canonical Rust `FactorAst` (`Terminal`/`Call`) for ALL 15 Rust-DSL-compatible R28 raw factors,
+ * including exact clipping via `IfElse`/`GreaterThan`/`LessThan`.
+ */
+function buildRustFactorAstForR28Slug(canonicalSlug) {
+  const logRetMatch = /^r28_ret_(\d+)h$/.exec(canonicalSlug);
+  if (logRetMatch) {
+    const lag = Number(logRetMatch[1]);
+    const clip = R28_RET_CLIP_BPS[lag];
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Constant: '10000' } },
+          {
+            Call: {
+              operator: 'Delta',
+              args: [
+                { Call: { operator: 'Log', args: [{ Terminal: { Field: 'close' } }] } },
+                { Terminal: { Constant: String(lag) } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    return clip ? clipFactorAst(rawExpr, -clip, clip) : rawExpr;
+  }
+  const oiRetMatch = /^r28_oi_ret_(\d+)h$/.exec(canonicalSlug);
+  if (oiRetMatch) {
+    const lag = Number(oiRetMatch[1]);
+    const clip = R28_OI_CLIP_BPS[lag];
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Constant: '10000' } },
+          {
+            Call: {
+              operator: 'Delta',
+              args: [
+                { Call: { operator: 'Log', args: [{ Terminal: { Field: 'open_interest' } }] } },
+                { Terminal: { Constant: String(lag) } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    return clip ? clipFactorAst(rawExpr, -clip, clip) : rawExpr;
+  }
+  if (canonicalSlug === 'r28_fund_last_bps') {
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'funding_last' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    };
+    return clipFactorAst(rawExpr, -50, 50);
+  }
+  if (canonicalSlug === 'r28_fund_cum_24h' || canonicalSlug === 'r28_fund_cum_72h') {
+    const win = canonicalSlug === 'r28_fund_cum_24h' ? 24 : 72;
+    const clip = win === 24 ? 150 : 400;
+    const fbBps = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'funding_bar' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    };
+    const sumExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Call: { operator: 'Mean', args: [fbBps, { Terminal: { Constant: String(win) } }] } },
+          { Terminal: { Constant: String(win) } },
+        ],
+      },
+    };
+    return clipFactorAst(sumExpr, -clip, clip);
+  }
+  const premBpsClipped = clipFactorAst(
+    {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'premium' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    },
+    -150,
+    150,
+  );
+  if (canonicalSlug === 'r28_prem_bps') {
+    return premBpsClipped;
+  }
+  if (canonicalSlug === 'r28_prem_ma_24h') {
+    return {
+      Call: {
+        operator: 'Mean',
+        args: [premBpsClipped, { Terminal: { Constant: '24' } }],
+      },
+    };
+  }
+  if (canonicalSlug === 'r28_prem_diff_24h') {
+    return {
+      Call: {
+        operator: 'Sub',
+        args: [
+          premBpsClipped,
+          { Call: { operator: 'Mean', args: [premBpsClipped, { Terminal: { Constant: '24' } }] } },
+        ],
+      },
+    };
+  }
+  return null;
+}
 // --- factor-assets-validator.mjs ---
+const r28ProductionProfile = {"columns":{"close":"quote_per_base","close[BTCUSDT]":"quote_per_base","high":"quote_per_base","low":"quote_per_base","turnover":"quote","open_interest":"base","funding_bar":"ratio","funding_last":"ratio","premium":"ratio"},"contract":{"schema":"monday.feature_production.v1","eventClock":"bar_open_utc","nullPolicy":"zero_nonfinite_raw_before_normalization","outputPrecision":"float32","outputUnit":"z_score","label":{"inputs":["close","funding_bar"],"method":"cross_sectional_demean_clipped_total_return_2000bps","execution":"close_to_close","costBasis":"funding_only_before_fees_and_slippage","unit":"bps"}}};
 // Pure, zero-import JavaScript validators and deterministic RFC-4634 SHA-256 digest helpers
 // for MondayV3 P2 Factor Assets & Lineage (`Factor`, `FactorVersion`, cross-model consumption).
 //
@@ -2633,6 +2809,8 @@ export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRe
 //   - Reference-digest-only storage (`矩阵和模型仅存引用摘要`): rejects raw numeric matrices, serialized
 //     model weights, base64 tensors, or oversized inline blobs.
 //   - Deterministic canonical JSON SHA-256 digests (`canonicalDefinitionDigest`, `immutabilityDigest`).
+
+
 
 
 const FACTOR_CATEGORIES = new Set([
@@ -3136,6 +3314,117 @@ function validateFactorHorizonMappingJson(raw) {
     }
   }
   return { ok: true, code: 'ok', error: null, value: obj };
+}
+
+// Keep the declaration inside the canonical horizon mapping so formula, implementation,
+// label, input columns and clocks share the same immutable, cross-language identity.
+function r28ProductionContract(names, transform) {
+  return {
+    ...r28ProductionProfile.contract,
+    inputs: names.map(name => ({ name, dtype: 'float64', unit: r28ProductionProfile.columns[name] })),
+    availability: transform.sourceShardMaxAvailableAtUtc ? 'bar_close' : 'unknown',
+  };
+}
+
+function validProductionContract(mapping, transform, definition, datasetFamily, knownAt) {
+  const c = mapping.productionContract;
+  const exact = (o, keys) => isPlainObjectFactor(o) && Object.keys(o).length === keys.length
+    && keys.every(k => Object.hasOwn(o, k));
+  const equal = (a, b) => canonicalJsonBoundary(a) === canonicalJsonBoundary(b);
+  const token = s => typeof s === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(s);
+  const column = s => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}(?:\[[A-Z0-9]{1,32}\])?$/.test(s);
+  const precision = s => ['float32', 'float64'].includes(s);
+  const keys = ['schema', 'inputs', 'eventClock', 'availability', 'nullPolicy', 'outputPrecision', 'outputUnit', 'label'];
+  if (c?.parityEvidence !== undefined) keys.push('parityEvidence');
+  if (!exact(c, keys) || c.schema !== 'monday.feature_production.v1'
+      || c.eventClock !== 'bar_open_utc' || !['unknown', 'bar_close'].includes(c.availability)
+      || !token(c.nullPolicy) || !precision(c.outputPrecision) || !token(c.outputUnit)
+      || !Array.isArray(c.inputs) || !c.inputs.length || c.inputs.length > 32
+      || !c.inputs.every(i => exact(i, ['name', 'dtype', 'unit']) && column(i.name) && precision(i.dtype) && token(i.unit))
+      || new Set(c.inputs.map(i => i.name)).size !== c.inputs.length
+      || !Array.isArray(definition.inputs) || !equal(c.inputs.map(i => i.name), definition.inputs)
+      || !exact(c.label, ['inputs', 'method', 'execution', 'costBasis', 'unit'])
+      || ![c.label.method, c.label.execution, c.label.costBasis, c.label.unit].every(token)
+      || !Array.isArray(c.label.inputs) || !c.label.inputs.length || c.label.inputs.length > 32
+      || !c.label.inputs.every(column) || !Number.isFinite(mapping.purgeGapHours)
+      || new Set(mapping.targetHorizons).size !== mapping.targetHorizons.length
+      || ![mapping.lookbackHours].flat().includes(definition.lookbackHours)
+      || !Number.isFinite(definition.lookbackHours)) return false;
+  // An attached comparison is a reference only. The producer cannot certify parity.
+  if (Object.hasOwn(c, 'parityEvidence') && (!exact(c.parityEvidence, ['rustBuildSha256', 'comparisonSha256'])
+      || !Object.values(c.parityEvidence).every(v => typeof v === 'string' && FACTOR_SHA256_RE.test(v)))) return false;
+  if (datasetFamily === R28_DATASET_FAMILY_CONTRACT) {
+    const { parityEvidence, ...profile } = c;
+    if (mapping.barInterval !== '1h' || !equal(mapping.targetHorizons, ['4h', '12h', '24h'])
+        || !equal(profile, r28ProductionContract(definition.inputs, transform))) return false;
+  }
+  const { sourceShardMaxOpenUtc: opened, sourceShardMaxAvailableAtUtc: available } = transform;
+  if (c.availability === 'unknown') return opened === undefined && available === undefined;
+  const utc = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(s)
+    && Number.isFinite(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === (s.includes('.') ? s : s.replace('Z', '.000Z'));
+  return utc(opened) && utc(available) && Date.parse(available) <= Date.parse(knownAt)
+    && Date.parse(available) - Date.parse(opened) === parseHorizonHoursToken(mapping.barInterval) * 3600000
+    && typeof transform.sourceShardSha256 === 'string' && FACTOR_SHA256_RE.test(transform.sourceShardSha256);
+}
+
+function factorProductionFields(mapping) {
+  const c = mapping.productionContract;
+  return {
+    productionSchema: c.schema,
+    eventClock: c.eventClock,
+    nullPolicy: c.nullPolicy,
+    inputColumns: c.inputs.map(i => i.name),
+    availabilityBasis: c.availability,
+    outputPrecision: c.outputPrecision,
+    labelHorizons: mapping.targetHorizons,
+    labelCostBasis: c.label.costBasis,
+    labelExecution: c.label.execution,
+    purgeGapHours: mapping.purgeGapHours,
+    ...(c.parityEvidence ? { parityEvidenceDigest: c.parityEvidence.comparisonSha256 } : {}),
+  };
+}
+
+function factorExpressionMatches(definition, mapping, family, slug, kind, expression) {
+  if (!expression) return false;
+  const expected = family === R28_DATASET_FAMILY_CONTRACT ? buildRustFactorAstForR28Slug(slug) : null;
+  if (expected && (kind !== 'rust_factor_ast'
+      || canonicalJsonBoundary(expression) !== canonicalJsonBoundary(expected))) return false;
+  if (kind === 'python_panel_transform') {
+    if (JSON.stringify(expression.inputs) !== JSON.stringify(definition.inputs)) return false;
+    if (expression.lookbackHours !== undefined) {
+      const windows = [expression.lookbackHours].flat();
+      return expression.descriptorKind === kind && typeof expression.operator === 'string'
+        && windows.every(w => Number.isFinite(w) && w > 0) && Math.max(...windows) === definition.lookbackHours;
+    }
+    return expression.kind === kind && expression.variable === definition.variable
+      && expression.formula === definition.formula;
+  }
+  // Syntax, arity and depth have already passed validateFactorAst. Derive the
+  // source set and longest rolling dependency path from the actual expression.
+  const fields = new Set();
+  function history(node) {
+    if (node.Terminal) {
+      if (node.Terminal.Field) fields.add(node.Terminal.Field);
+      return 0;
+    }
+    const { operator, args } = node.Call;
+    if (['Delta', 'Mean', 'ZScore', 'Std'].includes(operator)) {
+      const raw = args[1]?.Terminal?.Constant;
+      if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || Number(raw) > 10000) return NaN;
+      return history(args[0]) + Number(raw);
+    }
+    return Math.max(...args.map(history));
+  }
+  const hours = Math.max(1, history(expression)) * parseHorizonHoursToken(mapping.barInterval);
+  return hours === definition.lookbackHours && fields.size === definition.inputs.length
+    && definition.inputs.every(name => fields.has(name));
+}
+
+function validateFactorProduction(mapping, transform, factor, family, knownAt, paramsDigest, kind, expression) {
+  const definition = validateFactorDefinitionSpecJson(factor.definitionSpecJson);
+  return definition.ok && validProductionContract(mapping, transform, definition.value, family, knownAt)
+    && factorExpressionMatches(definition.value, mapping, family, factor.canonicalSlug, kind, expression)
+    && paramsDigest === sha256HexBoundary(canonicalJsonBoundary({ transformConfig: transform, horizonMapping: mapping }));
 }
 
 function computeCanonicalFactorDefinitionDigest({ family, factorCategory, definitionSpec }) {
@@ -4980,6 +5269,7 @@ function cexReplayActor(principal) {
 
 
 
+
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const VALID_STUDY_PARADIGMS_GUARD = new Set([
   'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
@@ -5300,6 +5590,44 @@ function hasRestrictedMarkingGuard(props) {
   return marks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m)) || comps.some((c) => RESTRICTED_MARKINGS_GUARD.has(c));
 }
 
+// Recheck the version's source even when evaluation uses a different permitted split.
+// New protected windows apply equally to reads and all subsequent claims.
+function factorWindowsAllowed(version, splits, studies, boundary, claimMs, reportSplitId) {
+  if (!boundary?.ok || !version.splitRef || !version.datasetFamily) return false;
+  if (!Number.isFinite(claimMs) || !isValidStrictIsoUtcGuard(version.knownAt)
+      || !isValidStrictIsoUtcGuard(version.createdAt)) return false;
+  const known = Date.parse(version.knownAt);
+  const created = Date.parse(version.createdAt);
+  if (claimMs < Math.max(known, created)) return false;
+  let hours = version.purgeGapHours;
+  if (version.horizonMappingJson) {
+    const mapping = validateFactorHorizonMappingJson(version.horizonMappingJson);
+    if (!mapping.ok || (version.productionSchema && hours !== mapping.value.purgeGapHours)) return false;
+    hours = mapping.value.purgeGapHours ?? 0;
+  }
+  if (!Number.isFinite(hours) || hours < 0 || (version.productionSchema && !hours)) return false;
+  for (const id of new Set([version.splitRef, reportSplitId ?? version.splitRef])) {
+    const p = splits.find(row => (row.ref?.id ?? row.properties?.splitId) === id)?.properties;
+    // A later evaluation may use a new split. It can never make the original
+    // version valid retroactively, even when the read is performed months later.
+    const cutoff = id === version.splitRef ? Math.min(known, created) : claimMs;
+    if (!p || p.frozen !== true || !isValidStrictIsoUtcGuard(p.rangeFrom)
+        || !isValidStrictIsoUtcGuard(p.rangeTo) || Date.parse(p.rangeTo) > cutoff
+        || !isValidStrictIsoUtcGuard(p.knownAt) || Date.parse(p.knownAt) > cutoff
+        || (p.createdAt !== undefined && (!isValidStrictIsoUtcGuard(p.createdAt) || Date.parse(p.createdAt) > cutoff))
+        || p.datasetFamily !== version.datasetFamily || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role)
+        || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(id)
+        || boundary.restrictedRefDigests.has(sha256HexBoundary(id))
+        || (version.studyRef && p.studyRef && version.studyRef !== p.studyRef)
+        || splitWindowViolatesHoldoutGuard(p.rangeFrom, p.rangeTo, version.datasetFamily, splits, studies, {
+          purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_GUARD, hours * 3600),
+          excludeSplitId: id,
+          dynamicProtectedWindows: boundary.windows,
+        })) return false;
+  }
+  return true;
+}
+
 function splitWindowViolatesHoldoutGuard(
   reqFromIso,
   reqToIso,
@@ -5584,26 +5912,44 @@ async function hasBlockingStudyReview(objects, studyId, requireComplete = false)
 // Only query unmarked splits. The authority for hidden windows is the signed-off
 // family projection. Re-evaluate it on submission, worker pickup and completion.
 const REPLAY_WRITERS = new Set(['operator', 'research-agent']);
+const REPLAY_APPROVERS = new Set(['operator']);
 const replayUser = ({ principal, objects, scenarioEvaluation }, action) =>
   !scenarioEvaluation && !objects?.model?.scenario && cexReplayActor(principal)
-  && isAuthorizedP3ActionGuardPrincipal(principal, objects, REPLAY_WRITERS, action);
+  && isAuthorizedP3ActionGuardPrincipal(principal, objects,
+    action === 'ApproveResearchRun' ? REPLAY_APPROVERS : REPLAY_WRITERS, action);
 
 const replayTime = (iso, us) => {
   const normalized = new Date(us / 1000).toISOString();
   return iso === normalized || iso === normalized.replace('.000Z', 'Z');
 };
 
-const replaySplitForRequest = async (objects, p, req) => {
+const replicationUnmarkedFilter = () => UNMARKED_SQL_FILTER_GUARD;
+const replaySplits = objects => queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+
+// Compare at the server's millisecond precision. Date.parse alone normalizes impossible dates
+// and truncates sub-millisecond values, which can move future evidence onto the cutoff.
+function replayKnownMs(raw) {
+  if (!isValidStrictIsoUtcGuard(raw) || raw !== raw.trim() || raw.slice(11, 13) === '24'
+      || /\.\d{3}\d*[1-9]/.test(raw)) return NaN;
+  const day = raw.slice(0, 10);
+  if (new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(raw);
+}
+
+const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) => {
+  const cutoff = replayKnownMs(requestedAt);
+  if (!(cutoff <= Date.now() && replayKnownMs(p.knownAt) <= cutoff)) return null;
   const family = CEX_REPLAY_FAMILIES.get(req.venue);
   if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
       || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
       || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
       || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
-  const rows = await queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+  const rows = prefetched ?? await replaySplits(objects);
   if (!rows) return null;
   const row = rows.find(s => s.ref?.id === req.splitId);
   const split = row?.properties;
-  if (!split || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
+  if (!split || !(replayKnownMs(split.knownAt) <= cutoff)
+      || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
       || split.studyRef !== req.studyId || split.datasetFamily !== family || split.frozen !== true
       || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(split.role) || split.evidenceDigest !== req.tapeSha256
       || !Array.isArray(split.markings) || split.markings.length || !Array.isArray(split.dataClassification?.compartments)
@@ -5618,34 +5964,121 @@ const replaySplitForRequest = async (objects, p, req) => {
   return row;
 };
 
-const inspectCexReplay = async ({ studyId }, context) => {
-  const blocked = { studyId, status: 'blocked' };
+// Exact transport bytes identify the trial. Canonical comparison also catches reordered requests.
+const researchRunRef = requestJson => ({ type: 'ResearchRun', id: 'gov:run:' + sha256HexBoundary(requestJson) });
+function trialBudget(study) {
+  try {
+    const budget = JSON.parse(study.budgetCapJson);
+    if (replicationBudgetMode(budget) === 'invalid') return 0;
+    const n = budget.maxTrials;
+    return Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const studyTrials = (objects, studyId) => queryAllGuard(objects, {
+  type: 'ResearchRun', where: { studyRef: studyId }, limit: 33,
+}, 2, true);
+
+// State transitions and provenance edits do not alter an experiment's approved design.
+// Include new Study fields by default so a future input cannot silently escape the binding.
+function trialPlanDigest(study, split) {
+  const {
+    state, gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+    ...plan
+  } = study;
+  return sha256HexBoundary(canonicalJsonBoundary({ plan, splitKnownAt: split.properties.knownAt }));
+}
+
+function trialParameters(req) {
+  return {
+    symbol: req.symbol, threshold: req.threshold, intervalMs: req.intervalMs, latencyMs: req.latencyMs,
+    formulaDigest: sha256HexBoundary(canonicalJsonBoundary(req.formula)),
+    tapeSha256: req.tapeSha256, splitId: req.splitId,
+  };
+}
+
+function trialMeasures(receipt) {
+  if (receipt.state !== 'completed') return {};
+  const { realizedPnlUsd, totalFeesUsd, positionQty, fillCount, orderCount, eventCount } = receipt;
+  return { realizedPnlUsd, totalFeesUsd, positionQty, fillCount, orderCount, eventCount };
+}
+
+function oneVariableChange(baseline, request, variable) {
+  const base = parseCexReplayRequest(baseline.requestJson);
+  if (!base || !['threshold', 'formula', 'intervalMs', 'latencyMs'].includes(variable)) return false;
+  const keys = Object.keys(base).filter(k => canonicalJsonBoundary(base[k]) !== canonicalJsonBoundary(request[k]));
+  return keys.length === 1 && keys[0] === variable;
+}
+
+const trialScope = async (p, objects, snapshot) => {
+  const study = snapshot?.study ?? await tryReadGuard(objects, { type: 'Study', id: p.studyRef });
+  const sp = study?.properties;
+  const req = parseCexReplayRequest(p.requestJson);
+  if (!sp || !req || req.studyId !== p.studyRef || p.runId !== researchRunRef(p.requestJson).id
+      || !p.requestedBy || sha256HexBoundary(p.requestJson) !== p.requestSha256 || !replayHash(p.engineSha256)
+      || p.datasetFamily !== sp.datasetFamily || p.maxTrials !== trialBudget(sp)
+      || Object.entries(trialParameters(req)).some(([key, value]) => p[key] !== value)) return null;
+  const split = await replaySplitForRequest(objects, sp, req, snapshot?.splits, p.knownAt);
+  if (!split || split.revision !== p.splitRevision
+      || p.planDigest !== (snapshot?.planDigest ?? trialPlanDigest(sp, split))) return null;
+  if (['requested', 'approved'].includes(p.state) && (
+    sp.state !== 'Executing' || study.revision !== p.studyRevision || !trialBudget(sp)
+    || (snapshot?.reviewBlocked ?? await hasBlockingStudyReview(objects, p.studyRef, true)))) return null;
+  return { req, sp };
+};
+
+const replicationReviewBlocked = (objects, studyId) => hasBlockingStudyReview(objects, studyId, true);
+const inspectTrial = async (runId, p, objects, snapshot) => {
+  const blocked = { runId, status: 'blocked' };
+  if (!p || p.runId !== runId) return blocked;
+  const scope = await trialScope(p, objects, snapshot);
+  if (!scope) return blocked;
+  const { req, sp } = scope;
+  const base = { runId, studyId: p.studyRef, state: sp.state, requestSha256: p.requestSha256, engineSha256: p.engineSha256 };
+  if (['requested', 'approved'].includes(p.state) && (p.receiptJson || p.receiptSha256)) return blocked;
+  if (p.state === 'requested' && !p.approvedBy) return { ...base, status: 'pending' };
+  if (!p.approvedBy || p.approvedBy === p.requestedBy || p.approvedBy === sp.owner) return blocked;
+  const request = { ...base, requestJson: p.requestJson };
+  if (p.state === 'approved') return { ...request, status: 'ready' };
+  const receipt = parseCexReplayResult(p.receiptJson, req, p.requestSha256, p.engineSha256);
+  if (!receipt || receipt.state !== p.state || sha256HexBoundary(p.receiptJson) !== p.receiptSha256
+      || Object.entries(trialMeasures(receipt)).some(([key, value]) => p[key] !== value)) return blocked;
+  return { ...request, status: receipt.state, receiptJson: p.receiptJson, receiptSha256: p.receiptSha256 };
+}
+
+const inspectCexReplay = async ({ runId }, context) => {
+  if (!replayUser(context, 'RequestCexReplay')) return { runId, status: 'blocked' };
+  const row = await tryReadGuard(context.objects, { type: 'ResearchRun', id: runId });
+  return inspectTrial(runId, row?.properties, context.objects);
+};
+
+const compareTrials = async ({ studyId }, context) => {
+  const blocked = { studyId, status: 'blocked', runs: [] };
   if (!replayUser(context, 'RequestCexReplay')) return blocked;
-  const p = (await tryReadGuard(context.objects, { type: 'Study', id: studyId }))?.properties;
-  if (!p || p.studyId !== studyId) return blocked;
-  const base = { studyId, state: p.state };
-  if (!p.cexReplayStatus) return Object.keys(p).some(k => k.startsWith('cexReplay')) ? blocked : { ...base, status: 'none' };
-  const req = parseCexReplayRequest(p.cexReplayRequestJson);
-  if (!req || !p.cexReplayRequestedBy || req.splitId !== p.cexReplaySplitId
-      || sha256HexBoundary(p.cexReplayRequestJson) !== p.cexReplayRequestSha256
-      || !replayHash(p.cexReplayEngineSha256)) return blocked;
-  const split = await replaySplitForRequest(context.objects, p, req);
-  if (!split || split.revision !== p.cexReplaySplitRevision) return blocked;
-  const bound = { ...base, requestSha256: p.cexReplayRequestSha256, engineSha256: p.cexReplayEngineSha256 };
-  if (p.cexReplayStatus === 'requested' && (p.cexReplayReceiptJson || p.cexReplayReceiptSha256)) return blocked;
-  if (p.cexReplayStatus === 'requested' && ['Proposed', 'Planning', 'AwaitingPlanApproval'].includes(p.state)) {
-    return { ...bound, status: 'pending' };
+  const { objects } = context;
+  const study = await tryReadGuard(objects, { type: 'Study', id: studyId });
+  if (!study) return blocked;
+  const rows = await studyTrials(objects, studyId);
+  if (!rows || rows.length > 32) return blocked;
+  if (!rows.length) return { studyId, status: 'ok', runs: [] };
+  // One consistent read set per comparison. Never share approvals across requests.
+  const splits = await replaySplits(objects);
+  if (!splits) return blocked;
+  const snapshot = { study, splits, reviewBlocked: await hasBlockingStudyReview(objects, studyId, true) };
+  const runs = [];
+  for (const { ref, properties: p } of rows) {
+    if (p.studyRef !== studyId) return blocked;
+    const view = await inspectTrial(ref.id, p, objects, snapshot);
+    if (view.status === 'blocked') return blocked;
+    const { runId, arm, variable, latencyMs, intervalMs, threshold, formulaDigest, requestSha256 } = p;
+    runs.push({
+      runId, arm, variable, latencyMs, intervalMs, threshold, formulaDigest, requestSha256, status: view.status,
+      ...(view.receiptJson ? { receiptSha256: view.receiptSha256, ...trialMeasures(JSON.parse(view.receiptJson)) } : {}),
+    });
   }
-  if (!p.cexReplayApprovedBy || p.cexReplayApprovedBy === p.cexReplayRequestedBy || p.cexReplayApprovedBy === p.owner) return blocked;
-  const request = { ...bound, requestJson: p.cexReplayRequestJson };
-  if (p.cexReplayStatus === 'requested') {
-    // A review can open after approval. Recheck at pickup and under the result write lock.
-    if (p.state !== 'Executing' || await hasBlockingStudyReview(context.objects, studyId, true)) return blocked;
-    return { ...request, status: 'ready' };
-  }
-  const receipt = parseCexReplayResult(p.cexReplayReceiptJson, req, bound.requestSha256, bound.engineSha256);
-  if (!receipt || receipt.state !== p.cexReplayStatus || sha256HexBoundary(p.cexReplayReceiptJson) !== p.cexReplayReceiptSha256) return blocked;
-  return { ...request, status: receipt.state, receiptJson: p.cexReplayReceiptJson, receiptSha256: p.cexReplayReceiptSha256 };
+  return { studyId, status: 'ok', runs };
 };
 
 function createGuards({ machineryTransitions = {} } = {}) {
@@ -5872,6 +6305,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (replicationBudgetMode(parsed) === 'invalid') return false;
     const entries = Object.entries(parsed);
     if (entries.length === 0) return false;
     let hasPositiveNumericCap = false;
@@ -5907,24 +6341,64 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanRequestCexReplay({ study, requestJson, engineSha256 }, context) {
-      if (!replayUser(context, 'RequestCexReplay') || study?.type !== 'Study' || !replayHash(engineSha256)) return false;
+    CanFreezeResearchReplication: canFreezeReplication,
+    CanAttestResearchReplication: canAttestReplication,
+
+    async CanRequestCexReplay({ study, arm, variable, requestJson, engineSha256 }, context) {
+      if (!replayUser(context, 'RequestCexReplay') || replayUser(context, 'ApproveResearchRun')
+          || study?.type !== 'Study' || !replayHash(engineSha256)
+          || !['unguided_control', 'guided', 'manual'].includes(arm)) return false;
       const req = parseCexReplayRequest(requestJson);
       if (!req || req.studyId !== study.id || SOURCE_MIRROR_KEY_RE.test(study.id)) return false;
-      const p = (await tryReadGuard(context.objects, study))?.properties;
-      if (!p || !['Proposed', 'Planning'].includes(p.state)) return false;
-      const split = await replaySplitForRequest(context.objects, p, req);
+      const doc = await tryReadGuard(context.objects, study);
+      const sp = doc?.properties;
+      if (!sp || sp.state !== 'Executing' || !Number.isSafeInteger(doc.revision) || doc.revision < 1
+          || Object.keys(sp).some(k => k.startsWith('cexReplay')) || !trialBudget(sp)
+          || !sp.falsifiableHypothesis?.trim() || !sp.acceptanceCriteria?.trim()
+          || await hasBlockingStudyReview(context.objects, study.id, true)) return false;
+      const splits = await replaySplits(context.objects);
+      if (!splits) return false;
+      const split = await replaySplitForRequest(context.objects, sp, req, splits, new Date().toISOString());
       if (!split) return false;
-      if (!p.cexReplayStatus) return !Object.keys(p).some(k => k.startsWith('cexReplay'));
-      return p.cexReplayStatus === 'requested' && !p.cexReplayReceiptJson && !p.cexReplayReceiptSha256
-        && p.cexReplayRequestedBy === cexReplayActor(context.principal)
-        && p.cexReplayRequestJson === requestJson && p.cexReplayRequestSha256 === sha256HexBoundary(requestJson)
-        && p.cexReplaySplitId === req.splitId && p.cexReplaySplitRevision === split.revision && p.cexReplayEngineSha256 === engineSha256;
+      const trials = await studyTrials(context.objects, study.id);
+      if (!trials || trials.length > trialBudget(sp)) return false;
+      const runId = researchRunRef(requestJson).id;
+      if (!trials.length) return variable === 'baseline' && arm !== 'guided';
+      const snapshot = { study: doc, splits, reviewBlocked: false, planDigest: trialPlanDigest(sp, split) };
+      const canonicalRequest = canonicalJsonBoundary(req);
+      let retry = false;
+      for (const { ref, properties: p } of trials) {
+        if (p.studyRef !== study.id || p.engineSha256 !== engineSha256
+            || p.splitId !== req.splitId || p.splitRevision !== split.revision) return false;
+        // Terminal runs still consume the original budget. Only open trials require the exact Study revision.
+        const view = await inspectTrial(ref.id, p, context.objects, snapshot);
+        if (view.status === 'blocked') return false;
+        if (ref.id === runId) {
+          if (view.status !== 'pending' || p.arm !== arm || p.variable !== variable
+              || p.requestedBy !== cexReplayActor(context.principal) || p.requestJson !== requestJson) return false;
+          retry = true;
+        } else if (canonicalJsonBoundary(JSON.parse(p.requestJson)) === canonicalRequest) return false;
+      }
+      if (retry) return true;
+      if (trials.length >= trialBudget(sp)) return false;
+      const baseline = trials.find(row => row.properties.variable === 'baseline')?.properties;
+      return Boolean(baseline) && oneVariableChange(baseline, req, variable);
     },
 
-    async CanRecordCexReplayResult({ study, requestSha256, engineSha256, receiptJson }, context) {
-      if (!replayUser(context, 'RecordCexReplayResult') || study?.type !== 'Study') return false;
-      const current = await inspectCexReplay({ studyId: study.id }, context);
+    async CanApproveResearchRun({ run, requestSha256, engineSha256 }, context) {
+      if (!replayUser(context, 'ApproveResearchRun') || run?.type !== 'ResearchRun') return false;
+      const p = (await tryReadGuard(context.objects, run))?.properties;
+      const actor = cexReplayActor(context.principal);
+      if (!p || p.runId !== run.id || p.requestSha256 !== requestSha256 || p.engineSha256 !== engineSha256
+          || p.requestedBy === actor || p.receiptJson || p.receiptSha256) return false;
+      const scope = await trialScope(p, context.objects);
+      return Boolean(scope) && (!replicationMode(scope.sp) || replayHash(p.replicationDigest)) && scope.sp.owner !== actor && (
+        (p.state === 'requested' && !p.approvedBy) || (p.state === 'approved' && p.approvedBy === actor));
+    },
+
+    async CanRecordCexReplayResult({ run, requestSha256, engineSha256, receiptJson }, context) {
+      if (!replayUser(context, 'RecordCexReplayResult') || run?.type !== 'ResearchRun') return false;
+      const current = await inspectCexReplay({ runId: run.id }, context);
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
@@ -5977,6 +6451,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      // A blocked Study must never become feedback by removing or relabelling its replication mode.
+      if (budgetCapJson !== undefined && replicationMode(doc.properties) !== replicationMode({ budgetCapJson })) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
         if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
@@ -7299,7 +7775,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
         queryAllGuard(objects, { type: 'Study' }),
       ]);
-      if (!studyDoc || !evalDoc || !splitDoc) return false;
+      if (!studyDoc || !evalDoc || !splitDoc || replicationMode(studyDoc.properties)) return false;
 
       const ep = evalDoc.properties ?? {};
       const sp = splitDoc.properties ?? {};
@@ -7666,6 +8142,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
+    if (!validateFactorProduction(horizonVerdict.value, transformVerdict.value,
+      factorDoc.properties, effFamily, knownAt, paramsDigest.trim().toLowerCase(), expressionKind, exprVerdict.value)) return false;
 
     const knownMs = Date.parse(knownAt.trim());
     const normKnownAt = new Date(knownMs).toISOString();
@@ -7691,6 +8169,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
 
     const splitEndMs = Date.parse(spProps.rangeTo ?? '');
     if (!Number.isFinite(splitEndMs) || knownMs < splitEndMs) return false;
+    if (Date.parse(transformVerdict.value.sourceShardMaxAvailableAtUtc) > splitEndMs) return false;
 
     const studyById = new Map();
     const studyFamilyById = new Map();
@@ -7723,14 +8202,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
       || textReferencesRestrictedDigest(fvLeakBlob, boundaryRestrictedDigests))) {
       return false;
     }
-    if (splitWindowViolatesHoldoutGuard(spProps.rangeFrom, spProps.rangeTo, effFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-      excludeSplitId: splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed({
+      splitRef: splitRef.trim(), studyRef: effStudyRef, datasetFamily: effFamily, purgeGapHours: horizonVerdict.value.purgeGapHours,
+      knownAt: normKnownAt, createdAt: normCreatedAt,
+    }, allSplits, studyFamilyById, boundaryRes, Math.max(knownMs, createdMs))) return false;
 
     const normExprJson = exprVerdict.value === null ? null : canonicalizeJsonStringFactor(exprVerdict.value);
     const normTransformJson = canonicalizeJsonStringFactor(transformVerdict.value);
@@ -7837,9 +8312,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!consumedFeatureNames.every((f) => typeof f === 'string' && f.trim().length > 0 && f.length <= 200)) return false;
     }
 
-    const [fvDoc, allSplits] = await Promise.all([
+    const [fvDoc, allSplits, allStudies] = await Promise.all([
       tryReadGuard(objects, factorVersion),
       queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'Study' }),
     ]);
     if (!fvDoc) return false;
     const vp = fvDoc.properties ?? {};
@@ -7851,7 +8327,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       hasCorruptedProjection: hasCorruptedBoundaryProjection,
     } = collectVerifiedBoundaryRestrictedDigests(allSplits);
     if (hasCorruptedBoundaryProjection) return false;
-    if (!resolveDatasetBoundaryProjection(effFamily, allSplits).ok) return false;
+    const studyFamilyById = new Map(allStudies.map(st => [st.ref?.id ?? st.properties?.studyId, st.properties?.datasetFamily]));
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, resolveDatasetBoundaryProjection(effFamily, allSplits), Date.parse(recordedAt))) return false;
 
     const consumeLeakBlob = [consumerId, modelFamily, armName, artifactUri]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
@@ -8030,14 +8507,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const sid = st.ref?.id ?? st.properties?.studyId;
       if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
     }
-    if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-      excludeSplitId: ep.splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, boundaryRes, evalMs, ep.splitRef.trim())) return false;
 
     if (failureDirective) {
       const unmarkedDirs = await queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
@@ -8602,14 +9072,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
-        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-        excludeSplitId: ep.splitRef.trim(),
-        checkContaminated: true,
-        dynamicProtectedWindows: boundaryRes.windows,
-      })) {
-        return false;
-      }
+      if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, boundaryRes, reviewedMs, ep.splitRef.trim())) return false;
     }
 
     if (failureDirective?.id) {
@@ -9735,6 +10198,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
 
 
 
+
 async function tryReadQuery(objects, ref) {
   try {
     return await objects.read(ref);
@@ -10138,7 +10602,7 @@ function isStrictlyFutureSplitAtAsOfQuery(props, asOfMs) {
   return Number.isFinite(maxCreationMs) && maxCreationMs > asOfMs;
 }
 
-function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
+function evaluateDecisionPreOutcomePitQuery(dp, asOfMs) {
   const preOutcomeFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
   let maxMs = Number.NEGATIVE_INFINITY;
   let sawAny = false;
@@ -10152,9 +10616,6 @@ function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
     sawAny = true;
     if (ms > maxMs) maxMs = ms;
   }
-  if (!hasPitAsOf) {
-    return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
-  }
   if (!sawAny) {
     return { ok: false, reason: 'missing_pre_outcome_timestamp', existedAtAsOf: false };
   }
@@ -10164,7 +10625,7 @@ function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
   return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
 }
 
-function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
+function evaluateDecisionVerificationTimestampQuery(dp, asOfMs) {
   const verifyFields = ['outcome.reviewedAt', 'verifiedAt'];
   let maxMs = Number.NEGATIVE_INFINITY;
   let sawAny = false;
@@ -10178,9 +10639,6 @@ function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
     sawAny = true;
     if (ms > maxMs) maxMs = ms;
   }
-  if (!hasPitAsOf) {
-    return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
-  }
   if (!sawAny) {
     return { status: 'invalid', reason: 'missing_verification_timestamp' };
   }
@@ -10190,11 +10648,58 @@ function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
   return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
 }
 
+function researchAssessment(dp, ep, observedMetrics) {
+  const expected = dp.judgment?.expectedMetrics ?? {};
+  // Authoritative metrics MUST come from EvaluationReport.metrics (never overridden by DecisionObservation.metrics!)
+  const actual = ep ? (ep.metrics ?? {}) : (observedMetrics ?? {});
+  const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
+  const actualNetBps = typeof actual.meanNetBps === 'number'
+    ? actual.meanNetBps
+    : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
+  const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
+  const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
+  if (actualNetBps === null && actualDd === null) {
+    return null;
+  }
+  const netOk = minNetBps === null || (actualNetBps !== null && actualNetBps >= minNetBps);
+  const ddOk = maxDd === null || (actualDd !== null && actualDd <= maxDd);
+  const evalOk = !ep || ep.conclusion === 'meets_objectives';
+  const supported = netOk && ddOk && evalOk;
+  return {
+    assessment: supported ? 'supported' : 'refuted',
+    netOk, ddOk, evalOk, expectedMetrics: expected, actualMetrics: actual,
+  };
+}
+
+// Only fully admitted decisions participate. Future or restricted outcomes
+// must never remove an otherwise clean report. Remove all siblings together
+// so neither iteration order nor standalone scoring can reverse a verdict.
+function quarantineDisputedEvidence(reports, decisions, rejectedReports, rejectedDecisions, observations) {
+  const disputed = new Set();
+  for (const entry of decisions.values()) {
+    const report = reports.get(entry.evaluationReportRef);
+    const assessment = researchAssessment((entry.decision ?? entry.doc).properties, (report.report ?? report.doc).properties);
+    if (!assessment || assessment.assessment !== entry.assessment) disputed.add(entry.evaluationReportRef);
+  }
+  for (const reportId of disputed) {
+    reports.delete(reportId);
+    rejectedReports.push({ reportId, reason: 'assessment_conflict' });
+  }
+  for (const [decisionId, entry] of decisions) {
+    if (!disputed.has(entry.evaluationReportRef)) continue;
+    decisions.delete(decisionId);
+    observations?.delete(entry.observationId);
+    rejectedDecisions.push({ decisionId, reason: 'assessment_conflict' });
+  }
+}
+
 async function collectPermittedResearchFeedbackQuery(
   objects,
   { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, wallNowMs = Date.now() } = {},
 ) {
-  const hasPitAsOf = asOfMs !== null && Number.isFinite(asOfMs);
+  // Capture the same cutoff as the boundary check, before any asynchronous read.
+  asOfMs ??= wallNowMs;
+  if (!Number.isFinite(asOfMs)) throw new Error('Invalid research feedback cutoff');
   const [allStudies, allSplits, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
     queryAllQuery(objects, { type: 'Study' }),
     queryAllQuery(objects, { type: 'ValidationSplit' }),
@@ -10218,7 +10723,7 @@ async function collectPermittedResearchFeedbackQuery(
   const boundaryState = evaluateWallClockBoundaryStateQuery(allSplits, {
     datasetFamily,
     wallNowMs,
-    requireActiveWhenUnscoped: hasPitAsOf,
+    requireActiveWhenUnscoped: true,
   });
   const {
     boundaryRestrictedDigests,
@@ -10244,7 +10749,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
   }
 
-  // Stage 1A: Pre-filter permitted ValidationSplits (wall-clock boundary + optional strict PIT <= asOfMs)
+  // Stage 1A: Pre-filter permitted ValidationSplits (wall-clock boundary + strict PIT <= asOfMs)
   const permittedSplitById = new Map();
   for (const sp of allSplits) {
     const sid = sp.ref?.id ?? sp.properties?.splitId;
@@ -10252,10 +10757,8 @@ async function collectPermittedResearchFeedbackQuery(
     const p = sp.properties ?? {};
     if (p.role === 'boundary_projection') continue;
     if (globalBoundaryUnavailable) continue;
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
-      if (!pit.ok) continue;
-    }
+    const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
+    if (!pit.ok) continue;
     const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
     if (!verdict.permitted) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
@@ -10269,6 +10772,11 @@ async function collectPermittedResearchFeedbackQuery(
   for (const st of allStudies) {
     const sid = st.ref?.id ?? st.properties?.studyId;
     const p = st.properties ?? {};
+    if (replicationMode(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'replication_excluded' });
+      continue;
+    }
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
     if (globalBoundaryUnavailable) {
@@ -10295,12 +10803,10 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedStudies.push({ studyId: sid, reason: 'sealed_or_contaminated_study_text' });
       continue;
     }
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
-      if (!pit.ok) {
-        rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
-        continue;
-      }
+    const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
+    if (!pit.ok) {
+      rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
+      continue;
     }
     if (!p.hypothesisAxis || !CANONICAL_HYPOTHESIS_AXES_QUERY.includes(p.hypothesisAxis)) {
       rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_hypothesis_axis' });
@@ -10321,7 +10827,7 @@ async function collectPermittedResearchFeedbackQuery(
     // splits whose rangeTo > asOfMs or whose timestamps are missing/malformed stay in relevantSplits and fail closed!
     const relevantSplits = stSplits.filter((sp) => {
       if (hasRestrictedMarkingQuery(sp.properties)) return false;
-      if (hasPitAsOf && isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)) return false;
+      if (isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)) return false;
       return true;
     });
     if (relevantSplits.length > 0) {
@@ -10418,12 +10924,10 @@ async function collectPermittedResearchFeedbackQuery(
     const parentStudy = studyById.get(ep.studyRef);
     if (paradigm && parentStudy && parentStudy.properties?.paradigm !== paradigm) continue;
     if (datasetFamily && parentStudy && parentStudy.properties?.datasetFamily !== datasetFamily) continue;
-    if (hasPitAsOf) {
-      const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
-      if (!pit.ok) {
-        rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
-        continue;
-      }
+    const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
+    if (!pit.ok) {
+      rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
+      continue;
     }
     if (!eligibleStudyById.has(ep.studyRef)) {
       rejectedReports.push({ reportId: eid, reason: 'study_not_eligible_or_missing_metadata' });
@@ -10437,6 +10941,11 @@ async function collectPermittedResearchFeedbackQuery(
         reportId: eid,
         reason: splitVerdict.permitted ? 'split_not_known_at_as_of_or_study_mismatch' : splitVerdict.reason,
       });
+      continue;
+    }
+    const purpose = classifyReportPurpose(ep, splitEntry.doc.properties);
+    if (purpose.reason) {
+      rejectedReports.push({ reportId: eid, reason: purpose.reason });
       continue;
     }
     // Strict P0 cost gate: ONLY pre_all_costs reports with complete verified costBreakdown may enter recall or Bandit stats!
@@ -10499,6 +11008,7 @@ async function collectPermittedResearchFeedbackQuery(
         : { permitted: false };
       if (
         hasRestrictedMarkingQuery(ancProps)
+        || classifyReportPurpose(ancProps, splitById.get(ancProps.splitRef)?.properties).reason
         || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
         || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
         || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
@@ -10509,12 +11019,10 @@ async function collectPermittedResearchFeedbackQuery(
         taintRestricted = true;
         break;
       }
-      if (hasPitAsOf) {
-        const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
-        if (!ancPit.ok || !ancProps.splitRef || !permittedSplitById.has(ancProps.splitRef)) {
-          rejectionReason = 'restatement_ancestor_not_known_at_as_of';
-          break;
-        }
+      const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
+      if (!ancPit.ok || !ancProps.splitRef || !permittedSplitById.has(ancProps.splitRef)) {
+        rejectionReason = 'restatement_ancestor_not_known_at_as_of';
+        break;
       }
       if (
         !ancProps.studyRef || ep.studyRef !== ancProps.studyRef
@@ -10543,7 +11051,6 @@ async function collectPermittedResearchFeedbackQuery(
     }
   }
 
-  const eligibleReports = [];
   const eligibleReportById = new Map();
   for (const cand of candidateEligibleReports) {
     if (rejectedRestatementIds.has(cand.reportId)) continue;
@@ -10551,23 +11058,17 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedReports.push({ reportId: cand.reportId, reason: 'superseded_by_eligible_restated_report' });
       continue;
     }
-    eligibleReports.push(cand);
     eligibleReportById.set(cand.reportId, cand);
   }
 
-  // Index DecisionObservations (respecting strict PIT asOfMs when present!)
+  // Index DecisionObservations (strict PIT <= asOfMs)
   const obsById = new Map();
-  const obsByDecisionId = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
-    if (hasPitAsOf) {
-      const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', obs.properties ?? {}, asOfMs);
-      if (!obsPit.ok) continue;
-    }
+    const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', obs.properties ?? {}, asOfMs);
+    if (!obsPit.ok) continue;
     obsById.set(oid, obs);
-    const did = obs.properties?.decisionId;
-    if (did && !obsByDecisionId.has(did)) obsByDecisionId.set(did, obs);
   }
 
   // Stage 1D: Pre-recall & pre-statistics filter on DecisionLogs & DecisionObservations
@@ -10577,7 +11078,6 @@ async function collectPermittedResearchFeedbackQuery(
   //      can NEVER suppress standalone clean EvaluationReports!).
   //   2. NEVER read or depend on future `outcome` fields (`assessment`, `metrics`, `lesson`, `appliesWhen`)
   //      when `verifiedAt` / `outcome.reviewedAt > asOfMs`.
-  const eligibleDecisions = [];
   const rejectedDecisions = [];
   const pendingResearchStudyIds = new Set();
   const verifiedDecisionById = new Map();
@@ -10663,7 +11163,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
     // Pre-outcome PIT existence check (`approvedAt`, `decidedAt`, `knownAt`, `createdAt`):
     // Invalid/missing/future-created decisions are rejected BEFORE touching `pendingResearchStudyIds`!
-    const prePit = evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf);
+    const prePit = evaluateDecisionPreOutcomePitQuery(dp, asOfMs);
     if (!prePit.ok) {
       rejectedDecisions.push({ decisionId: did, reason: `pit:${prePit.reason}` });
       continue;
@@ -10681,7 +11181,7 @@ async function collectPermittedResearchFeedbackQuery(
     }
 
     // `dp.state === 'verified'`: validate verification timestamps strictly BEFORE touching `pendingResearchStudyIds` or `outcome`!
-    const verTs = evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf);
+    const verTs = evaluateDecisionVerificationTimestampQuery(dp, asOfMs);
     if (verTs.status === 'invalid') {
       // Missing or unparseable verification timestamp -> fail closed completely (NEVER suppress standalone reports!)
       rejectedDecisions.push({ decisionId: did, reason: `pit:${verTs.reason}` });
@@ -10705,8 +11205,8 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
-    const obsDoc = (dp.observationRef ? obsById.get(dp.observationRef) : null) ?? obsByDecisionId.get(did) ?? null;
-    if (!obsDoc) {
+    const obsDoc = obsById.get(dp.observationRef);
+    if (!obsDoc || obsDoc.properties?.decisionId !== did) {
       rejectedDecisions.push({ decisionId: did, reason: 'missing_linked_decision_observation' });
       continue;
     }
@@ -10764,9 +11264,12 @@ async function collectPermittedResearchFeedbackQuery(
       assessment: dp.outcome?.assessment ?? null,
       study: eligibleStudyById.get(dp.studyRef),
     };
-    eligibleDecisions.push(entry);
     verifiedDecisionById.set(did, entry);
   }
+
+  quarantineDisputedEvidence(eligibleReportById, verifiedDecisionById, rejectedReports, rejectedDecisions);
+  const eligibleReports = [...eligibleReportById.values()];
+  const eligibleDecisions = [...verifiedDecisionById.values()];
 
   // Explicitly audit all DecisionObservations so unlinked Paper / trading_pnl observations are visibly rejected
   const eligibleObservationIds = new Set(eligibleDecisions.map((d) => d.observationId));
@@ -10873,13 +11376,11 @@ async function collectPermittedResearchFeedbackQuery(
       quarantinedDirectiveReasons[id] = `cited_study_boundary_projection_unavailable:${citedBrokenBoundaryStudy}`;
       continue;
     }
-    if (hasPitAsOf) {
-      const dirPit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
-      if (!dirPit.ok) {
-        quarantinedDirectiveIds.push(id);
-        quarantinedDirectiveReasons[id] = `pit:${dirPit.reason}`;
-        continue;
-      }
+    const dirPit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
+    if (!dirPit.ok) {
+      quarantinedDirectiveIds.push(id);
+      quarantinedDirectiveReasons[id] = `pit:${dirPit.reason}`;
+      continue;
     }
     if (scope && typeof p.scope === 'string' && !p.scope.toLowerCase().includes(scope.toLowerCase())) {
       continue;
@@ -11241,6 +11742,11 @@ async function collectPitPermittedKnowledgePoolQuery(
   for (const st of allStudies) {
     const sid = st.ref?.id ?? st.properties?.studyId;
     const p = st.properties ?? {};
+    if (replicationMode(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'replication_excluded' });
+      continue;
+    }
     if (!sid) continue;
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
@@ -11409,6 +11915,11 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
       continue;
     }
+    const purpose = classifyReportPurpose(ep, splitEntry.doc.properties);
+    if (purpose.reason) {
+      rejectedReports.push({ reportId: eid, reason: purpose.reason });
+      continue;
+    }
     candidateReports.push({
       doc: ev,
       reportId: eid,
@@ -11474,6 +11985,7 @@ async function collectPitPermittedKnowledgePoolQuery(
       const ancSplitPermitted = ancProps.splitRef && permittedSplitById.has(ancProps.splitRef);
       if (
         hasRestrictedMarkingQuery(ancProps)
+        || classifyReportPurpose(ancProps, splitById.get(ancProps.splitRef)?.properties).reason
         || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
         || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
         || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
@@ -11565,13 +12077,10 @@ async function collectPitPermittedKnowledgePoolQuery(
 
   // Stage 1E: Index & filter DecisionObservations + DecisionLogs (strict research_evaluation + PIT verifiedAt/observedAt <= asOf)
   const rawObsById = new Map();
-  const rawObsByDecisionId = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
     rawObsById.set(oid, obs);
-    const did = obs.properties?.decisionId;
-    if (did && !rawObsByDecisionId.has(did)) rawObsByDecisionId.set(did, obs);
   }
 
   const permittedDecisionById = new Map();
@@ -11639,8 +12148,8 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
-    const obsDoc = (dp.observationRef ? rawObsById.get(dp.observationRef) : null) ?? rawObsByDecisionId.get(did) ?? null;
-    if (!obsDoc) {
+    const obsDoc = rawObsById.get(dp.observationRef);
+    if (!obsDoc || obsDoc.properties?.decisionId !== did) {
       rejectedDecisions.push({ decisionId: did, reason: 'missing_linked_decision_observation' });
       continue;
     }
@@ -11715,6 +12224,8 @@ async function collectPitPermittedKnowledgePoolQuery(
       evidenceDigest: dp.outcome?.observationDigest ?? evalEntry.evidenceDigest ?? null,
     });
   }
+
+  quarantineDisputedEvidence(permittedReportById, permittedDecisionById, rejectedReports, rejectedDecisions, permittedObservationById);
 
   const rejectedObservations = [];
   for (const obs of allObservations) {
@@ -12443,7 +12954,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
     const sp = st.properties ?? {};
     if (!sid) continue;
     if (sp.datasetFamily) studyFamilyById.set(sid, sp.datasetFamily);
-    if (hasRestrictedMarkingQuery(sp) || QUARANTINED_STUDY_IDS_QUERY.has(sid)) continue;
+    if (replicationMode(sp) || hasRestrictedMarkingQuery(sp) || QUARANTINED_STUDY_IDS_QUERY.has(sid)) continue;
     const pit = evaluateExhaustivePitTimestampsQuery(sp, {
       requiredAny: ['knownAt', 'createdAt', 'periodTo'],
       checkAll: ['knownAt', 'createdAt', 'periodFrom', 'periodTo'],
@@ -12494,7 +13005,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedSplitCount += 1;
       continue;
     }
-    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo });
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, boundary: famBoundary });
   }
 
   const permittedDirectiveById = new Map();
@@ -12638,6 +13149,10 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, asOfMs)) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
     if (vp.studyRef && !permittedStudyById.has(vp.studyRef)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
@@ -12667,7 +13182,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
+        if (!repDoc || repDoc.properties?.splitRef !== ev.splitRef || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, evMs, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }
@@ -12710,12 +13226,13 @@ async function collectPitPermittedFactorLineagePoolQuery(
       for (const adm of rawAdmReviews) {
         if (!adm || typeof adm !== 'object') continue;
         const revMs = parseStrictIsoMsKnowledgeQuery(adm.reviewedAt);
-        if (!Number.isFinite(revMs) || revMs > asOfMs) continue;
+        if (!Number.isFinite(revMs) || revMs > asOfMs || revMs < Date.parse(vp.knownAt)
+            || revMs < Date.parse(vp.createdAt)) continue;
         if (!adm.factoryRunId || !permittedFactoryRunById.has(adm.factoryRunId)) continue;
         let repDoc = null;
         if (adm.reportId) {
           repDoc = permittedReportById.get(adm.reportId);
-          if (!repDoc) continue;
+          if (!repDoc || repDoc.properties?.splitRef !== vp.splitRef) continue;
         }
         const isPromotedAdm = adm.outcome === 'approved_for_production'
           || adm.outcome === 'promoted'
@@ -12803,7 +13320,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const recMs = parseStrictIsoMsKnowledgeQuery(c.recordedAt);
-        if (!Number.isFinite(recMs) || recMs > asOfMs) {
+        if (!Number.isFinite(recMs) || recMs > asOfMs || recMs < Date.parse(vp.knownAt)
+            || recMs < Date.parse(vp.createdAt)) {
           containmentAudit.excludedConsumerEntryCount += 1;
           continue;
         }
@@ -12842,6 +13360,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
       || String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
       || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
 
+    const horizonMapping = safeParseJsonFactorQuery(vp.horizonMappingJson, null);
+    const productionContract = vp.productionSchema ? horizonMapping?.productionContract : null;
     parent.versions.push({
       factorVersionId: vid,
       factorRef: vp.factorRef,
@@ -12852,7 +13372,9 @@ async function collectPitPermittedFactorLineagePoolQuery(
       expressionKind: vp.expressionKind,
       expressionAst: vp.expressionAstJson ? safeParseJsonFactorQuery(vp.expressionAstJson, null) : null,
       transformConfig: safeParseJsonFactorQuery(vp.transformConfigJson, null),
-      horizonMapping: safeParseJsonFactorQuery(vp.horizonMappingJson, null),
+      horizonMapping,
+      productionContractStatus: productionContract ? 'declared' : 'unknown',
+      rustParity: productionContract?.parityEvidence ? 'evidence_attached' : 'unknown',
       datasetFamily: vp.datasetFamily,
       splitRef: vp.splitRef,
       splitRole: splitMeta.role,
@@ -12942,8 +13464,125 @@ async function collectPitPermittedFactorLineagePoolQuery(
   return { permittedFactors, permittedFactoryRunById, containmentAudit };
 }
 
+// Both inspectors run on the caller's live, unmarked view, including for a
+// privileged evaluator. Use the same view for point lookups and for feedback.
+function visibleResearchEvidence(p) {
+  return !hasRestrictedMarkingQuery(p) && !p.markings?.length && !p.dataClassification?.compartments?.length
+    && ['PUBLIC', 'INTERNAL'].includes(p.dataClassification?.sensitivity);
+}
+
+function evidenceReader(objects) {
+  const ids = { EvaluationReport: 'reportId', ValidationSplit: 'splitId', LearningDirective: 'directiveId' };
+  const query = async spec => {
+    if (!Object.hasOwn(ids, spec.type)) return objects.query(spec);
+    const page = await objects.query({ ...spec, filter: UNMARKED_SQL_FILTER_GUARD });
+    return { ...page, items: page.items.filter(row => visibleResearchEvidence(row.properties)) };
+  };
+  return {
+    query,
+    async read({ type, id }) {
+      if (!Object.hasOwn(ids, type)) return objects.read({ type, id });
+      const page = await query({ type, where: { [ids[type]]: id }, limit: 1 });
+      return page.items.find(row => row.ref.id === id);
+    },
+  };
+}
+
+function currentResearchFeedback(objects, now = Date.now()) {
+  return collectPermittedResearchFeedbackQuery(objects, { asOfMs: now, wallNowMs: now });
+}
+
+async function inspectResearchDecision({ decisionId }, context) {
+  const now = Date.now();
+  const objects = evidenceReader(context.objects);
+  const decision = await tryReadQuery(objects, { type: 'DecisionLog', id: decisionId });
+  const d = decision?.properties;
+  const blocked = { currentVerified: false, feedbackEligible: false };
+  if (!d || hasRestrictedMarkingQuery(d)) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const base = {
+    ...blocked, status: 'available', recordedState: d.state,
+    ...(SHA256_RE_QUERY.test(d.release ?? '') ? { approvalRelease: d.release } : {}),
+  };
+  if (!d.observationRef) return { ...base, reason: 'missing_observation_ref' };
+  const observation = await tryReadQuery(objects, { type: 'DecisionObservation', id: d.observationRef });
+  const o = observation?.properties;
+  if (!o || hasRestrictedMarkingQuery(o)) return { ...base, reason: 'observation_unavailable' };
+  if (o.decisionId !== decisionId) return { ...base, reason: 'observation_decision_mismatch' };
+  if (d.decisionDomain === 'trading_pnl' || d.mandateRef) return { ...base, reason: 'non_research_decision' };
+
+  // Discard text, identifiers, and metrics from the internal evaluation.
+  const verdict = await queries.EvaluateResearchDecisionOutcome({ decision, observation }, { objects });
+  if (!verdict.verified) return { ...base, assessment: verdict.assessment, reason: verdict.code };
+  const observed = resolvePitTimestampKnowledgeQuery('DecisionObservation', o, now);
+  if (!observed.ok) return { ...base, reason: 'pit_observation:' + observed.reason };
+  const feedback = await currentResearchFeedback(objects, now);
+  const report = await evaluateReportPurpose(o.evaluationReportRef, objects, feedback);
+  if (!report.feedbackEligible && report.reason !== 'assessment_conflict') return { ...base, reason: report.reason };
+  const eligible = feedback.eligibleDecisions.some(entry =>
+    entry.decisionId === decisionId && entry.observationId === d.observationRef);
+  return {
+    ...base, currentVerified: true, assessment: verdict.assessment, feedbackEligible: eligible,
+    ...(evaluateDecisionVerificationTimestampQuery(d, now).status === 'verified_at_as_of'
+      && ['supported', 'refuted', 'insufficient'].includes(d.outcome?.assessment)
+      ? { recordedAssessment: d.outcome.assessment } : {}),
+    reason: eligible ? 'eligible' : feedback.rejectedDecisions.find(r => r.decisionId === decisionId)?.reason ?? 'not_recalled',
+  };
+}
+
+async function inspectEvaluationReport({ reportId }, context) {
+  return evaluateReportPurpose(reportId, evidenceReader(context.objects));
+}
+
+function classifyReportPurpose(p, sp) {
+  const blocked = { kind: 'unclassified', feedbackEligible: false };
+  if (!visibleResearchEvidence(p)) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const declaredRole = ['research-agent', 'independent-evaluator'].includes(p.evaluatorRole) ? p.evaluatorRole : 'unknown';
+  const base = { ...blocked, status: 'available', declaredRole };
+  if (declaredRole === 'unknown') return { ...base, reason: 'unknown_evaluator_role' };
+  if (!p.studyRef) return { ...base, reason: 'missing_study_ref' };
+  if (p.sealedEvaluationHash != null) {
+    // A public attestation is evidence of a statement only. Never open a sealed split.
+    if (declaredRole !== 'independent-evaluator' || !p.programRef || p.splitRef || !SHA256_RE_QUERY.test(p.sealedEvaluationHash)) {
+      return { ...base, reason: 'ambiguous_attestation' };
+    }
+    return { ...base, kind: 'sealed_attestation', reason: 'attestation_only' };
+  }
+  if (!p.splitRef) {
+    return p.protocolVersion === 'monday.nba_shock_oag_summary.v1'
+      ? { ...base, kind: 'diagnostic', reason: 'summary_only' }
+      : { ...base, reason: 'missing_split_ref' };
+  }
+  if (!sp || !visibleResearchEvidence(sp)) return { ...base, reason: 'split_unavailable' };
+  if (sp.studyRef !== p.studyRef) return { ...base, reason: 'split_study_mismatch' };
+  if (sp.frozen !== true) return { ...base, reason: 'split_not_frozen' };
+  if (sp.role === 'validation') return { ...base, kind: 'validation', reason: 'validation_only' };
+  if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(sp.role)) return { ...base, reason: 'non_feedback_split' };
+  return { ...base, kind: sp.role };
+}
+
+async function evaluateReportPurpose(reportId, objects, collected) {
+  const report = await objects.read({ type: 'EvaluationReport', id: reportId });
+  const p = report?.properties;
+  const blocked = { kind: 'unclassified', feedbackEligible: false };
+  if (!p) return { ...blocked, status: 'unavailable', reason: 'not_available' };
+  const split = p.splitRef && p.sealedEvaluationHash == null
+    ? await objects.read({ type: 'ValidationSplit', id: p.splitRef }) : null;
+  const purpose = classifyReportPurpose(p, split?.properties);
+  if (purpose.reason) return purpose;
+  const feedback = collected ?? await currentResearchFeedback(objects);
+  const eligible = feedback.eligibleReportById.has(reportId);
+  return {
+    ...purpose, feedbackEligible: eligible,
+    reason: eligible ? 'eligible' : feedback.rejectedReports.find(r => r.reportId === reportId)?.reason ?? 'not_recalled',
+  };
+}
+
 const queries = {
-  InspectCexReplay: inspectCexReplay,
+  InspectResearchDecision: inspectResearchDecision,
+  InspectEvaluationReport: inspectEvaluationReport,
+  InspectCexReplay: (...args) => inspectCexReplay(...args),
+  InspectResearchReplication: (...args) => inspectReplication(...args),
+  CompareResearchRuns: (...args) => compareTrials(...args),
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
@@ -15065,6 +15704,7 @@ const queries = {
         queryAllQuery(objects, { type: 'ValidationSplit' }),
         queryAllQuery(objects, { type: 'Study' }),
       ]);
+      if (replicationMode(studyDoc?.properties)) return reject('replication_excluded', 'Replication results cannot enter research feedback');
       if (!studyDoc) return reject('study_not_found', `Linked Study ${dp.studyRef} not found`);
       if (!ev) return reject('evaluation_report_not_found', `Linked EvaluationReport ${op.evaluationReportRef} not found`);
       if (!sp) return reject('validation_split_not_found', `Linked ValidationSplit ${op.splitRef} not found`);
@@ -15094,6 +15734,8 @@ const queries = {
       if (!splitVerdict.permitted) {
         return reject(splitVerdict.reason, `Linked ValidationSplit ${op.splitRef} failed containment gate (${splitVerdict.reason})`);
       }
+      const purpose = classifyReportPurpose(ep, sp.properties);
+      if (purpose.reason) return reject(purpose.reason, 'Report is not eligible for research feedback');
       // Anti-spoofing: verify observation metrics match authoritative EvaluationReport.metrics
       const metricCheck = observationMetricsMatchEvaluationReportQuery(ep, op.metrics);
       if (!metricCheck.ok) {
@@ -15101,24 +15743,10 @@ const queries = {
       }
     }
 
-    const expected = dp.judgment?.expectedMetrics ?? {};
-    // Authoritative metrics MUST come from EvaluationReport.metrics (never overridden by DecisionObservation.metrics!)
-    const actual = evalDoc ? (evalDoc.properties?.metrics ?? {}) : (op.metrics ?? {});
-    const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-    const actualNetBps = typeof actual.meanNetBps === 'number'
-      ? actual.meanNetBps
-      : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
-    const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
-    const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
-    if (actualNetBps === null && actualDd === null) {
-      return reject('missing_metrics', 'Research DecisionObservation lacks meanNetBps / maxDrawdownPct metrics');
-    }
-    const netOk = minNetBps === null || (actualNetBps !== null && actualNetBps >= minNetBps);
-    const ddOk = maxDd === null || (actualDd !== null && actualDd <= maxDd);
-    const evalOk = !evalDoc || evalDoc.properties?.conclusion === 'meets_objectives';
-    const supported = netOk && ddOk && evalOk;
+    const verdict = researchAssessment(dp, evalDoc?.properties, op.metrics);
+    if (!verdict) return reject('missing_metrics', 'Research DecisionObservation lacks meanNetBps / maxDrawdownPct metrics');
     return {
-      assessment: supported ? 'supported' : 'refuted',
+      ...verdict,
       verified: true,
       rejected: false,
       domain: 'research_evaluation',
@@ -15126,11 +15754,6 @@ const queries = {
       evaluationReportRef: op.evaluationReportRef,
       splitRef: op.splitRef,
       splitRole: splitDoc?.properties?.role ?? null,
-      netOk,
-      ddOk,
-      evalOk,
-      expectedMetrics: expected,
-      actualMetrics: actual,
     };
   }),
 
@@ -16546,13 +17169,13 @@ const queries = {
       includeContainmentAudit = false,
     } = input ?? {};
 
-    // Fail closed on malformed `asOf` when explicitly provided; preserve P0 backward compatibility when omitted.
+    // Reject malformed cutoffs. The collector uses the current time for omitted cutoffs.
     const { hasAsOf, asOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'RecommendNextResearchAxis');
     const allowAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
 
     // Unified pre-recall, pre-supersession & pre-statistics containment allowlist:
     //   - Validates dynamic boundary projections strictly against wall clock (`Date.now()`), NEVER historical `asOf`!
-    //   - When `asOf` is explicitly provided, enforces exhaustive PIT timestamps <= asOfMs across ALL 7 entity types!
+    //   - Check PIT timestamps against the requested cutoff or the captured wall clock.
     const collected = await collectPermittedResearchFeedbackQuery(objects, {
       paradigm,
       datasetFamily,
@@ -19013,6 +19636,8 @@ const queries = {
             expressionKind: v.expressionKind,
             transformConfig: v.transformConfig,
             horizonMapping: v.horizonMapping,
+            productionContractStatus: v.productionContractStatus,
+            rustParity: v.rustParity,
             codeRepo: v.codeRepo,
             codeCommitSha: v.codeCommitSha,
             codePath: v.codePath,
@@ -20433,10 +21058,224 @@ const queries = {
   }),
 };
 
+// --- replication.mjs ---
+// Four precommitted research experiments, never a trading authorization or an input to search.
+
+
+
+
+// Reserve the marker at creation. Malformed values stay quarantined even on older rows.
+function replicationBudgetMode(budget) {
+  if (!budget || !Object.hasOwn(budget, 'replication')) return undefined;
+  return budget.maxTrials === 2 && ['historical', 'synthetic'].includes(budget.replication)
+    ? budget.replication : 'invalid';
+}
+
+function replicationMode(study) {
+  try { return replicationBudgetMode(JSON.parse(study.budgetCapJson)); } catch { return undefined; }
+}
+
+const replicationHash = value => sha256HexBoundary(canonicalJsonBoundary(value));
+const replicationPrincipal = (ctx, role, action) => Boolean(cexReplayActor(ctx.principal))
+  && !ctx.scenarioEvaluation && !ctx.objects?.model?.scenario
+  && isAuthorizedP3ActionGuardPrincipal(ctx.principal, ctx.objects, new Set([role]), action);
+
+async function eligibleLesson(objects, directiveId, datasetFamily, asOf) {
+  // Limit privileged callers to the same unmarked inputs as the research principal.
+  const reader = {
+    query(spec) {
+      if (!['ValidationSplit', 'EvaluationReport', 'LearningDirective'].includes(spec.type)) return objects.query(spec);
+      return objects.query({ ...spec, filter: replicationUnmarkedFilter() });
+    },
+  };
+  const { eligibleDirectives } = await queries.ListEligibleResearchDirectives({ datasetFamily, asOf }, { objects: reader });
+  return eligibleDirectives.find(d => d.directiveId === directiveId && d.scope === datasetFamily);
+}
+
+async function replicationPair(objects, studyId, splits, directiveId) {
+  const study = await objects.read({ type: 'Study', id: studyId });
+  const p = study?.properties;
+  if (p?.studyId !== studyId || !['historical', 'synthetic'].includes(replicationMode(p))
+      || p.targetMetric !== 'paired_net_lift_usd' || p.targetThreshold !== 0
+      || trialBudget(p) !== 2 || !p.addressedDirectiveRefs?.includes(directiveId)
+      || !['Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded'].includes(p.state)
+      || await replicationReviewBlocked(objects, studyId)) return null;
+
+  const rows = await studyTrials(objects, studyId);
+  if (rows?.length !== 2) return null;
+  const arms = ['unguided_control', 'guided'].map(arm => rows.find(row => row.properties.arm === arm));
+  const requests = [];
+  for (const row of arms) {
+    const r = row?.properties;
+    if (!r || r.studyRef !== studyId || r.maxTrials !== 2
+        || !(Date.parse(p.knownAt) <= Date.parse(r.knownAt) && Date.parse(r.knownAt) <= Date.now())) return null;
+    const view = await inspectTrial(row.ref.id, r, objects, { study, splits, reviewBlocked: false });
+    if (view.status === 'blocked') return null;
+    requests.push(JSON.parse(r.requestJson));
+  }
+  const [base, guided] = arms.map(a => a.properties);
+  if (base.variable !== 'baseline' || base.engineSha256 !== guided.engineSha256
+      || base.studyRevision !== guided.studyRevision || !oneVariableChange(base, requests[1], guided.variable)) return null;
+  return { arms, p, requests };
+}
+
+function comparableInputs({ studyId, splitId, tapeSha256, fromUs, toUs, ...inputs }) {
+  return { ...inputs, durationUs: toUs - fromUs };
+}
+
+// Use the same authoritative scope for freezing, attestation and every subsequent read.
+async function replicationPlan(objects, run, directiveId, replicationStudyId) {
+  const anchor = (await objects.read(run))?.properties;
+  if (!anchor || run.type !== 'ResearchRun' || anchor.arm !== 'guided' || anchor.studyRef === replicationStudyId) return null;
+  const splits = await replaySplits(objects);
+  if (!splits) return null;
+  const first = await replicationPair(objects, anchor.studyRef, splits, directiveId);
+  const later = await replicationPair(objects, replicationStudyId, splits, directiveId);
+  if (!first || !later || first.arms[1].ref.id !== run.id || later.p.parentStudyRef !== first.p.studyId
+      || first.p.parentStudyRef || first.p.datasetFamily !== later.p.datasetFamily
+      || first.p.hypothesisAxis !== later.p.hypothesisAxis || first.p.paradigm !== later.p.paradigm
+      || replicationHash(JSON.parse(first.p.budgetCapJson)) !== replicationHash(JSON.parse(later.p.budgetCapJson))
+      || replicationHash(first.requests.map(comparableInputs)) !== replicationHash(later.requests.map(comparableInputs))) return null;
+  const a = first.requests[0], b = later.requests[0];
+  if (a.tapeSha256 === b.tapeSha256 || a.splitId === b.splitId || b.fromUs < a.toUs + 86_400_000_000) return null;
+  // The later holdback cannot be a renamed tape or overlap another visible split in this family.
+  // Restricted time spans are checked via the authoritative boundary in inspectTrial.
+  for (const { properties: s } of splits) {
+    if (s.role === 'boundary_projection' || [a.splitId, b.splitId].includes(s.splitId)) continue;
+    if (s.evidenceDigest === b.tapeSha256) return null;
+    if (s.datasetFamily !== first.p.datasetFamily) continue;
+    const from = Date.parse(s.rangeFrom) * 1000, to = Date.parse(s.rangeTo) * 1000;
+    if (!(from < to && (to + 86_400_000_000 <= b.fromUs || b.toUs + 86_400_000_000 <= from))) return null;
+  }
+  const rows = [...first.arms, ...later.arms];
+  const trials = rows.map(r => r.properties);
+  if (new Set(trials.map(t => t.engineSha256)).size !== 1) return null;
+  if (replicationMode(first.p) === 'historical' && [first.p, later.p].some(p =>
+    /synthetic|fixture/i.test([p.studyId, p.title, p.owner, p.problem, p.targetMetric].join(' ')))) return null;
+  const lesson = await eligibleLesson(objects, directiveId, first.p.datasetFamily, first.p.knownAt);
+  if (!lesson || !(Date.parse(lesson.recordedAt) <= a.fromUs / 1000)
+      || !(Date.parse(first.p.knownAt) <= Date.parse(later.p.knownAt))) return null;
+  const digest = replicationHash({
+    protocol: 'monday.net_replay_replication.v1', lesson,
+    budget: JSON.parse(first.p.budgetCapJson),
+    trials: trials.map(t => [t.runId, t.arm, t.variable, t.requestSha256, t.engineSha256, t.studyRevision, t.splitRevision]),
+  });
+  const actors = new Set([first.p.owner, later.p.owner, lesson.recordedBy,
+    ...trials.flatMap(t => [t.requestedBy, t.approvedBy])]);
+  return { digest, rows, trials, actors, mode: replicationMode(first.p) };
+}
+
+const canFreezeReplication = async ({ run, directiveId, replicationStudyId }, ctx) => {
+  if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'research-agent', 'FreezeResearchReplication')
+      || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')) return false;
+  const plan = await replicationPlan(ctx.objects, run, directiveId, replicationStudyId);
+  return Boolean(plan) && plan.trials.every(t => t.state === 'requested' && !t.replicationDigest
+    && t.requestedBy === cexReplayActor(ctx.principal));
+};
+
+const freezeReplication = ({ run, directiveId, replicationStudyId }, ctx) =>
+  ctx.edit(run, async graph => {
+    const plan = await replicationPlan(graph, run, directiveId, replicationStudyId);
+    if (!plan) throw new Error('Replication inputs changed');
+    const replicationFrozenAt = new Date().toISOString();
+    for (const row of plan.rows) {
+      await graph.edit(row.ref, row.revision, {
+        replicationAnchorId: run.id, replicationDigest: plan.digest, replicationFrozenAt,
+        ...(row.ref.id === run.id ? { adoptedDirectiveId: directiveId, replicationStudyId } : {}),
+      });
+    }
+  });
+
+// Rust decimals have at most 28 fractional digits. The ledger already deducts fees.
+function replicationUnits(value) {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole + fraction.padEnd(28, '0'));
+}
+function replicationLift(base, guided) {
+  const delta = replicationUnits(guided.realizedPnlUsd) - replicationUnits(base.realizedPnlUsd);
+  const digits = (delta < 0n ? -delta : delta).toString().padStart(29, '0');
+  return (delta < 0n ? '-' : '') + digits.slice(0, -28) + '.' + digits.slice(-28);
+}
+
+async function replicationEvidence(objects, run) {
+  const unavailable = {
+    adopted: false, consumed: false, feedbackEligible: false, verdict: 'inconclusive', reason: 'unavailable_or_not_frozen',
+  };
+  const anchor = (await objects.read(run))?.properties;
+  if (!anchor?.adoptedDirectiveId || anchor.replicationAnchorId !== run.id) return { view: unavailable };
+  const plan = await replicationPlan(objects, run, anchor.adoptedDirectiveId, anchor.replicationStudyId);
+  if (!plan || !plan.trials.every(t => t.replicationDigest === plan.digest && t.replicationAnchorId === run.id
+      && t.replicationFrozenAt === anchor.replicationFrozenAt && Date.parse(t.knownAt) <= Date.parse(t.replicationFrozenAt)
+      && Date.parse(t.replicationFrozenAt) <= Date.now())) return { view: unavailable };
+  const { trials, actors } = plan;
+  const view = {
+    ...unavailable, adopted: true, directiveId: anchor.adoptedDirectiveId,
+    variable: anchor.variable, replicationDigest: plan.digest,
+    arms: trials.map(t => ({ runId: t.runId, arm: t.arm, studyId: t.studyRef, state: t.state })),
+  };
+  const gap = reason => ({ view: { ...view, reason } });
+  if (!trials.every(t => t.state === 'completed')) return gap(trials.some(t => t.state === 'failed') ? 'failed_arm' : 'pending_arms');
+  const results = trials.map(t => JSON.parse(t.receiptJson));
+  if (new Set(results.map(r => r.hostReceiptSha256)).size !== 4) return gap('duplicate_receipt');
+  for (const i of [0, 2]) {
+    const pair = results.slice(i, i + 2);
+    if (['frameCount', 'eventCount', 'minEventTsUs', 'maxEventTsUs', 'bboTraceSha256']
+      .some(k => pair[0][k] !== pair[1][k])) return gap('input_trace_mismatch');
+  }
+  // ReplayDriver hashes frame timestamps and each order/fill timestamp. Final ledger states can coincide.
+  if (results[0].bboTraceSha256 === results[2].bboTraceSha256) return gap('reused_bbo_trace');
+  const traded = r => r.orderCount > 0 || r.fillCount > 0;
+  const firstTraces = new Set(results.slice(0, 2).filter(traded).map(r => r.executionEventsSha256));
+  if (results.slice(2).some(r => traded(r) && firstTraces.has(r.executionEventsSha256))) return gap('reused_execution_trace');
+  view.consumed = true;
+  if (results.some(r => !r.fillCount || !r.orderCount || replicationUnits(r.positionQty) !== 0n)) return gap('open_or_untraded');
+  view.firstNetLiftUsd = replicationLift(results[0], results[1]);
+  view.laterNetLiftUsd = replicationLift(results[2], results[3]);
+  if (plan.mode === 'synthetic') return gap('synthetic_only');
+  view.receiptDigest = replicationHash({ protocol: plan.digest, receipts: trials.map(t => t.receiptSha256) });
+  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors };
+  if (actors.has(anchor.replicationEvaluator) || anchor.replicationReceiptDigest !== view.receiptDigest
+      || !replayHash(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
+  const positive = [view.firstNetLiftUsd, view.laterNetLiftUsd].every(n => replicationUnits(n) > 0n);
+  return { view: { ...view, verdict: positive ? 'supported' : 'refuted',
+    reason: 'reviewed_net_lift', auditDigest: anchor.replicationAuditDigest } };
+}
+
+const inspectReplication = async ({ runId }, ctx) => {
+  try {
+    if (!replicationPrincipal(ctx, 'research-agent', 'FreezeResearchReplication')
+        && !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
+        && !replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')) throw new Error('not available');
+    return (await replicationEvidence(ctx.objects, { type: 'ResearchRun', id: runId })).view;
+  } catch {
+    return { adopted: false, consumed: false, feedbackEligible: false, verdict: 'inconclusive', reason: 'unavailable_or_not_frozen' };
+  }
+};
+
+const canAttestReplication = async ({ run, receiptDigest, auditDigest }, ctx) => {
+  if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
+      || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
+      || !replayHash(auditDigest) || !replayHash(receiptDigest) || auditDigest === receiptDigest) return false;
+  const { view, actors } = await replicationEvidence(ctx.objects, run);
+  return view.reason === 'independent_review_required' && receiptDigest === view.receiptDigest
+    && !actors.has(cexReplayActor(ctx.principal));
+};
+
+const attestReplication = ({ run, receiptDigest, auditDigest }, ctx) =>
+  ctx.edit(run, async graph => {
+    const row = await graph.read(run);
+    if (row.properties.replicationEvaluator) throw new Error('Already attested');
+    await graph.edit(run, row.revision, {
+      replicationEvaluator: cexReplayActor(ctx.principal), replicationReceiptDigest: receiptDigest,
+      replicationAuditDigest: auditDigest,
+    });
+  });
+
 // --- edits.mjs ---
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+
 
 
 
@@ -21531,6 +22370,7 @@ function createEdits({ domainRelations }) {
         throw new Error('Expected a nonempty list of unique objectTypes');
       }
       const allowedTypes = objectTypes ? new Set(objectTypes) : null;
+      if (allowedTypes?.has('ResearchRun')) throw new Error('Experiment ownership is fixed at request time');
       let specs = domainRelations.filter((r) => r.domain === domain && (allowedTypes ? allowedTypes.has(r.type) : r.sourceBacked !== false));
       const selected = Object.hasOwn(input, 'objectIds');
       if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
@@ -21825,46 +22665,54 @@ function createEdits({ domainRelations }) {
       });
     },
 
-    RequestCexReplay({ study, engineSha256, requestJson }, context) {
-      return context.edit(study, async graph => {
+    FreezeResearchReplication: freezeReplication,
+    AttestResearchReplication: attestReplication,
+
+    RequestCexReplay({ study, arm, variable, engineSha256, requestJson }, context) {
+      const run = researchRunRef(requestJson);
+      return context.edit(run, async graph => {
+        // The action guard validates exact retries under the write lock.
+        if (await tryReadEdit(graph, run)) return;
         const current = await graph.read(study);
-        if (current.properties.cexReplayStatus) return; // Exact retry verified under the write lock.
         const req = JSON.parse(requestJson);
-        const split = await replaySplitForRequest(graph, current.properties, req);
+        const knownAt = new Date().toISOString();
+        const split = await replaySplitForRequest(graph, current.properties, req, undefined, knownAt);
         if (!split) throw new Error('Replay split is no longer eligible');
-        await graph.edit(study, current.revision, {
-          cexReplayStatus: 'requested',
-          cexReplayRequestedBy: cexReplayActor(context.principal),
-          cexReplayRequestJson: requestJson,
-          cexReplayRequestSha256: sha256HexBoundary(requestJson),
-          cexReplayEngineSha256: engineSha256,
-          cexReplaySplitId: req.splitId,
-          cexReplaySplitRevision: split.revision,
+        await graph.create(run, {
+          runId: run.id, title: req.symbol + ' · ' + arm + ' · ' + variable + ' · ' + run.id.slice(-8),
+          studyRef: study.id, studyRevision: current.revision, planDigest: trialPlanDigest(current.properties, split),
+          maxTrials: trialBudget(current.properties), datasetFamily: current.properties.datasetFamily,
+          state: 'requested', arm, variable, ...trialParameters(req),
+          requestedBy: cexReplayActor(context.principal), knownAt,
+          requestJson, requestSha256: sha256HexBoundary(requestJson), engineSha256, splitRevision: split.revision,
         });
+        await graph.link({ type: 'ResearchRunStudy', from: run, to: study });
       });
     },
 
-    RecordCexReplayResult({ study, receiptJson }, context) {
-      return context.edit(study, async graph => {
-        const current = await graph.read(study);
-        if (current.properties.cexReplayReceiptJson) return; // The guard rejects conflicting retries.
-        await graph.edit(study, current.revision, {
-          cexReplayStatus: JSON.parse(receiptJson).state,
-          cexReplayReceiptJson: receiptJson,
-          cexReplayReceiptSha256: sha256HexBoundary(receiptJson),
+    ApproveResearchRun({ run }, context) {
+      return context.edit(run, async graph => {
+        const current = await graph.read(run);
+        if (current.properties.state === 'approved') return;
+        await graph.edit(run, current.revision, { state: 'approved', approvedBy: cexReplayActor(context.principal) });
+      });
+    },
+
+    RecordCexReplayResult({ run, receiptJson }, context) {
+      return context.edit(run, async graph => {
+        const current = await graph.read(run);
+        if (current.properties.receiptJson) return;
+        const receipt = JSON.parse(receiptJson);
+        await graph.edit(run, current.revision, {
+          state: receipt.state, receiptJson, receiptSha256: sha256HexBoundary(receiptJson), ...trialMeasures(receipt),
         });
       });
     },
 
     AdvanceStudyState({ study, toState }, context) {
-      return context.edit(study, async (graph) => {
+      return context.edit(study, async graph => {
         const current = await graph.read(study);
-        const patch = { state: toState };
-        if (current.properties.cexReplayStatus === 'requested' && current.properties.state === 'AwaitingPlanApproval'
-            && ['Executing', 'RunningOnCloud'].includes(toState)) {
-          patch.cexReplayApprovedBy = cexReplayActor(context.principal);
-        }
-        await graph.edit(study, current.revision, patch);
+        await graph.edit(study, current.revision, { state: toState });
       });
     },
 
@@ -22512,6 +23360,7 @@ function createEdits({ domainRelations }) {
           ...(canonicalExprJson !== null ? { expressionAstJson: canonicalExprJson } : {}),
           transformConfigJson: canonicalTransformJson,
           horizonMappingJson: canonicalHorizonJson,
+          ...factorProductionFields(JSON.parse(canonicalHorizonJson)),
           datasetFamily: datasetFamily.trim(),
           splitRef: splitRef.trim(),
           ...(studyRef ? { studyRef: studyRef.trim() } : {}),

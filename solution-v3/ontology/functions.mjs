@@ -4,7 +4,7 @@
 //    Interface diagnostics, Counterfactual Stress, and DecisionPolicy Functions
 // 3. Submission Guards (re-evaluated under write lock)
 // 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
-import { replayGuards, replayEdits, replayInspection } from './cex-replay.mjs';
+import { replayGuards, replayEdits, replayInspection, compareResearchRuns, inspectResearchReplication } from './cex-replay.mjs';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 
 const FN_VER = '2.0.0';
@@ -224,6 +224,41 @@ export const EMBED_TEXT_LOCAL_DEFINITION = {
 
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   replayInspection,
+  {
+    apiName: 'InspectResearchDecision',
+    description: '按决策编号对照历史状态与审批发布摘要、当前观测核验结果及当前研究反馈资格。仅返回结论和原因代码。',
+    parameters: { type: 'object', additionalProperties: false, required: ['decisionId'], properties: { decisionId: key } },
+    returns: {
+      type: 'object', additionalProperties: false, required: ['status', 'feedbackEligible', 'currentVerified', 'reason'],
+      properties: {
+        status: { type: 'string', enum: ['available', 'unavailable'] },
+        recordedAssessment: { type: 'string', enum: ['supported', 'refuted', 'insufficient'] },
+        recordedState: text, approvalRelease: sha256, currentVerified: { type: 'boolean' },
+        assessment: { type: 'string', enum: ['supported', 'refuted', 'insufficient'] },
+        feedbackEligible: { type: 'boolean' }, reason: text,
+      },
+    },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
+  },
+  {
+    apiName: 'InspectEvaluationReport',
+    description: '按报告编号核对冻结切分和申报角色，区分评估用途与当前研究反馈资格。禁止据此推断晋升授权。',
+    parameters: { type: 'object', additionalProperties: false, required: ['reportId'], properties: { reportId: key } },
+    returns: {
+      type: 'object', additionalProperties: false, required: ['status', 'kind', 'feedbackEligible', 'reason'],
+      properties: {
+        status: { type: 'string', enum: ['available', 'unavailable'] },
+        kind: { type: 'string', enum: ['train', 'inner_dev', 'validation', 'diagnostic', 'sealed_attestation', 'unclassified'] },
+        declaredRole: { type: 'string', enum: ['independent-evaluator', 'research-agent', 'unknown'] },
+        feedbackEligible: { type: 'boolean' }, reason: text,
+      },
+    },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
+  },
+  compareResearchRuns,
+  inspectResearchReplication,
   EMBED_TEXT_LOCAL_DEFINITION,
   {
     apiName: 'ReadV3DomainSource',
@@ -608,7 +643,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'QueryFactorAssets',
-    description: 'MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、支持与证伪留痕（falsified_retained）评估及跨模型消费者',
+    description: 'MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、特征生产契约与 Rust 对照证据状态、支持与证伪留痕（falsified_retained）评估及跨模型消费者',
     parameters: {
       type: 'object',
       additionalProperties: false,

@@ -339,7 +339,7 @@ export function buildV3OperationsSpec() {
         'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'knownAt',
       ],
-      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'factoryRuns', 'researchTrajectories', 'researchEfficiencies', 'improvementDecisions', 'reviews'],
+      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'factoryRuns', 'researchRuns', 'researchTrajectories', 'researchEfficiencies', 'improvementDecisions', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
     },
     {
@@ -435,6 +435,17 @@ export function buildV3OperationsSpec() {
       ],
       links: ['split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
       actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission'],
+    },
+    {
+      type: 'ResearchRun',
+      title: '研究实验及模拟诊断视图',
+      properties: [
+        'arm', 'variable', 'state', 'requestedBy', 'approvedBy', 'maxTrials', 'datasetFamily',
+        'symbol', 'threshold', 'latencyMs', 'intervalMs', 'formulaDigest', 'requestSha256',
+        'engineSha256', 'receiptSha256', 'realizedPnlUsd', 'totalFeesUsd', 'positionQty', 'fillCount', 'knownAt',
+      ],
+      links: ['study'],
+      actions: ['ApproveResearchRun', 'RecordCexReplayResult'],
     },
     {
       type: 'FactorFactoryRun',
@@ -889,7 +900,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.14.0',
+    version: '3.18.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

@@ -25,6 +25,13 @@ function makeBoundaryEntry(datasetFamily, protectedWindows = [], opts = {}) {
   return [`ValidationSplit:${built.validationSplitProperties.splitId}`, built.validationSplitProperties];
 }
 
+// A new interval 12 hours after the split is safe at the generic 8h floor,
+// but invalid for the 24h label isolation required by R28.
+const lateFactorWindow = {
+  windowId: 'src:split:new-protected-funding', role: 'sealed_holdout',
+  rangeFrom: '2026-08-31T12:00:00.000Z', rangeTo: '2026-09-01T00:00:00.000Z', purgeGapSeconds: 28800,
+};
+
 const model = new Ontology(document);
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -3296,30 +3303,30 @@ test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enf
     'ValidationSplit:gov:sp:4': { splitId: 'gov:sp:4', studyRef: 'gov:s:4', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-08-05T00:00:00Z', rangeTo: '2026-09-01T00:00:00Z', knownAt: '2026-09-02T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     // Unmarked inner-dev reports with permitted splits (allowed for search guidance)
     'EvaluationReport:gov:ev:1': {
-      reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives', knownAt: '2026-07-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives', knownAt: '2026-07-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 20, netReturnBps: 12, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:2': {
-      reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives', knownAt: '2026-08-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives', knownAt: '2026-08-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 22, netReturnBps: 14, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:3': {
-      reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet', knownAt: '2026-07-17T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet', knownAt: '2026-07-17T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 4, netReturnBps: -4, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     // SEALED_HOLDOUT and FOLD_VALIDATION reports MUST be strictly excluded from Bandit feedback!
     'EvaluationReport:gov:ev:sealed': {
-      reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
     },
     'EvaluationReport:gov:ev:fold': {
-      reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
+      evaluatorRole: 'research-agent', reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] }, markings: ['FOLD_VALIDATION'],
     },
   });
@@ -4018,7 +4025,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   // 4. ListEligibleResearchDirectives & quarantine.mjs exclude 100% of contaminated directives/logs/windows
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:vip0-maker-discipline' }, {
     directiveId: 'gov:dir:vip0-maker-discipline',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'VIP0 maker discipline',
     scope: 'crypto_perps',
     summary: 'Prefer post-only maker or >=4h horizons to avoid fee dominance.',
@@ -4028,7 +4035,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261223t063011z' }, {
     directiveId: 'gov:dir:funding-outerloop-20261223t063011z',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Historical R1 leaked directive',
     scope: 'cross_arb_carry',
     summary: '较无引导对照组差值=-4.5bps',
@@ -4038,7 +4045,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261225t014602z' }, {
     directiveId: 'gov:dir:funding-outerloop-20261225t014602z',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Historical R4 leaked directive',
     scope: 'cross_arb_carry',
     summary: '独立盲测差值=-2.1bps',
@@ -4048,7 +4055,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
   });
   await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:r3-derived' }, {
     directiveId: 'gov:dir:r3-derived',
-    status: 'active',
+    status: 'active', recordedAt: '2026-12-22T00:00:00Z',
     title: 'Derived from contaminated R3 study',
     scope: 'cross_arb_carry',
     summary: 'Based on gov:study:funding-carry-outerloop-20261224t014550z',
@@ -4351,7 +4358,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:clean-r1:innerdev': {
-      reportId: 'src:eval:clean-r1:innerdev',
+      reportId: 'src:eval:clean-r1:innerdev', evaluatorRole: 'research-agent',
       studyRef: 'gov:study:clean-r1',
       splitRef: 'gov:split:clean-r1:inner-dev',
       conclusion: 'meets_objectives',
@@ -4442,6 +4449,81 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     appliesWhen: 'cross_arb_carry unsealed inner_dev',
   }, gLoop.context('independent-evaluator'));
 
+  const inspection = await queries.InspectResearchDecision({ decisionId: 'dec:research-r1' }, gLoop);
+  assert.equal(inspection.recordedState, 'verified');
+  assert.equal(inspection.currentVerified, true, inspection.reason);
+  assert.equal(inspection.assessment, 'supported');
+  assert.equal(inspection.feedbackEligible, true, inspection.reason);
+  assert.deepEqual(await queries.InspectEvaluationReport({ reportId: 'src:eval:clean-r1:innerdev' }, gLoop), {
+    status: 'available', kind: 'inner_dev', declaredRole: 'research-agent', feedbackEligible: true, reason: 'eligible',
+  });
+
+  // Exercise the same evidence via both public inspectors, both retrieval paths and scoring.
+  const decisionId = 'dec:research-r1';
+  const reportId = 'src:eval:clean-r1:innerdev';
+  const queryParams = { asOf: gLoopAsOf, paradigm: 'cross_arb_carry' };
+  const assertExcluded = async graph => {
+    const report = await queries.InspectEvaluationReport({ reportId }, graph);
+    assert.equal(report.feedbackEligible, false);
+    const fb = await queries.ListEligibleResearchFeedback(queryParams, graph);
+    assert.deepEqual(fb.recalledEvaluationReportIds, []);
+    assert.deepEqual(fb.recalledDecisionLogIds, []);
+    const rec = await queries.RecommendNextResearchAxis(queryParams, graph);
+    const axis = rec.axes.find(row => row.axis === 'cost_decision_rule');
+    assert.deepEqual([axis.wins, axis.losses], [0, 0]);
+    assert.deepEqual(rec.recalledFeedbackIds, []);
+    const network = await queries.QueryResearchKnowledgeNetwork(queryParams, graph);
+    assert.ok(!JSON.stringify(network).includes(reportId));
+    assert.ok(!JSON.stringify(network).includes(decisionId));
+  };
+  const standalone = Object.fromEntries(gLoop.records);
+  delete standalone['DecisionLog:' + decisionId];
+  assert.ok(JSON.stringify(await queries.QueryResearchKnowledgeNetwork(queryParams, mockGraph(standalone))).includes(reportId));
+  for (const [report, split] of [
+    [{ sealedEvaluationHash: SHA_A }, {}],
+    [{ evaluatorRole: 'unknown' }, {}],
+    [{ evaluatorRole: undefined }, {}],
+    [{ dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: [] } }, {}],
+    [{}, { frozen: false }],
+  ]) {
+    const g = mockGraph(standalone);
+    Object.assign(g.records.get('EvaluationReport:' + reportId), report);
+    Object.assign(g.records.get('ValidationSplit:gov:split:clean-r1:inner-dev'), split);
+    await assertExcluded(g);
+  }
+  const disputed = mockGraph(Object.fromEntries(gLoop.records));
+  const stored = disputed.records.get('DecisionLog:' + decisionId).properties;
+  stored.outcome.assessment = 'refuted';
+  const review = await queries.InspectResearchDecision({ decisionId }, disputed);
+  assert.equal(review.recordedAssessment, 'refuted');
+  assert.equal(review.assessment, 'supported');
+  assert.equal(review.feedbackEligible, false);
+  assert.equal(review.reason, 'assessment_conflict');
+  await assertExcluded(disputed);
+  assert.equal(stored.outcome.assessment, 'refuted');
+  stored.outcome.reviewedAt = '2099-01-01T00:00:00.000Z';
+  const beforeReview = await queries.ListEligibleResearchFeedback(queryParams, disputed);
+  assert.deepEqual(beforeReview.recalledEvaluationReportIds, [reportId]);
+  assert.deepEqual(beforeReview.recalledDecisionLogIds, []);
+  assert.equal((await queries.InspectResearchDecision({ decisionId }, disputed)).recordedAssessment, undefined);
+
+  // An omitted cutoff means now. Neither future outcome may score or suppress the clean report.
+  const research = disputed.context('research-agent');
+  const parity = async params => {
+    const { asOf: feedbackAt, ...feedback } = await queries.ListEligibleResearchFeedback(params, research);
+    const { asOf: recommendationAt, ...recommendation } = await queries.RecommendNextResearchAxis(params, research);
+    return { feedback, recommendation };
+  };
+  const current = { paradigm: 'cross_arb_carry' };
+  const explicit = await parity({ ...current, asOf: new Date().toISOString() });
+  assert.deepEqual(explicit.feedback.recalledEvaluationReportIds, [reportId]);
+  assert.deepEqual(explicit.feedback.recalledDecisionLogIds, []);
+  assert.deepEqual(explicit.recommendation.recalledFeedbackIds, []);
+  for (const assessment of ['supported', 'refuted']) {
+    stored.outcome.assessment = assessment;
+    assert.deepEqual(await parity(current), explicit);
+  }
+
   // === 5. Pre-Recall & Pre-Statistics Containment Gate + Mandatory Negative Invariance Proof ===
   const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
   const fbBaseline = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: gLoop.objects });
@@ -4501,12 +4583,12 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     splitId: 'src:split:neg-sealed', studyRef: 'gov:study:holdout-only', datasetFamily: 'monday.funding_lake.v1', role: 'sealed_holdout', frozen: true, rangeFrom: '2026-12-22T04:44:48.708Z', rangeTo: '2026-12-23T10:44:48.708Z', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   for (const [id, props] of [
-    ['src:eval:neg-unknown', { reportId: 'src:eval:neg-unknown', studyRef: 'gov:study:clean-r1', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-unregistered', { reportId: 'src:eval:neg-unregistered', studyRef: 'gov:study:clean-r1', splitRef: 'src:split:ghost', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-r3-contam', { reportId: 'src:eval:neg-r3-contam', studyRef: 'gov:study:funding-carry-outerloop-20261224t014550z', splitRef: 'src:split:funding-outerloop-20261224t014550z:inner-dev', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-ind-val', { reportId: 'src:eval:neg-ind-val', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-val', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-holdout', { reportId: 'src:eval:neg-holdout', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-holdout', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
-    ['src:eval:neg-sealed', { reportId: 'src:eval:neg-sealed', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-sealed', conclusion: 'meets_objectives', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }],
+    ['src:eval:neg-unknown', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-unknown', studyRef: 'gov:study:clean-r1', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-unregistered', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-unregistered', studyRef: 'gov:study:clean-r1', splitRef: 'src:split:ghost', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-r3-contam', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-r3-contam', studyRef: 'gov:study:funding-carry-outerloop-20261224t014550z', splitRef: 'src:split:funding-outerloop-20261224t014550z:inner-dev', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-ind-val', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-ind-val', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-val', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-holdout', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-holdout', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-holdout', conclusion: 'meets_objectives', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } }],
+    ['src:eval:neg-sealed', { evaluatorRole: 'research-agent', reportId: 'src:eval:neg-sealed', studyRef: 'gov:study:holdout-only', splitRef: 'src:split:neg-sealed', conclusion: 'meets_objectives', markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } }],
   ]) {
     await gLoop.objects.create({ type: 'EvaluationReport', id }, props);
   }
@@ -4660,7 +4742,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
   });
   const p01Before = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: gP01.objects });
   await gP01.objects.create({ type: 'EvaluationReport', id: 'src:eval:p01-legacy' }, {
-    reportId: 'src:eval:p01-legacy',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p01-legacy',
     studyRef: 'gov:study:p01-clean',
     splitRef: 'src:split:p01-dev',
     conclusion: 'meets_objectives',
@@ -4670,7 +4752,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP01.objects.create({ type: 'EvaluationReport', id: 'src:eval:p01-partial' }, {
-    reportId: 'src:eval:p01-partial',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p01-partial',
     studyRef: 'gov:study:p01-clean',
     splitRef: 'src:split:p01-dev',
     conclusion: 'meets_objectives',
@@ -4780,7 +4862,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP02.objects.create({ type: 'EvaluationReport', id: 'src:eval:p02-no-family' }, {
-    reportId: 'src:eval:p02-no-family',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p02-no-family',
     studyRef: 'gov:study:p02-unsplit-1',
     splitRef: 'src:split:p02-no-family',
     conclusion: 'meets_objectives',
@@ -5021,7 +5103,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gP23.objects.create({ type: 'EvaluationReport', id: 'src:eval:p23-failed' }, {
-    reportId: 'src:eval:p23-failed',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:p23-failed',
     studyRef: 'gov:study:p23',
     splitRef: 'src:split:p23-dev',
     conclusion: 'does_not_meet',
@@ -5160,7 +5242,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:m1-clean': {
-      reportId: 'src:eval:m1-clean',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:m1-clean',
       studyRef: 'gov:study:m1',
       splitRef: 'gov:split:m1-clean',
       conclusion: 'meets_objectives',
@@ -5253,7 +5335,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
 
   // Attack 1: EvaluationReport missing splitRef trying to borrow clean DecisionObservation.splitRef
   await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-no-split' }, {
-    reportId: 'src:eval:m1-no-split',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:m1-no-split',
     studyRef: 'gov:study:m1',
     conclusion: 'meets_objectives',
     metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
@@ -5313,7 +5395,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
     const decId = `dec:m1-${label}`;
     const obsId = `obs:m1-${label}`;
     await g.objects.create({ type: 'EvaluationReport', id: evalId }, {
-      reportId: evalId,
+      evaluatorRole: 'research-agent', reportId: evalId,
       studyRef,
       splitRef,
       conclusion: 'meets_objectives',
@@ -5365,7 +5447,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
 
   // Attack 6: Observation metric spoofing (-12 bps does_not_meet report spoofed as +45 bps supported by observation!)
   await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-losing' }, {
-    reportId: 'src:eval:m1-losing',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:m1-losing',
     studyRef: 'gov:study:m1',
     splitRef: 'gov:split:m1-clean',
     conclusion: 'does_not_meet',
@@ -5466,9 +5548,9 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
     'ValidationSplit:synthetic_isolated_test:sp1': { splitId: 'synthetic_isolated_test:sp1', studyRef: 'synthetic_isolated_test:s1', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-06-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     'ValidationSplit:synthetic_isolated_test:sp2': { splitId: 'synthetic_isolated_test:sp2', studyRef: 'synthetic_isolated_test:s2', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-20T00:00:00Z', rangeTo: '2026-07-05T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     'ValidationSplit:synthetic_isolated_test:sp3': { splitId: 'synthetic_isolated_test:sp3', studyRef: 'synthetic_isolated_test:s3', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-10T00:00:00Z', rangeTo: '2026-07-25T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev1': { reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev2': { reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev3': { reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev1': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev2': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev3': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
   });
   const synthClient = { async call(fnName, args) { return queries[fnName](args, { objects: gSynth.objects }); } };
   const synthPlanned = await selectNextFundingStudyInput({
@@ -5515,7 +5597,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:t1-clean': {
-      reportId: 'src:eval:t1-clean',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t1-clean',
       studyRef: 'gov:study:t1-clean',
       splitRef: 'gov:split:t1-clean-dev',
       conclusion: 'meets_objectives',
@@ -5565,7 +5647,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
     },
     'EvaluationReport:src:eval:t1-synthetic-sealed': {
-      reportId: 'src:eval:t1-synthetic-sealed',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t1-synthetic-sealed',
       studyRef: 'gov:study:t1-clean',
       splitRef: 'src:split:t1-synthetic-sealed',
       conclusion: 'meets_objectives',
@@ -5661,7 +5743,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:t3-clean-orig': {
-      reportId: 'src:eval:t3-clean-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t3-clean-orig',
       studyRef: 'gov:study:t3-horizon',
       splitRef: 'gov:split:t3-dev',
       programRef: 'gov:prog:t3-a',
@@ -5679,7 +5761,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // Inject 4 excluded/invalid restatements targeting src:eval:t3-clean-orig
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-sealed-restate' }, {
-    reportId: 'src:eval:t3-sealed-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-sealed-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5691,7 +5773,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-fold-restate' }, {
-    reportId: 'src:eval:t3-fold-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-fold-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5703,7 +5785,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-partial-restate' }, {
-    reportId: 'src:eval:t3-partial-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-partial-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5715,7 +5797,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-wrong-lineage-restate' }, {
-    reportId: 'src:eval:t3-wrong-lineage-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-wrong-lineage-restate',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5735,7 +5817,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // Now inject a VALID, eligible, lineage-matching restatement -> cleanly supersedes original without double-counting!
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-clean-orig:restated-v36' }, {
-    reportId: 'src:eval:t3-clean-orig:restated-v36',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-clean-orig:restated-v36',
     restatesReportId: 'src:eval:t3-clean-orig',
     studyRef: 'gov:study:t3-horizon',
     splitRef: 'gov:split:t3-dev',
@@ -5754,7 +5836,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
   // Round-4 P1-2: Unmarked restatement laundering a SEALED_HOLDOUT-marked or FOLD_VALIDATION-marked original
   // on an inner_dev split MUST be rejected (`restatement_targets_restricted_original`) with bit-for-bit ZERO Bandit change!
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-sealed-on-dev' }, {
-    reportId: 'src:eval:t3-orig-marked-sealed-on-dev',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-orig-marked-sealed-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
     conclusion: 'meets_objectives',
@@ -5764,7 +5846,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-sealed-restate' }, {
-    reportId: 'src:eval:t3-launder-sealed-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-sealed-restate',
     restatesReportId: 'src:eval:t3-orig-marked-sealed-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5775,7 +5857,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-fold-on-dev' }, {
-    reportId: 'src:eval:t3-orig-marked-fold-on-dev',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-orig-marked-fold-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
     conclusion: 'meets_objectives',
@@ -5785,7 +5867,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-fold-restate' }, {
-    reportId: 'src:eval:t3-launder-fold-restate',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-fold-restate',
     restatesReportId: 'src:eval:t3-orig-marked-fold-on-dev',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5796,7 +5878,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
   await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-missing-orig' }, {
-    reportId: 'src:eval:t3-launder-missing-orig',
+    evaluatorRole: 'research-agent', reportId: 'src:eval:t3-launder-missing-orig',
     restatesReportId: 'src:eval:t3-hidden-or-missing-original',
     studyRef: 'gov:study:t3-other',
     splitRef: 'gov:split:t3-other-dev',
@@ -5834,7 +5916,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     'PlaybookProgram:gov:prog:t4-orphan': { programId: 'gov:prog:t4-orphan', paradigm: 'cross_arb_carry' },
     'PlaybookProgram:gov:prog:t4-ghost-study': { programId: 'gov:prog:t4-ghost-study', studyRef: 'gov:study:does-not-exist', paradigm: 'cross_arb_carry' },
     'EvaluationReport:src:eval:t4-a': {
-      reportId: 'src:eval:t4-a', studyRef: 'gov:study:t4-a', splitRef: 'gov:split:t4-a-dev', conclusion: 'meets_objectives',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:t4-a', studyRef: 'gov:study:t4-a', splitRef: 'gov:split:t4-a-dev', conclusion: 'meets_objectives',
       metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
       costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
       markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
@@ -5976,7 +6058,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:r5-clean-anchor': {
-      reportId: 'src:eval:r5-clean-anchor',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:r5-clean-anchor',
       studyRef: 'gov:study:r5-hor',
       splitRef: 'gov:split:r5-hor-dev',
       conclusion: 'meets_objectives',
@@ -5997,7 +6079,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase1 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6008,7 +6090,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6019,7 +6101,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:zz-restricted-orig': {
-      reportId: 'src:eval:zz-restricted-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       conclusion: 'meets_objectives',
@@ -6038,7 +6120,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase2 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6049,7 +6131,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-hidden-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6069,7 +6151,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase3 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:z-hop1': {
-      reportId: 'src:eval:z-hop1',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-hop1',
       restatesReportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6080,7 +6162,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:a-hop2': {
-      reportId: 'src:eval:a-hop2',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-hop2',
       restatesReportId: 'src:eval:z-hop1',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6091,7 +6173,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:zz-restricted-orig': {
-      reportId: 'src:eval:zz-restricted-orig',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:zz-restricted-orig',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       conclusion: 'meets_objectives',
@@ -6108,7 +6190,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase4 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:cycle-a': {
-      reportId: 'src:eval:cycle-a',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:cycle-a',
       restatesReportId: 'src:eval:cycle-b',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6119,7 +6201,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:cycle-b': {
-      reportId: 'src:eval:cycle-b',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:cycle-b',
       restatesReportId: 'src:eval:cycle-a',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6139,7 +6221,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   const gCase5 = mockGraph({
     ...baseRecords(),
     'EvaluationReport:src:eval:a-r2-latest': {
-      reportId: 'src:eval:a-r2-latest',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:a-r2-latest',
       restatesReportId: 'src:eval:m-r1-mid',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6152,7 +6234,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:m-r1-mid': {
-      reportId: 'src:eval:m-r1-mid',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:m-r1-mid',
       restatesReportId: 'src:eval:z-r0-legacy',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
@@ -6165,7 +6247,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
     'EvaluationReport:src:eval:z-r0-legacy': {
-      reportId: 'src:eval:z-r0-legacy',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:z-r0-legacy',
       studyRef: 'gov:study:r5-cal',
       splitRef: 'gov:split:r5-cal-dev',
       programRef: 'gov:prog:r5-cal',
@@ -6352,7 +6434,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
         dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       },
       'EvaluationReport:src:eval:future-clean-dev': {
-        reportId: 'src:eval:future-clean-dev',
+        evaluatorRole: 'research-agent', reportId: 'src:eval:future-clean-dev',
         studyRef: 'gov:study:future-clean',
         splitRef: 'gov:split:future-clean-dev',
         conclusion: 'meets_objectives',
@@ -6409,7 +6491,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
         dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
       };
       base[`EvaluationReport:${OPAQUE_RESTRICTED_REPORT_ID}`] = {
-        reportId: OPAQUE_RESTRICTED_REPORT_ID,
+        evaluatorRole: 'research-agent', reportId: OPAQUE_RESTRICTED_REPORT_ID,
         studyRef: 'gov:study:future-clean',
         splitRef: FUTURE_SEALED_WINDOW.windowId,
         conclusion: 'meets_objectives',
@@ -6648,7 +6730,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:future-overlap-inj' }, {
-      reportId: 'src:eval:future-overlap-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:future-overlap-inj',
       studyRef: 'gov:study:future-overlap-inj',
       splitRef: 'gov:split:future-overlap-inj',
       conclusion: 'meets_objectives',
@@ -6677,7 +6759,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:missing-proj-inj' }, {
-      reportId: 'src:eval:missing-proj-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:missing-proj-inj',
       studyRef: 'gov:study:missing-proj-inj',
       splitRef: 'gov:split:missing-proj-inj',
       conclusion: 'meets_objectives',
@@ -6715,7 +6797,7 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     });
     await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:expired-proj-inj' }, {
-      reportId: 'src:eval:expired-proj-inj',
+      evaluatorRole: 'research-agent', reportId: 'src:eval:expired-proj-inj',
       studyRef: 'gov:study:expired-proj-inj',
       splitRef: 'gov:split:expired-proj-inj',
       conclusion: 'meets_objectives',
@@ -8855,10 +8937,76 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(await guards.CanRegisterFactor({ ...fRet4h, factorId: 'gov:factor:r28_xs_perp:alias_dup' }, researchCtx), false, 'Duplicate definition under different factorId rejected');
 
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+  const { computeFactorVersionImmutabilityDigest } = await import('../handlers/factor-assets-validator.mjs');
+  for (const [before, after] of [['"close"', '"open_interest"'], ['"Constant":"4"', '"Constant":"161"']]) {
+    const changed = { ...fvRet4hV1, expressionAstJson: fvRet4hV1.expressionAstJson.replaceAll(before, after) };
+    assert.notEqual(changed.expressionAstJson, fvRet4hV1.expressionAstJson);
+    changed.immutabilityDigest = computeFactorVersionImmutabilityDigest(changed);
+    assert.equal(await guards.CanRegisterFactorVersion(changed, researchCtx), false);
+    delete changed.immutabilityDigest;
+    assert.equal(await guards.CanRegisterFactorVersion(changed, researchCtx), false);
+  }
+  // Recompute the outer hashes to test semantic validation independently of tamper detection.
+  const withContract = (change, v = fvRet4hV1) => {
+    const horizonMapping = JSON.parse(v.horizonMappingJson);
+    const transformConfig = JSON.parse(v.transformConfigJson);
+    change(horizonMapping.productionContract, horizonMapping, transformConfig);
+    return {
+      ...v, horizonMappingJson: JSON.stringify(horizonMapping), transformConfigJson: JSON.stringify(transformConfig),
+      paramsDigest: sha256Canonical({ horizonMapping, transformConfig }), immutabilityDigest: undefined,
+    };
+  };
+  const clocked = withContract((c, h, t) => {
+    c.availability = 'bar_close';
+    t.sourceShardMaxOpenUtc = '2026-08-30T23:00:00Z';
+    t.sourceShardMaxAvailableAtUtc = '2026-08-31T00:00:00Z';
+    t.sourceShardSha256 = SHA_A;
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(clocked, researchCtx), true);
+  for (const change of [
+    (_, h) => delete h.productionContract,
+    c => { c.inputs[0].name = 'open_interest'; },
+    c => { c.inputs[0].unit = 'ratio'; },
+    c => { c.inputs[0].dtype = 'float32'; },
+    c => { c.inputs.push(c.inputs[0]); },
+    c => { c.label.costBasis = 'after_all_costs'; },
+    c => { c.outputPrecision = 'float64'; },
+    c => { c.parityEvidence = { verified: true }; },
+    (_, h) => { h.purgeGapHours = 12; },
+    (_, h) => { h.purgeGapHours = 24 * 120; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-08-31T00:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-08-31T01:00:00Z';
+    },
+    (_, h) => { h.lookbackHours = [1]; },
+    (_, h) => { h.targetHorizons = ['4h']; },
+    (_, h, t) => { t.sourceShardMaxAvailableAtUtc = t.sourceShardMaxOpenUtc; },
+    (_, h, t) => {
+      t.sourceShardMaxOpenUtc = '2026-09-01T12:00:00Z';
+      t.sourceShardMaxAvailableAtUtc = '2026-09-01T13:00:00Z';
+    },
+  ]) {
+    assert.equal(await guards.CanRegisterFactorVersion(withContract(change, clocked), researchCtx), false, String(change));
+  }
+  const withEvidence = withContract(c => {
+    c.parityEvidence = { rustBuildSha256: SHA_A, comparisonSha256: SHA_B };
+  });
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), true);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, paramsDigest: fvRet4hV1.paramsDigest }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...withEvidence, immutabilityDigest: fvRet4hV1.immutabilityDigest }, researchCtx), false);
   await edits.RegisterFactorVersion(fvRet4hV1, researchCtx);
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true, 'Exact immutable replay is idempotent');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, featureMatrixDigest: 'd'.repeat(64), immutabilityDigest: undefined }, researchCtx), false, 'Mutating immutable FactorVersion rejected');
   assert.equal(await guards.CanRegisterFactorVersion({ ...fvRet4hV1, factorVersionId: 'gov:factor-version:r28_ret_4h:alias_dup' }, researchCtx), false, 'Duplicate immutabilityDigest under different factorVersionId rejected');
+
+  assert.equal(await guards.CanRegisterFactorVersion(withEvidence, researchCtx), false);
+  const versionProps = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`).properties;
+  assert.deepEqual(versionProps.inputColumns, ['close']);
+  assert.deepEqual(versionProps.labelHorizons, ['4h', '12h', '24h']);
+  assert.equal(versionProps.outputPrecision, 'float32');
+  assert.equal(versionProps.availabilityBasis, 'unknown');
+  assert.equal(versionProps.labelCostBasis, 'funding_only_before_fees_and_slippage');
+  assert.equal(versionProps.purgeGapHours, 24);
 
   // Register falsified version candidate + governed evaluation + failure retention
   assert.equal(await guards.CanRegisterFactorVersion(fvRet4hFail, researchCtx), true);
@@ -8925,6 +9073,64 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
     consumedFeatureNames: rawRet4h.derivedFeatures,
     recordedAt: CONSUME_BASE,
   });
+  const sourceKey = `ValidationSplit:${SPLIT_ID}`;
+  const originalSource = g.records.get(sourceKey);
+  for (const patch of [
+    { frozen: false }, { frozen: undefined }, { knownAt: undefined }, { knownAt: 'invalid' },
+    // Known before the evaluation and query, but too late for either registered version.
+    { knownAt: '2026-09-01T12:00:00.001Z' },
+    { createdAt: '2026-09-01T12:00:00.001Z' },
+  ]) {
+    g.records.set(sourceKey, { ...originalSource, ...patch });
+    assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), false);
+    assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), false);
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+    const view = mockGraph(Object.fromEntries(g.records));
+    const hidden = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorId: fRet4h.factorId }, {
+      ...view.context('research-agent'), principal: researchCtx.principal,
+    });
+    assert.equal(hidden.summary.versionCount, 0);
+  }
+  g.records.set(sourceKey, originalSource);
+  assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), true);
+
+  const [boundaryKey, revisedBoundary] = makeBoundaryEntry(R28_DATASET_FAMILY, [lateFactorWindow]);
+  const oldBoundary = g.records.get(boundaryKey);
+  assert.ok(oldBoundary);
+  g.records.set(boundaryKey, revisedBoundary);
+  assert.equal(await guards.CanRegisterFactorVersion(fvRet4hV1, researchCtx), false);
+  assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), false);
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  // Keep the read-side query separate from the write-only MAC scan counter below.
+  const readView = mockGraph(Object.fromEntries(g.records));
+  const unavailable = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorId: fRet4h.factorId }, {
+    ...readView.context('research-agent'), principal: researchCtx.principal,
+  });
+  assert.equal(unavailable.summary.versionCount, 0);
+
+  // Changing the report to another clean split must not evade the original source split check.
+  const report = g.records.get(`EvaluationReport:${EVAL_SUP_ID}`);
+  const otherId = 'gov:split:p2-alternate-training';
+  g.records.set(`ValidationSplit:${otherId}`, {
+    ...g.records.get(`ValidationSplit:${SPLIT_ID}`), splitId: otherId, role: 'train',
+    rangeFrom: '2026-07-01T00:00:00.000Z', rangeTo: '2026-07-08T00:00:00.000Z',
+  });
+  g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, { ...report, splitRef: otherId });
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  g.records.set(boundaryKey, oldBoundary);
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
+  const other = g.records.get(`ValidationSplit:${otherId}`);
+  for (const patch of [
+    { frozen: false }, { knownAt: undefined }, { knownAt: '2026-09-02T12:00:00.001Z' },
+  ]) {
+    g.records.set(`ValidationSplit:${otherId}`, { ...other, ...patch });
+    assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), false);
+  }
+  // The report split can become available after registration, up to the evaluation timestamp.
+  g.records.set(`ValidationSplit:${otherId}`, { ...other, knownAt: EVAL_BASE });
+  assert.equal(await guards.CanRecordFactorEvaluation(evalSupInput, evalCtx), true);
+  g.records.set(`EvaluationReport:${EVAL_SUP_ID}`, report);
+  g.records.delete(`ValidationSplit:${otherId}`);
   assert.equal(await guards.CanRecordModelFactorConsumption(cLgbm, researchCtx), true);
   assert.equal(await guards.CanRecordModelFactorConsumption(cXstfm, researchCtx), true);
   assert.equal(await guards.CanRecordModelFactorConsumption({ ...cLgbm, consumerId: 'res:model:bad-weights', artifactUri: `data:application/octet-stream;base64,${'A'.repeat(256)}` }, researchCtx), false);
@@ -8947,6 +9153,19 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   assert.equal(revLgbm.direction, 'reverse');
   assert.equal(revLgbm.consumers.length, 1);
   assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].factorVersionId, fvRet4hV1.factorVersionId);
+
+  assert.equal(revLgbm.consumers[0].consumedFactorVersions[0].rustParity, 'unknown');
+  assert.equal(fwdResBase.factors[0].versions[0].productionContractStatus, 'declared');
+  const original = g.records.get(`FactorVersion:${fvRet4hV1.factorVersionId}`);
+  const historical = structuredClone(original.properties);
+  delete historical.productionSchema;
+  const oldMapping = JSON.parse(historical.horizonMappingJson);
+  delete oldMapping.productionContract;
+  historical.horizonMappingJson = JSON.stringify(oldMapping);
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, { ...original, properties: historical });
+  const prior = await queries.QueryFactorAssets({ asOf: AS_OF_BASE, factorVersionId: fvRet4hV1.factorVersionId }, researchCtx);
+  assert.equal(prior.factors[0].versions[0].productionContractStatus, 'unknown');
+  g.records.set(`FactorVersion:${fvRet4hV1.factorVersionId}`, original);
 
   // Inject future Factor + future consumer on existing v1 -> baseline query remains bit-for-bit identical!
   const fFutureOi = buildR28FactorPayload(rawOiXRet, { knownAt: '2026-09-15T00:00:00.000Z' });
@@ -9756,7 +9975,7 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   const makeSeedRecords = () => ({
     [boundaryKey]: boundaryProps,
     [`ValidationSplit:${SPLIT_ID}`]: {
-      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM,
+      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM, frozen: true,
       rangeFrom: '2026-08-01T00:00:00.000Z', rangeTo: '2026-08-29T00:00:00.000Z',
       knownAt: T_KNOWN, createdAt: T_KNOWN,
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
@@ -10058,6 +10277,34 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   assert.deepEqual(latestAB.latestEdgeIds, ['gov:factor-version:pr151_latest_samets:1.0.0-b']);
   assert.deepEqual(latestAB.latestEdgeIds, latestBA.latestEdgeIds, 'Same-timestamp [vA,vB] vs [vB,vA] must converge to identical FactorLatestVersion edge');
   assert.equal(latestAB.queryJson, latestBA.queryJson, 'Same-timestamp [vA,vB] vs [vB,vA] QueryFactorAssets JSON must be bit-for-bit identical');
+});
+
+test('P3 isolated driver submits two internally consistent FactorVersion contracts', async () => {
+  const { runIsolatedP3FactorFactoryContractProof } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
+  const g = mockGraph();
+  const versions = [];
+  const registered = new Error('stop before evaluation ingestion');
+  const client = role => ({
+    async apply(action, input) {
+      const ctx = { ...g.context(role), principal: { role, owner: role } };
+      if (action === 'RegisterFactor' || action === 'RegisterFactorVersion') {
+        assert.equal(await guards['Can' + action](input, ctx), true, input.factorVersionId ?? input.factorId);
+      }
+      await edits[action](input, ctx);
+      if (action === 'RegisterFactorVersion') {
+        versions.push(g.records.get(`FactorVersion:${input.factorVersionId}`).properties);
+        if (versions.length === 2) throw registered;
+      }
+    },
+  });
+  await assert.rejects(runIsolatedP3FactorFactoryContractProof({
+    evaluator: client('independent-evaluator'), research: client('research-agent'),
+  }), error => {
+    if (error !== registered) throw error;
+    return true;
+  });
+  assert.deepEqual(versions.map(v => v.inputColumns), [['premium'], ['funding_bar']]);
+  assert.deepEqual(versions.map(v => JSON.parse(v.horizonMappingJson).lookbackHours[0]), [48, 64]);
 });
 
 test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCandidateAdmission, hard no-auto-promotion, budget caps, monotonic denominator, PIT asOf, and UNMARKED_SQL_FILTER_GUARD zero-taint', async () => {
@@ -10424,6 +10671,21 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     evaluationReport: { type: 'EvaluationReport', id: 'src:eval:p3-sealed-report-secret' },
   }, opCtx), false, 'Marked SEALED_HOLDOUT report rejected by UNMARKED_SQL_FILTER_GUARD');
 
+  const inputKey = `ValidationSplit:${INNER_DEV_SPLIT_ID}`;
+  const factorySplit = g.records.get(inputKey);
+  for (const patch of [{ frozen: false }, { knownAt: undefined }, { knownAt: T_RUN1_START }]) {
+    g.records.set(inputKey, { ...factorySplit, ...patch });
+    assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false);
+  }
+  g.records.set(inputKey, factorySplit);
+  const amended = buildR28BoundaryProjection({
+    boundaryId: boundary.validationSplitProperties.splitId, extraProtectedWindows: [lateFactorWindow],
+    restrictedRefIds: ['src:split:p3-sealed-holdout-secret', 'src:eval:p3-sealed-report-secret'],
+  });
+  const boundaryKey = `ValidationSplit:${boundary.validationSplitProperties.splitId}`;
+  g.records.set(boundaryKey, amended.validationSplitProperties);
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), false);
+  g.records.set(boundaryKey, boundary.validationSplitProperties);
   assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, evalCtx), true);
   await edits.ReviewFactorCandidateAdmission(reviewPassInput, evalCtx);
   assert.equal(g.records.get(`FactorVersion:${fvCandPass.factorVersionId}`).properties.lifecycleState, 'pending_independent_review');
@@ -13836,4 +14098,60 @@ test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 go
       `CanRecordImprovementDecision boundary ${label}`,
     );
   }
+});
+
+test('Historical verification survives a rejected paper recheck, missing references and mismatched observations', async () => {
+  const { handlers } = register();
+  const inspect = handlers.get('InspectResearchDecision');
+  const d = {
+    id: 'dec:old', decisionKind: 'ResearchDecisionLoop', state: 'verified',
+    release: 'f'.repeat(64), observationRef: 'obs:paper',
+  };
+  const o = { decisionId: d.id, id: d.observationRef, mandateRef: 'paper', metrics: { netPnl: 12 } };
+  const run = (decision, observation) => inspect({ decisionId: d.id }, mockGraph({
+    'DecisionLog:dec:old': decision,
+    ...(observation ? { 'DecisionObservation:obs:paper': observation } : {}),
+  }));
+  assert.deepEqual(await run(d, o), {
+    status: 'available', recordedState: 'verified', approvalRelease: d.release, currentVerified: false,
+    feedbackEligible: false, assessment: 'insufficient', reason: 'unlinked_paper_or_trading_pnl_rejected',
+  });
+  assert.equal((await run({ ...d, observationRef: undefined }, o)).reason, 'missing_observation_ref');
+  assert.equal((await run(d)).reason, 'observation_unavailable');
+  assert.equal((await run(d, { ...o, decisionId: 'dec:other' })).reason, 'observation_decision_mismatch');
+  assert.equal((await run(d, { decisionId: d.id, observationDomain: 'research_evaluation' })).reason,
+    'study_linkage_missing_or_mismatch');
+  assert.equal((await inspect({ decisionId: 'missing' }, mockGraph())).status, 'unavailable');
+});
+
+test('Evaluation purpose never derives independence from a conclusion or a role and never reads marked rows', async () => {
+  const inspect = register().handlers.get('InspectEvaluationReport');
+  const info = { dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [], studyRef: 's' };
+  const base = {
+    ...info, reportId: 'e', evaluatorRole: 'independent-evaluator', conclusion: 'meets_objectives',
+    metrics: { grossReturnBps: 500 }, title: 'do not echo',
+  };
+  const run = async (changes = {}, split = {}) => {
+    const g = mockGraph({
+      'EvaluationReport:e': { ...base, ...changes },
+      'ValidationSplit:v': { ...info, splitId: 'v', frozen: true, role: 'validation', ...split },
+    });
+    const result = await inspect({ reportId: 'e' }, g);
+    assert.equal(result.feedbackEligible, false);
+    assert.doesNotMatch(JSON.stringify(result), /500|do not echo|SEALED_HOLDOUT/);
+    assert.deepEqual(g.markedRowsRead, []);
+    return result;
+  };
+  assert.equal((await run()).kind, 'unclassified');
+  assert.equal((await run({ splitRef: 'v' })).kind, 'validation');
+  assert.equal((await run({ splitRef: 'v' }, { studyRef: 't' })).reason, 'split_study_mismatch');
+  assert.equal((await run({ splitRef: 'v' }, { role: 'train', frozen: false })).reason, 'split_not_frozen');
+  assert.equal((await run({ splitRef: 'v' }, { role: 'train' })).kind, 'train');
+  assert.equal((await run({ protocolVersion: 'monday.nba_shock_oag_summary.v1' })).kind, 'diagnostic');
+  const attestation = { programRef: 'p', sealedEvaluationHash: 'a'.repeat(64) };
+  assert.equal((await run(attestation)).kind, 'sealed_attestation');
+  assert.equal((await run({ ...attestation, evaluatorRole: 'research-agent' })).kind, 'unclassified');
+  assert.equal((await run({ ...attestation, splitRef: 'v' })).kind, 'unclassified');
+  assert.equal((await run({ markings: ['SEALED_HOLDOUT'] })).status, 'unavailable');
+  assert.equal((await run({ splitRef: 'v' }, { markings: ['FOLD_VALIDATION'] })).reason, 'split_unavailable');
 });
