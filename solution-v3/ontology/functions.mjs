@@ -1,3 +1,4 @@
+import { walletGuard, walletEdit } from './wallets.mjs';
 // MondayV3 (v3.1.0) FunctionTypes:
 // 1. Declarative DataFusion `ontology_sql` analytics Functions (version 2.0.0, quoted identifiers)
 // 2. Brain -> Rust Compiler (`CompileMandateToRustBundle`), Multi-Paradigm Risk Aggregator (`AggregatePortfolioRiskSurface`),
@@ -899,6 +900,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
 ];
 
 export const GUARD_FUNCTIONS = [
+  walletGuard,
   ...replayGuards,
   {
     apiName: 'CanCreateGovernanceRecord',
@@ -1753,6 +1755,7 @@ export const GUARD_FUNCTIONS = [
 ];
 
 export const EDIT_FUNCTIONS = [
+  walletEdit,
   ...replayEdits,
   {
     apiName: 'CreateStudy',

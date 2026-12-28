@@ -26,7 +26,7 @@
       "markings": [],
       "actions": [
         "CreateStudy", "UpdateStudyPlan", "AdvanceStudyState", "RequestCexReplay", "RecordCexReplayResult", "RegisterValidationSplit", "RegisterPlaybookProgram",
-        "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption", "RecordFactorFactoryRun",
+        "RegisterWalletProfiles", "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption", "RecordFactorFactoryRun",
         "CreateLearningDirective", "RecordHistoricalBackfillReceipt", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },

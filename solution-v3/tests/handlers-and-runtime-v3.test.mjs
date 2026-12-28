@@ -12498,3 +12498,52 @@ pq.write_table(pa.Table.from_pylist([
     rmSync(retryTmpDir, { recursive: true, force: true });
   }
 });
+
+test('RegisterWalletProfiles validates inputs, grants and immutable snapshot evidence', async () => {
+  const g = mockGraph();
+  const context = g.context('research-agent');
+  const sample = {
+    chain: 'sol', wallet: '1'.repeat(32), risk: false, pnl7d: 0, pnl30d: -3, pnlAll: 9,
+    buy30d: 33, sell30d: 32, pairs: 10, medianSeconds: 60.5, behavior: 'near_60s',
+  };
+  const input = {
+    snapshotId: 'batch-1', classification: 'observed', title: 'Wallet observations',
+    knownAt: '2026-12-28T01:00:00.000Z', evidenceUri: 'gs://example/study/manifest.json',
+    evidenceSha256: SHA_A, profiles: [sample],
+  };
+  const permitted = (patch, ctx = context) => guards.CanRegisterWalletProfiles({ ...input, ...patch }, ctx);
+  assert.equal(await permitted({}), true);
+  assert.equal(await permitted({}, g.context('independent-evaluator')), false);
+  assert.equal(await permitted({}, { ...context, scenarioEvaluation: true }), false);
+  const objects = { model, access: { allows: () => false } };
+  assert.equal(await permitted({}, { ...context, objects }), false);
+  for (const patch of [
+    { snapshotId: 'wrong:id' }, { title: '  ' }, { classification: 'invalid value' },
+    { knownAt: '2026-02-31T00:00:00.000Z' }, { evidenceSha256: 'abc' },
+    { evidenceUri: 'https://example.test/manifest?sig=forbidden' },
+    { profiles: [] }, { profiles: [sample, sample] },
+    { profiles: Array.from({ length: 101 }, (_, i) => ({ chain: 'bsc', wallet: '0x' + i.toString(16).padStart(40, '0'), risk: true })) },
+  ]) assert.equal(await permitted(patch), false);
+  for (const patch of [
+    { wallet: 'invalid' }, { chain: 'bsc' }, { risk: 0 }, { pairs: 0 }, { pairs: 1.5 },
+    { buy30d: -1 }, { medianSeconds: -1 }, { pnl7d: Infinity }, { behavior: '   ' },
+  ]) assert.equal(await permitted({ profiles: [{ ...sample, ...patch }] }), false);
+  const cohort = await edits.RegisterWalletProfiles(input, context);
+  await edits.RegisterWalletProfiles(input, context);
+  assert.equal(g.records.size, 2);
+  assert.deepEqual(g.createdLinks, [{
+    type: 'WalletProfileCohort', from: { type: 'WalletProfile', id: 'gov:wallet:batch-1:sol:' + sample.wallet }, to: cohort,
+  }]);
+  const bsc = { chain: 'bsc', wallet: '0x' + 'b'.repeat(40), risk: true };
+  for (const patch of [
+    { title: 'changed' }, { classification: 'changed' },
+    { profiles: [bsc, { ...sample, pnlAll: 17 }] },
+    { profiles: [bsc], classification: 'other', evidenceSha256: SHA_B },
+  ]) await assert.rejects(edits.RegisterWalletProfiles({ ...input, ...patch }, context), /immutable/);
+  assert.equal(g.records.size, 2);
+  await edits.RegisterWalletProfiles({ ...input, profiles: [bsc] }, context);
+  assert.equal(g.records.size, 3);
+  assert.equal(g.createdLinks.length, 2);
+  await edits.RegisterWalletProfiles({ ...input, snapshotId: 'batch-2', evidenceSha256: SHA_B }, context);
+  assert.equal(g.records.size, 5);
+});

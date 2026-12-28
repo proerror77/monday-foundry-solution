@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.14.0",
+  "version": "3.15.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -913,6 +913,49 @@
       "actions": [
         "AdvanceOperationalReview"
       ]
+    },
+    {
+      "type": "WalletCohort",
+      "title": "钱包筛选分组",
+      "properties": [
+        "snapshotId",
+        "cohortClass",
+        "knownAt",
+        "evidenceUri",
+        "evidenceSha256",
+        "sourceSystem"
+      ],
+      "links": [
+        "members"
+      ],
+      "actions": []
+    },
+    {
+      "type": "WalletProfile",
+      "title": "钱包研究画像",
+      "properties": [
+        "chain",
+        "wallet",
+        "snapshotId",
+        "cohortClass",
+        "risk",
+        "pnl7d",
+        "pnl30d",
+        "pnlAll",
+        "buy30d",
+        "sell30d",
+        "pairs",
+        "medianSeconds",
+        "behavior",
+        "knownAt",
+        "evidenceUri",
+        "evidenceSha256",
+        "sourceSystem"
+      ],
+      "links": [
+        "cohort"
+      ],
+      "actions": []
     },
     {
       "type": "Study",

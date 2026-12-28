@@ -330,7 +330,20 @@ export function buildV3OperationsSpec() {
       actions: ['AdvanceOperationalReview'],
     },
 
-    // Domain 6: Research (7)
+    // Domain 6: Research
+    {
+      type: 'WalletCohort',
+      title: '钱包筛选分组',
+      properties: ['snapshotId', 'cohortClass', 'knownAt', 'evidenceUri', 'evidenceSha256', 'sourceSystem'],
+      links: ['members'], actions: [],
+    },
+    {
+      type: 'WalletProfile',
+      title: '钱包研究画像',
+      properties: ['chain', 'wallet', 'snapshotId', 'cohortClass', 'risk', 'pnl7d', 'pnl30d', 'pnlAll',
+        'buy30d', 'sell30d', 'pairs', 'medianSeconds', 'behavior', 'knownAt', 'evidenceUri', 'evidenceSha256', 'sourceSystem'],
+      links: ['cohort'], actions: [],
+    },
     {
       type: 'Study',
       title: '投研课题与多云训练视图',
@@ -837,7 +850,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.14.0',
+    version: '3.15.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

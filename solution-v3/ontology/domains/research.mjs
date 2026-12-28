@@ -1,3 +1,4 @@
+import { walletEntities } from '../wallets.mjs';
 // 域 6：投研进化、盲测门禁与决策记忆域（7 个核心对象）
 // 数据管道与文件版本全部归位 Foundry 原生 Resources（InputSnapshot / Pipeline / Colab & ACK TrainingRun / ModelArtifact）；
 // 本体层只保留高价值投研课题、外部历史市场数据源目录与受控回补血缘凭证、SEALED_HOLDOUT 机密盲测切分、独立评估报告与四眼审批决策记忆闭环。
@@ -73,6 +74,7 @@ export const researchDomain = domain(
   '投研盲测与决策记忆',
   '调度 Colab GPU / 阿里云 ACK 的后置研究课题、原生 SEALED_HOLDOUT 盲测隔离、独立评估报告（产出 sealedEvaluationHash）及四眼审批决策记忆闭环',
   [
+    ...walletEntities,
     entity('Study', '投研课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources，支持统一编号、分阶段推进、思维分叉谱系与事前方案预算门禁）', {
       id: 'studyId',
       parentStudyRef: ref('Study', 'childStudies', '父级研究课题或思维分叉源课题（按课题树有界收敛）', 'StudyParentStudy', ui('父课题/分叉源', '关联关系')),

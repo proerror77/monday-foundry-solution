@@ -17,6 +17,7 @@ import {
   normalizeAdmissionOutcomeToLifecycleState,
 } from './factor-assets-validator.mjs';
 import {
+  canonicalJsonBoundary,
   sha256HexBoundary,
   resolveHistoricalCatalogSnapshotByDigest,
   resolveQuoteAwareHistoricalCoin,
@@ -383,6 +384,44 @@ export function createEdits({ domainRelations }) {
   }
 
   const editHandlers = {
+    RegisterWalletProfiles({ snapshotId, classification, knownAt, title, evidenceUri, evidenceSha256, profiles }, context) {
+      const cohortId = 'gov:cohort:' + snapshotId + ':' + classification;
+      const cohort = { type: 'WalletCohort', id: cohortId };
+      const common = { snapshotId, cohortClass: classification, knownAt, evidenceUri, evidenceSha256, sourceSystem: 'GMGN' };
+      return context.edit(cohort, async graph => {
+        // A snapshot binds one manifest, including across disjoint classification batches.
+        const prior = (await graph.query({ type: 'WalletCohort', where: { snapshotId }, limit: 1 })).items[0]?.properties;
+        if (prior && (prior.evidenceUri !== evidenceUri || prior.evidenceSha256 !== evidenceSha256 || prior.knownAt !== knownAt)) {
+          throw new Error('Wallet snapshot evidence is immutable');
+        }
+        const entries = [[cohort, { ...common, cohortId, title }]];
+        for (const row of profiles) {
+          const profileId = 'gov:wallet:' + snapshotId + ':' + row.chain + ':' + row.wallet;
+          entries.push([{ type: 'WalletProfile', id: profileId }, {
+            ...row, ...common, profileId, title: row.chain + ':' + row.wallet, cohortRef: cohortId,
+          }]);
+        }
+        const pending = [];
+        for (const [ref, properties] of entries) {
+          let current;
+          try {
+            current = await graph.read(ref);
+          } catch (error) {
+            if (error.code !== 'NOT_FOUND' && error.status !== 404) throw error;
+            pending.push([ref, properties]);
+            continue;
+          }
+          if (canonicalJsonBoundary(current.properties) !== canonicalJsonBoundary(properties)) {
+            throw new Error('Wallet profile and cohort facts are immutable');
+          }
+        }
+        for (const [ref, properties] of pending) {
+          await graph.create(ref, properties);
+          if (ref.type === 'WalletProfile') await graph.link({ type: 'WalletProfileCohort', from: ref, to: cohort });
+        }
+      });
+    },
+
     CreateStudy({
       studyId, title, owner, parentStudyRef, studySlug, stageKey, branchRole,
       paradigm, hypothesisAxis, researchAllocationMode,

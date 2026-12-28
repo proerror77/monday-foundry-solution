@@ -1,3 +1,4 @@
+import { walletAction } from './wallets.mjs';
 // MondayV3 (v3.1.0) ActionTypes:
 // - Platform Scenario review & atomic merge actions (`scenarioReviewDefinitions`)
 // - Declarative `applyScenario` merge actions (Mandate & RiskPolicy counterfactual trials)
@@ -55,6 +56,7 @@ const mandateTransitionAction = (apiName, description, toStates, extraProps = {}
 export const V3_ACTIONS = [
   // 1. Platform Scenario review & atomic merge actions (5)
   ...scenarioReviewDefinitions,
+  walletAction,
   ...replayActions,
 
   // 2. Domain `applyScenario` declarative merge actions (all enforce four-eyes Scenario approval!)

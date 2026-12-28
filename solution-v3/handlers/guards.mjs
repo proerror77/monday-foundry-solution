@@ -996,6 +996,39 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
     },
 
+    CanRegisterWalletProfiles(input, { principal, objects, scenarioEvaluation } = {}) {
+      if (scenarioEvaluation || objects?.model?.scenario || !isAuthorizedP3ActionGuardPrincipal(
+        principal, objects, new Set(['operator', 'research-agent']), 'RegisterWalletProfiles',
+      )) return false;
+      const { snapshotId, classification, knownAt, title, evidenceUri, evidenceSha256, profiles } = input;
+      if (![snapshotId, classification].every(s => typeof s === 'string' && /^[a-z0-9_-]{1,48}$/.test(s))
+          || typeof title !== 'string' || !title.trim() || title.length > 4000
+          || !isValidStrictIsoUtcGuard(knownAt) || new Date(knownAt).toISOString() !== knownAt
+          || typeof evidenceSha256 !== 'string' || !SHA256_RE.test(evidenceSha256)
+          || typeof evidenceUri !== 'string' || evidenceUri.length > 4000
+          || !/^(?:(?:gs|https):\/\/[a-zA-Z0-9.-]+|file:\/\/)\/[a-zA-Z0-9._:/-]+$/.test(evidenceUri)
+          || evidenceUri.split('/').includes('..')
+          || !Array.isArray(profiles) || !profiles.length || profiles.length > 100) return false;
+      const keys = new Set();
+      for (const row of profiles) {
+        if (!row || typeof row.wallet !== 'string' || typeof row.risk !== 'boolean') return false;
+        if (row.chain === 'sol' ? !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.wallet)
+          : row.chain !== 'bsc' || !/^0x[a-f0-9]{40}$/.test(row.wallet)) return false;
+        const id = row.chain + ':' + row.wallet;
+        if (keys.has(id)) return false;
+        keys.add(id);
+        for (const field of ['buy30d', 'sell30d', 'pairs']) {
+          if (field in row && (!Number.isSafeInteger(row[field]) || row[field] < 0)) return false;
+        }
+        for (const field of ['pnlAll', 'pnl30d', 'pnl7d']) {
+          if (field in row && !Number.isFinite(row[field])) return false;
+        }
+        if ('medianSeconds' in row && (!(row.pairs > 0) || !Number.isFinite(row.medianSeconds) || row.medianSeconds < 0)) return false;
+        if ('behavior' in row && (typeof row.behavior !== 'string' || !row.behavior.trim() || row.behavior.length > 200)) return false;
+      }
+      return true;
+    },
+
     async CanCreateStudy(
       { studyId, parentStudyRef, paradigm, hypothesisAxis, researchAllocationMode, budgetCapJson, knownAt },
       { objects } = {},

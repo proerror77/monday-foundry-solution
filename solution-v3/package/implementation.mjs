@@ -569,6 +569,16 @@ const V3_DOMAIN_RELATIONS = [
   },
   {
     "domain": "Research",
+    "type": "WalletProfile",
+    "key": "cohortRef",
+    "link": "WalletProfileCohort",
+    "name": "cohort",
+    "to": "WalletCohort",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
     "type": "Study",
     "key": "parentStudyRef",
     "link": "StudyParentStudy",
@@ -4519,6 +4529,39 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
       if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
       return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
+    },
+
+    CanRegisterWalletProfiles(input, { principal, objects, scenarioEvaluation } = {}) {
+      if (scenarioEvaluation || objects?.model?.scenario || !isAuthorizedP3ActionGuardPrincipal(
+        principal, objects, new Set(['operator', 'research-agent']), 'RegisterWalletProfiles',
+      )) return false;
+      const { snapshotId, classification, knownAt, title, evidenceUri, evidenceSha256, profiles } = input;
+      if (![snapshotId, classification].every(s => typeof s === 'string' && /^[a-z0-9_-]{1,48}$/.test(s))
+          || typeof title !== 'string' || !title.trim() || title.length > 4000
+          || !isValidStrictIsoUtcGuard(knownAt) || new Date(knownAt).toISOString() !== knownAt
+          || typeof evidenceSha256 !== 'string' || !SHA256_RE.test(evidenceSha256)
+          || typeof evidenceUri !== 'string' || evidenceUri.length > 4000
+          || !/^(?:(?:gs|https):\/\/[a-zA-Z0-9.-]+|file:\/\/)\/[a-zA-Z0-9._:/-]+$/.test(evidenceUri)
+          || evidenceUri.split('/').includes('..')
+          || !Array.isArray(profiles) || !profiles.length || profiles.length > 100) return false;
+      const keys = new Set();
+      for (const row of profiles) {
+        if (!row || typeof row.wallet !== 'string' || typeof row.risk !== 'boolean') return false;
+        if (row.chain === 'sol' ? !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.wallet)
+          : row.chain !== 'bsc' || !/^0x[a-f0-9]{40}$/.test(row.wallet)) return false;
+        const id = row.chain + ':' + row.wallet;
+        if (keys.has(id)) return false;
+        keys.add(id);
+        for (const field of ['buy30d', 'sell30d', 'pairs']) {
+          if (field in row && (!Number.isSafeInteger(row[field]) || row[field] < 0)) return false;
+        }
+        for (const field of ['pnlAll', 'pnl30d', 'pnl7d']) {
+          if (field in row && !Number.isFinite(row[field])) return false;
+        }
+        if ('medianSeconds' in row && (!(row.pairs > 0) || !Number.isFinite(row.medianSeconds) || row.medianSeconds < 0)) return false;
+        if ('behavior' in row && (typeof row.behavior !== 'string' || !row.behavior.trim() || row.behavior.length > 200)) return false;
+      }
+      return true;
     },
 
     async CanCreateStudy(
@@ -17963,6 +18006,44 @@ function createEdits({ domainRelations }) {
   }
 
   const editHandlers = {
+    RegisterWalletProfiles({ snapshotId, classification, knownAt, title, evidenceUri, evidenceSha256, profiles }, context) {
+      const cohortId = 'gov:cohort:' + snapshotId + ':' + classification;
+      const cohort = { type: 'WalletCohort', id: cohortId };
+      const common = { snapshotId, cohortClass: classification, knownAt, evidenceUri, evidenceSha256, sourceSystem: 'GMGN' };
+      return context.edit(cohort, async graph => {
+        // A snapshot binds one manifest, including across disjoint classification batches.
+        const prior = (await graph.query({ type: 'WalletCohort', where: { snapshotId }, limit: 1 })).items[0]?.properties;
+        if (prior && (prior.evidenceUri !== evidenceUri || prior.evidenceSha256 !== evidenceSha256 || prior.knownAt !== knownAt)) {
+          throw new Error('Wallet snapshot evidence is immutable');
+        }
+        const entries = [[cohort, { ...common, cohortId, title }]];
+        for (const row of profiles) {
+          const profileId = 'gov:wallet:' + snapshotId + ':' + row.chain + ':' + row.wallet;
+          entries.push([{ type: 'WalletProfile', id: profileId }, {
+            ...row, ...common, profileId, title: row.chain + ':' + row.wallet, cohortRef: cohortId,
+          }]);
+        }
+        const pending = [];
+        for (const [ref, properties] of entries) {
+          let current;
+          try {
+            current = await graph.read(ref);
+          } catch (error) {
+            if (error.code !== 'NOT_FOUND' && error.status !== 404) throw error;
+            pending.push([ref, properties]);
+            continue;
+          }
+          if (canonicalJsonBoundary(current.properties) !== canonicalJsonBoundary(properties)) {
+            throw new Error('Wallet profile and cohort facts are immutable');
+          }
+        }
+        for (const [ref, properties] of pending) {
+          await graph.create(ref, properties);
+          if (ref.type === 'WalletProfile') await graph.link({ type: 'WalletProfileCohort', from: ref, to: cohort });
+        }
+      });
+    },
+
     CreateStudy({
       studyId, title, owner, parentStudyRef, studySlug, stageKey, branchRole,
       paradigm, hypothesisAxis, researchAllocationMode,

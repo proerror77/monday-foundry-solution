@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.14.0",
-  "digest": "5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9",
+  "version": "3.15.0",
+  "digest": "1845b10550e35fbd1ea93748c616babf3f7b43985e7ed8109a05ef275340aed5",
   "document": {
     "id": "MondayV3",
-    "version": "3.14.0",
+    "version": "3.15.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1887,6 +1887,8 @@
         "displayName": "投研盲测与决策记忆",
         "description": "调度 Colab GPU / 阿里云 ACK 的后置研究课题、原生 SEALED_HOLDOUT 盲测隔离、独立评估报告（产出 sealedEvaluationHash）及四眼审批决策记忆闭环",
         "objectTypes": [
+          "WalletCohort",
+          "WalletProfile",
           "Study",
           "HistoricalDataSource",
           "ValidationSplit",
@@ -2037,6 +2039,8 @@
         "apiName": "ResearchAgent",
         "terms": [
           "study",
+          "wallet",
+          "cohort",
           "replay",
           "backtest",
           "research",
@@ -2068,6 +2072,8 @@
         ],
         "objects": [
           "Study",
+          "WalletProfile",
+          "WalletCohort",
           "HistoricalDataSource",
           "ValidationSplit",
           "PlaybookProgram",
@@ -2098,6 +2104,7 @@
           "RecordCexReplayResult",
           "RegisterValidationSplit",
           "RegisterPlaybookProgram",
+          "RegisterWalletProfiles",
           "RegisterFactor",
           "RegisterFactorVersion",
           "RecordModelFactorConsumption",
@@ -9137,6 +9144,422 @@
           "Risk"
         ],
         "interfaces": {}
+      },
+      {
+        "apiName": "WalletCohort",
+        "displayName": "钱包分组",
+        "description": "同一不可变快照内按筛选结果划分的钱包集合",
+        "primaryKey": "cohortId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "cohortId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "snapshotId": {
+            "description": "不可变研究快照编号",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "快照编号",
+              "group": "研究快照"
+            }
+          },
+          "cohortClass": {
+            "description": "该快照内唯一的筛选分类",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "分类",
+              "group": "研究快照"
+            }
+          },
+          "evidenceUri": {
+            "description": "原始数据和筛选规则的证据引用",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "renderHints": {
+              "label": "证据地址",
+              "group": "研究快照"
+            }
+          },
+          "evidenceSha256": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "evidenceDigest",
+            "renderHints": {
+              "label": "证据摘要",
+              "group": "研究快照"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "研究快照"
+            }
+          },
+          "sourceSystem": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "sourceSystem",
+            "renderHints": {
+              "label": "数据来源",
+              "group": "研究快照"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "evidenceSha256",
+              "knownAt": "knownAt",
+              "sourceSystem": "sourceSystem"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "WalletProfile",
+        "displayName": "钱包画像",
+        "description": "按链、地址和快照唯一标识的描述性钱包研究摘要",
+        "primaryKey": "profileId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "profileId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "snapshotId": {
+            "description": "不可变研究快照编号",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "快照编号",
+              "group": "研究快照"
+            }
+          },
+          "cohortClass": {
+            "description": "该快照内唯一的筛选分类",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "分类",
+              "group": "研究快照"
+            }
+          },
+          "evidenceUri": {
+            "description": "原始数据和筛选规则的证据引用",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "renderHints": {
+              "label": "证据地址",
+              "group": "研究快照"
+            }
+          },
+          "evidenceSha256": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "evidenceDigest",
+            "renderHints": {
+              "label": "证据摘要",
+              "group": "研究快照"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "研究快照"
+            }
+          },
+          "sourceSystem": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "sourceSystem",
+            "renderHints": {
+              "label": "数据来源",
+              "group": "研究快照"
+            }
+          },
+          "chain": {
+            "description": "区块链",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sol",
+                "bsc"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "链",
+              "group": "钱包"
+            }
+          },
+          "wallet": {
+            "description": "链上公开地址",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "钱包地址",
+              "group": "钱包"
+            }
+          },
+          "risk": {
+            "description": "筛查时是否命中风险标签",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "命中风险标签",
+              "group": "筛选"
+            }
+          },
+          "pnl7d": {
+            "description": "近七天已实现盈亏（美元）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "近七天盈亏",
+              "group": "筛选"
+            }
+          },
+          "pnl30d": {
+            "description": "近三十天已实现盈亏（美元）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "近三十天盈亏",
+              "group": "筛选"
+            }
+          },
+          "pnlAll": {
+            "description": "可见历史已实现盈亏（美元）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "历史盈亏",
+              "group": "筛选"
+            }
+          },
+          "buy30d": {
+            "description": "近三十天买入次数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "买入次数",
+              "group": "筛选"
+            }
+          },
+          "sell30d": {
+            "description": "近三十天卖出次数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "卖出次数",
+              "group": "筛选"
+            }
+          },
+          "pairs": {
+            "description": "样本内可核对的完整买卖对数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "完整买卖对数",
+              "group": "行为样本"
+            }
+          },
+          "medianSeconds": {
+            "description": "样本持仓时长中位数（秒）",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "持仓中位秒数",
+              "group": "行为样本"
+            }
+          },
+          "behavior": {
+            "description": "样本行为标签，不代表可复制的收益",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "行为分类",
+              "group": "行为样本"
+            }
+          },
+          "cohortRef": {
+            "description": "研究快照内唯一的钱包分组",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "cohort",
+              "targetType": "WalletCohort",
+              "cardinality": "one",
+              "backingLink": "WalletProfileCohort",
+              "label": "所属分组",
+              "group": "研究快照"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "evidenceSha256",
+              "knownAt": "knownAt",
+              "sourceSystem": "sourceSystem"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
       },
       {
         "apiName": "Study",
@@ -17373,6 +17796,20 @@
         }
       },
       {
+        "apiName": "WalletProfileCohort",
+        "description": "研究快照内唯一的钱包分组",
+        "from": {
+          "type": "WalletProfile",
+          "name": "cohort",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "WalletCohort",
+          "name": "members",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "StudyParentStudy",
         "description": "父级研究课题或思维分叉源课题（按课题树有界收敛）",
         "from": {
@@ -20630,6 +21067,130 @@
         }
       },
       {
+        "apiName": "CanRegisterWalletProfiles",
+        "description": "检查钱包快照的写入权限、地址、证据和行为摘要",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "snapshotId",
+            "classification",
+            "title",
+            "knownAt",
+            "evidenceUri",
+            "evidenceSha256",
+            "profiles"
+          ],
+          "properties": {
+            "snapshotId": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "classification": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "evidenceSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "profiles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "chain",
+                  "wallet",
+                  "risk"
+                ],
+                "properties": {
+                  "chain": {
+                    "type": "string",
+                    "enum": [
+                      "sol",
+                      "bsc"
+                    ]
+                  },
+                  "wallet": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "risk": {
+                    "type": "boolean"
+                  },
+                  "pnl7d": {
+                    "type": "number"
+                  },
+                  "pnl30d": {
+                    "type": "number"
+                  },
+                  "pnlAll": {
+                    "type": "number"
+                  },
+                  "buy30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sell30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pairs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "medianSeconds": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "behavior": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "WalletProfile",
+            "WalletCohort"
+          ],
+          "linkTypes": [
+            "WalletProfileCohort"
+          ]
+        }
+      },
+      {
         "apiName": "CanRequestCexReplay",
         "description": "校验是否允许在课题审批前冻结一份 Bybit 或 Binance 合约离线回测请求",
         "parameters": {
@@ -23814,6 +24375,142 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterWalletProfiles",
+        "description": "登记同一研究快照的一个分组及最多一百个钱包画像，原样重放不产生修订",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "snapshotId",
+            "classification",
+            "title",
+            "knownAt",
+            "evidenceUri",
+            "evidenceSha256",
+            "profiles"
+          ],
+          "properties": {
+            "snapshotId": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "classification": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "evidenceSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "profiles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "chain",
+                  "wallet",
+                  "risk"
+                ],
+                "properties": {
+                  "chain": {
+                    "type": "string",
+                    "enum": [
+                      "sol",
+                      "bsc"
+                    ]
+                  },
+                  "wallet": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "risk": {
+                    "type": "boolean"
+                  },
+                  "pnl7d": {
+                    "type": "number"
+                  },
+                  "pnl30d": {
+                    "type": "number"
+                  },
+                  "pnlAll": {
+                    "type": "number"
+                  },
+                  "buy30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sell30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pairs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "medianSeconds": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "behavior": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "WalletCohort"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "WalletProfile",
+            "WalletCohort"
+          ],
+          "linkTypes": [
+            "WalletProfileCohort"
           ]
         }
       },
@@ -28914,6 +29611,149 @@
             "parameter": "id"
           }
         }
+      },
+      {
+        "apiName": "RegisterWalletProfiles",
+        "description": "登记同一研究快照的一个分组及最多一百个钱包画像，原样重放不产生修订",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "snapshotId",
+            "classification",
+            "title",
+            "knownAt",
+            "evidenceUri",
+            "evidenceSha256",
+            "profiles"
+          ],
+          "properties": {
+            "snapshotId": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "classification": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,48}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "evidenceSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "profiles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "chain",
+                  "wallet",
+                  "risk"
+                ],
+                "properties": {
+                  "chain": {
+                    "type": "string",
+                    "enum": [
+                      "sol",
+                      "bsc"
+                    ]
+                  },
+                  "wallet": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "risk": {
+                    "type": "boolean"
+                  },
+                  "pnl7d": {
+                    "type": "number"
+                  },
+                  "pnl30d": {
+                    "type": "number"
+                  },
+                  "pnlAll": {
+                    "type": "number"
+                  },
+                  "buy30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sell30d": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pairs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "medianSeconds": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "behavior": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterWalletProfiles",
+            "arguments": {
+              "snapshotId": {
+                "parameter": "snapshotId"
+              },
+              "classification": {
+                "parameter": "classification"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              },
+              "evidenceUri": {
+                "parameter": "evidenceUri"
+              },
+              "evidenceSha256": {
+                "parameter": "evidenceSha256"
+              },
+              "profiles": {
+                "parameter": "profiles"
+              }
+            },
+            "message": "请核对研究权限、证据摘要、钱包地址和样本指标。"
+          }
+        ],
+        "function": "RegisterWalletProfiles"
       },
       {
         "apiName": "RequestCexReplay",

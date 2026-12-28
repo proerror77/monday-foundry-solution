@@ -1,8 +1,16 @@
 # MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`, package version `3.14.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+`MondayV3` (`solution-v3/`, package version `3.15.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
 Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
 Release `3.13.0` integrates the multi-agent Research Lab workflow natively into `MondayV3` without adding redundant object types: unified `Study` path/branch lineage (`studySlug`, `stageKey`, `branchRole`, `StudyParentStudy`), falsifiable plan/budget gates (`UpdateStudyPlan`, four-eyes `ApplyStudyPlanScenario`), `[P0]/[P1]/[P2]` `OperationalReview` research queues blocking `AdvanceStudyState`, the `ReviewBlockedStudy` Automate convergence rule, and the PIT-safe `QueryResearchLabIndex` read model.
+
+Release `3.15.0` adds wallet research snapshots.
+A content-addressed GMGN research archive is the source of truth.
+`RegisterWalletProfiles` writes each `WalletProfile` and its `WalletCohort` together.
+Research agents and Workbench can navigate `WalletProfileCohort` in both directions.
+Each profile belongs to one cohort per snapshot. Submit one class per batch, up to 100 profiles.
+Replaying identical inputs preserves revisions. Corrections require a new snapshot ID.
+Keep raw trades outside the Ontology. Observed holding times do not establish executable returns.
 
 Release `3.14.0` adds [offline CEX replay](cex-replay.md) to `Study`.
 `RequestCexReplay` freezes inputs before independent approval.

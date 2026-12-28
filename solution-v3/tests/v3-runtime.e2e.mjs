@@ -69,6 +69,29 @@ after(() => {
   rmSync(backups, { recursive: true, force: true });
 });
 
+test('Wallet snapshots enforce write permissions, atomic batches and both directions of cohort membership', { timeout: 120_000 }, async () => {
+  const profiles = Array.from({ length: 100 }, (_, i) => ({
+    chain: 'bsc', wallet: '0x' + (i + 1).toString(16).padStart(40, '0'), risk: false,
+    pnlAll: i - 10, pairs: 3, medianSeconds: 60.5,
+  }));
+  const input = {
+    snapshotId: 'e2e', classification: 'observed', title: 'Synthetic test', knownAt: AT,
+    evidenceUri: 'gs://example/research/e2e.json', evidenceSha256: SHA_CODE, profiles,
+  };
+  const cohort = { type: 'WalletCohort', id: 'gov:cohort:e2e:observed' };
+  await assert.rejects(evaluator.apply('RegisterWalletProfiles', input), /403|PermissionDenied|FORBIDDEN/);
+  await research.apply('RegisterWalletProfiles', input);
+  await operator.apply('RegisterWalletProfiles', input);
+  const members = await operator.linked(cohort, 'members', 'WalletProfile');
+  assert.equal(members.length, 100);
+  assert.ok(members.every(row => row.revision === 1 && row.properties.cohortRef === cohort.id));
+  const groups = await research.linked(members[0].ref, 'cohort', 'WalletCohort');
+  assert.deepEqual(groups.map(row => row.ref.id), [cohort.id]);
+  assert.equal(groups[0].revision, 1);
+  await assert.rejects(operator.apply('RegisterWalletProfiles', { ...input, classification: 'changed' }));
+  assert.equal((await operator.query({ type: 'WalletCohort', where: { snapshotId: 'e2e' } })).items.length, 1);
+});
+
 test('MondayV3 live declarative Actions, classificationProperty MAC isolation, submission guards, Machinery ProcessLog & real ontology_sql', { timeout: 180_000 }, async () => {
   // 1. Declarative CreateLearningDirective: one unmarked active directive + one SEALED_HOLDOUT directive.
   await operator.apply('CreateLearningDirective', {
@@ -399,13 +422,13 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.14.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.15.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 32);
+    assert.equal(applied.manifest.operations.objectViews.saved, 34);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -440,7 +463,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 32);
+    assert.equal(rerun.operations.objectViews.unchanged, 34);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -3209,7 +3232,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.14.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.15.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3218,7 +3241,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.14.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.15.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');

@@ -34,8 +34,8 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'ResearchAgent',
-    terms: ['study', 'replay', 'backtest', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'polymarket', 'sii', 'pmxt', 'telonex', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
-    objects: ['Study', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    terms: ['study', 'wallet', 'cohort', 'replay', 'backtest', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'polymarket', 'sii', 'pmxt', 'telonex', 'brier', 'negrisk', 'maker', 'pit', 'nba', 'factor', 'lineage', 'factory', 'dedup', 'alphapilot', 'backfill', 'datasource'],
+    objects: ['Study', 'WalletProfile', 'WalletCohort', 'HistoricalDataSource', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'FactorFactoryRun', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
       'InspectHoldoutWindow', 'InspectCexReplay', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
@@ -47,7 +47,7 @@ export const V3_AGENT_PROFILES = [
     ],
     actions: [
       'CreateStudy', 'UpdateStudyPlan', 'AdvanceStudyState', 'RequestCexReplay', 'RecordCexReplayResult', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
-      'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
+      'RegisterWalletProfiles', 'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption', 'RecordFactorFactoryRun',
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
     instructions: [

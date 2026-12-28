@@ -41,9 +41,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.14.0 compiles cleanly with 32 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.15.0 compiles cleanly with 34 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.14.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.15.0']);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
 
@@ -59,9 +59,9 @@ test('MondayV3 3.14.0 compiles cleanly with 32 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 32 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 38 total objectTypes
-  assert.equal(model.document.objectTypes.length, 38);
-  assert.equal(model.document.linkTypes.length, 89, 'MondayV3 must have exactly 89 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
+  // 34 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 40 total objectTypes
+  assert.equal(model.document.objectTypes.length, 40);
+  assert.equal(model.document.linkTypes.length, 90, 'MondayV3 must have exactly 90 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
   assert.ok(model.links.has('StudyParentStudy'));
   assert.equal(model.links.get('StudyParentStudy')?.from.cardinality, 'one', 'StudyParentStudy must stay bounded one-parent per Study');
   assert.ok(model.objects.has('HistoricalDataSource'));
@@ -289,8 +289,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 32 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 32);
+  // Every ObjectView validates against objectViewSchema, covers all 34 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 34);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -542,7 +542,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 32);
+  assert.equal(coreBusinessTypes.length, 34);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1295,8 +1295,8 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
 });
 
 test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog schema & agent bindings', () => {
-  // 32 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 38
-  assert.equal(model.document.objectTypes.length, 38);
+  // 34 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 40
+  assert.equal(model.document.objectTypes.length, 40);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
