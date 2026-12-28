@@ -2312,3 +2312,97 @@ test('ARCHITECTURE.md and README.md link directly to contracts and research-pipe
     assert.ok(readme.includes(link), `README.md must link to ${link}`);
   }
 });
+
+test('contracts/monday-execution-receipt.v2.schema.json validates v2 PersistedExecutionReceipt with bound requestedDeployment', () => {
+  const receiptV2 = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-execution-receipt.v2.schema.json'), 'utf8'));
+  assertOnlySupportedKeywords(receiptV2);
+  assert.equal(receiptV2.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.equal(receiptV2.$defs.persistedExecutionReceipt.properties.schemaVersion.const, 'monday-execution-receipt/v2');
+
+  const digest = 'a'.repeat(64);
+  const codeDigest = 'b'.repeat(64);
+  const configDigest = 'c'.repeat(64);
+  const modelDigest = 'd'.repeat(64);
+
+  const wireReceipt = {
+    receiptId: 'rcpt:exec:dep-002:rev-4:activate',
+    title: 'ActivateStrategy receipt for dep-002 (activated)',
+    operationId: 'monday-executor:ActivateStrategy',
+    externalId: 'monday:dep-002:rev-4',
+    providerRef: 'monday-runtime',
+    status: 'activated',
+    sequence: 1,
+    observedAt: '2026-12-28T05:00:00Z',
+    payloadDigest: digest,
+    verifiedSource: 'monday-executor:gcp-exec-1',
+  };
+
+  const persistedV2 = {
+    schemaVersion: 'monday-execution-receipt/v2',
+    deploymentId: 'dep-002',
+    revision: '4',
+    idempotencyKey: 'dep-002:4',
+    isFixture: false,
+    evidence: {
+      requestedDeployment: {
+        deploymentId: 'dep-002',
+        title: 'Shadow deployment',
+        state: 'Activating',
+        revision: '4',
+        strategyVersionRef: 'strat:v2',
+        targetPortfolioRef: 'port:shadow',
+        tradingAccountRef: null,
+        targetRuntimeDeploymentRef: 'runtime:shadow-1',
+        environmentRef: 'shadow',
+        allocationProposalRef: 'alloc:1',
+        riskAssessmentRef: 'risk:1',
+        approvalRef: 'appr:1',
+        configDigest,
+        externalDeploymentId: 'monday:dep-002:rev-4',
+      },
+      verifiedSource: 'monday-executor:gcp-exec-1',
+      modelDigest,
+      isFixture: false,
+      deploymentId: 'dep-002',
+      revision: '4',
+      idempotencyKey: 'dep-002:4',
+      operationId: 'monday-executor:ActivateStrategy',
+      externalId: 'monday:dep-002:rev-4',
+      codeDigest,
+      configDigest,
+      commandProgram: '/usr/local/bin/monday-activate',
+      commandExitCode: 0,
+      commandStdout: 'ok',
+      commandStderr: '',
+      readbackProgram: '/usr/local/bin/monday-status',
+      readbackExitCode: 0,
+      readbackStdout: '{"observedState":"active"}',
+      readbackStderr: '',
+      observedState: 'active',
+      status: 'activated',
+      observedAt: '2026-12-28T05:00:00Z',
+    },
+    receiptInput: wireReceipt,
+    confirmationAction: {
+      action: 'RecordDeploymentActivated',
+      deployment_id: 'dep-002',
+      receipt_id: wireReceipt.receiptId,
+      external_deployment_id: wireReceipt.externalId,
+    },
+    submitted: true,
+    submittedAt: '2026-12-28T05:00:02Z',
+  };
+
+  assertValidAgainstSchema(receiptV2, persistedV2, 'disk PersistedExecutionReceipt v2');
+  assertInvalidAgainstSchema(
+    receiptV2,
+    { ...persistedV2, schemaVersion: 'monday-execution-receipt/v1' },
+    'v2 schema must reject v1 schemaVersion',
+  );
+  const { requestedDeployment: _dropped, ...evidenceWithoutBinding } = persistedV2.evidence;
+  assertInvalidAgainstSchema(
+    receiptV2,
+    { ...persistedV2, evidence: evidenceWithoutBinding },
+    'v2 schema must require requestedDeployment in ReceiptEvidence',
+  );
+});
