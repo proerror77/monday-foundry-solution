@@ -27,6 +27,7 @@
       "actions": [
         "CreateStudy", "UpdateStudyPlan", "AdvanceStudyState", "RequestCexReplay", "PrecommitForwardReplication", "FreezeResearchReplication", "RecordCexReplayResult", "RegisterValidationSplit", "RegisterPlaybookProgram",
         "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption", "RecordFactorFactoryRun",
+        "RecordResearchTrajectory",
         "CreateLearningDirective", "RecordHistoricalBackfillReceipt", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
@@ -39,6 +40,7 @@
       "actions": [
         "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "VerifyForwardReplicationInputs", "AttestResearchReplication", "ConfirmTradingDecisionOutcome",
         "UpdateFactorStatus", "RecordFactorEvaluation", "ReviewFactorCandidateAdmission",
+        "RegisterResearcherVersion", "RecordResearchEfficiency", "RecordImprovementDecision",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "OpenOperationalReview", "AdvanceOperationalReview",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "ApplyStudyPlanScenario", "RelateV3DomainRecords"
@@ -86,7 +88,13 @@
   "restrictedFunctions": {
     "QueryFactorFactoryStatus": ["operator", "research-agent", "independent-evaluator"],
     "CanRecordFactorFactoryRun": ["operator", "research-agent"],
-    "CanReviewFactorCandidateAdmission": ["operator", "independent-evaluator"]
+    "CanReviewFactorCandidateAdmission": ["operator", "independent-evaluator"],
+    "QueryResearcherImprovementStatus": ["operator", "research-agent", "independent-evaluator"],
+    "ResolveActiveResearcherVersion": ["operator", "research-agent", "independent-evaluator"],
+    "CanRegisterResearcherVersion": ["operator", "independent-evaluator"],
+    "CanRecordResearchTrajectory": ["operator", "research-agent"],
+    "CanRecordResearchEfficiency": ["operator", "independent-evaluator"],
+    "CanRecordImprovementDecision": ["operator", "independent-evaluator"]
   },
   "markedTypes": {
     "ValidationSplit": "markings",

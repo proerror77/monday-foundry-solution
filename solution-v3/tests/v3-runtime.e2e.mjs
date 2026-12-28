@@ -405,7 +405,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 33);
+    assert.equal(applied.manifest.operations.objectViews.saved, 37);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -440,7 +440,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 33);
+    assert.equal(rerun.operations.objectViews.unchanged, 37);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -3352,7 +3352,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.revokedStalePreUpgradeGrantsCount, 17);
-    assert.equal(upgradeProof.installerActiveRbacProbes403Verified, '14/14');
+    assert.equal(upgradeProof.installerActiveRbacProbes403Verified, '42/42');
     assert.deepEqual(upgradeProof.liveHttpChecks.unauthorizedQueryFactorFactoryStatusHttpStatuses, {
       'trading-operations-agent': 403,
       'market-intelligence-agent': 403,
@@ -3419,5 +3419,99 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   } finally {
     p3Env.reset({ quiet: true });
     rmSync(p3Backups, { recursive: true, force: true });
+  }
+});
+
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official c0fc9db5 (3.19.0)->P4 upgrade', { timeout: 900_000 }, async () => {
+  env.reset({ quiet: true });
+  const {
+    runIsolatedP4Gate1ContractProof,
+    runOfficialMainlineToP4UpgradeProof,
+  } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
+
+  // Solo throwaway Compose stack so at most ONE Compose stack runs at a time inside Docker Desktop's VM.
+  const p4Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p4-e2e-backups-'));
+  const p4Env = environment('monday-foundry-v3-p4-e2e', 3494, { backups: p4Backups });
+  try {
+    p4Env.reset({ quiet: true });
+
+    // 1. Genuine unmodified 6-file c0fc9db5 (3.19.0) runtime -> same-Postgres in-place switch to P4 HEAD (zero hybrid package!)
+    const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
+      env: p4Env,
+      unifiedClient,
+    });
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v2');
+    assert.equal(upgradeProof.baselineCommit, 'c0fc9db536f20935457c889d46a9d0da6fc794ee');
+    assert.equal(upgradeProof.baselineVersion, '3.19.0');
+    assert.equal(upgradeProof.baselineDefinitionDigest, 'be088f6855b368f76abf9c5a0d4ee7b1e17ebb938d6becd610cedd42324c3180');
+    assert.equal(upgradeProof.baselineImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
+    assert.equal(upgradeProof.baselinePackageUnmodifiedVerified, true);
+    assert.equal(upgradeProof.preUpgradeLiveImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
+    assert.notEqual(upgradeProof.postUpgradeLiveImplSha256, upgradeProof.preUpgradeLiveImplSha256);
+    assert.notEqual(upgradeProof.postUpgradeRuntimeId, upgradeProof.preUpgradeRuntimeId);
+    assert.equal(upgradeProof.samePostgresContainerVerified, true);
+    assert.ok(upgradeProof.immutableReleaseLedgerCount >= 2);
+    assert.equal(upgradeProof.upgradedVersion, '3.19.0');
+    assert.equal(upgradeProof.upgradeAction, 'in-place-runtime-switch-same-postgres');
+    assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
+    assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
+    assert.equal(upgradeProof.prePostParityVerified.inspectCexReplayPositiveAndNegative, true);
+    assert.equal(upgradeProof.prePostParityVerified.forwardReplicationRbac403, true);
+    assert.equal(upgradeProof.prePostParityVerified.compareResearchRuns, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectResearchReplication, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectResearchDecision, true);
+    assert.equal(upgradeProof.prePostParityVerified.inspectEvaluationReport, true);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexNoAsOf, true);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfBaselineStatus, 409);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfPostUpgradeStatus, 409);
+    assert.equal(upgradeProof.p4BitemporalAsOfIndependentVerified, true);
+    assert.equal(upgradeProof.researchLab313PreservedVerified, true);
+    assert.equal(upgradeProof.cexReplayAndResearchRun317PreservedVerified, true);
+    assert.equal(upgradeProof.researchReplication318PreservedVerified, true);
+    assert.equal(upgradeProof.forwardReplication319PreservedVerified, true);
+    assert.equal(upgradeProof.r28EvidencePreservedVerified, true);
+    assert.equal(upgradeProof.polymarket312PreservedVerified, true);
+    assert.equal(upgradeProof.zeroRegressionsVerified, true);
+
+    // 2. Full synthetic P4 Gate-1 contract proof on isolated live Docker MondayV3
+    const [opTok, resTok, evalTok, opsTok, mktTok, riskTok, depTok] = await Promise.all([
+      p4Env.token('operator'),
+      p4Env.token('research-agent'),
+      p4Env.token('independent-evaluator'),
+      p4Env.token('trading-operations-agent'),
+      p4Env.token('market-intelligence-agent'),
+      p4Env.token('portfolio-risk-agent'),
+      p4Env.token('strategy-deployment-agent'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p4Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP4Gate1ContractProof({
+      foundryUrl: p4Env.base,
+      researchToken: resTok,
+      organization: 'monday',
+      ontology: 'MondayV3',
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      tradingOps: mk(opsTok),
+      marketIntel: mk(mktTok),
+      portfolioRisk: mk(riskTok),
+      strategyDeploy: mk(depTok),
+    });
+    assert.equal(proof.schema, 'monday.v3.p4_gate1_synthetic_contract_proof.v1');
+    assert.equal(proof.isSyntheticContractFixture, true);
+    assert.equal(proof.bitemporalTransitionsVerified, 36);
+    assert.equal(proof.singleActiveConcurrencyVerified, true);
+    assert.equal(proof.antiOverlapAndCausalityRejectionsVerified, 10);
+    assert.equal(proof.lifecycleRejectAdoptRollbackVerified, true);
+    assert.equal(proof.rbacAndMacZeroTaintVerified, true);
+    assert.equal(proof.rawJsonParityVerified, true);
+  } finally {
+    p4Env.reset({ quiet: true });
+    rmSync(p4Backups, { recursive: true, force: true });
   }
 });

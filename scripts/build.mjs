@@ -12,12 +12,31 @@ import { EMBED_TEXT_LOCAL_DEFINITION } from '../solution-v3/ontology/functions.m
 import { V3_DOMAIN_RELATIONS, document as v3 } from '../solution-v3/ontology/index.mjs';
 import { V3_MACHINERY_TRANSITIONS } from '../solution-v3/ontology/machinery.mjs';
 import { V3_SOURCE_TYPES } from '../solution-v3/resources/sources.mjs';
+import {
+  canonicalJsonBoundary,
+  sha256HexBoundary,
+} from '../solution-v3/handlers/protected-window-boundary.mjs';
+import {
+  CANONICAL_P4_PROTOCOL_DIGEST,
+  CANONICAL_P4_PROTOCOL_SPEC,
+} from '../solution-v3/handlers/researcher-improvement-validator.mjs';
 import { verifyVendor } from './verify-vendor.mjs';
 
 const OUT_V3 = new URL('../solution-v3/package/', import.meta.url);
 
 /** Deterministically bundles modular `solution-v3/handlers/*.mjs` into one zero-import exact-bytes artifact. */
 export function bundleV3Implementation() {
+  const fileProtocol = JSON.parse(
+    readFileSync(new URL('../research-pipeline/v3-rsi/p4-equal-budget-protocol.v1.json', import.meta.url), 'utf8'),
+  );
+  const fileCanon = canonicalJsonBoundary(fileProtocol);
+  const validatorCanon = canonicalJsonBoundary(CANONICAL_P4_PROTOCOL_SPEC);
+  const fileDigest = sha256HexBoundary(fileCanon);
+  if (fileCanon !== validatorCanon || fileDigest !== CANONICAL_P4_PROTOCOL_DIGEST) {
+    throw new Error(
+      `P4 protocol drift detected between research-pipeline/v3-rsi/p4-equal-budget-protocol.v1.json (${fileDigest}) and researcher-improvement-validator.mjs (${CANONICAL_P4_PROTOCOL_DIGEST})`,
+    );
+  }
   const stripModuleBoilerplate = (src) => src
     .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
     .replace(/^export\s+(const|function)\s+/gm, '$1 ')
@@ -27,6 +46,7 @@ export function bundleV3Implementation() {
   const boundarySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/protected-window-boundary.mjs', import.meta.url), 'utf8'));
   const r28AstSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/r28-factor-ast.mjs', import.meta.url), 'utf8'));
   const factorAssetsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-assets-validator.mjs', import.meta.url), 'utf8'));
+  const researcherImprovSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/researcher-improvement-validator.mjs', import.meta.url), 'utf8'));
   const replaySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/cex-replay.mjs', import.meta.url), 'utf8'));
   const forwardSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/forward-replication.mjs', import.meta.url), 'utf8'));
   const replicationSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/replication.mjs', import.meta.url), 'utf8'));
@@ -70,6 +90,9 @@ export function bundleV3Implementation() {
     '// --- factor-assets-validator.mjs ---',
     `const r28ProductionProfile = ${JSON.stringify(r28ProductionProfile)};`,
     factorAssetsSrc,
+    '',
+    '// --- researcher-improvement-validator.mjs ---',
+    researcherImprovSrc,
     '',
     '// --- cex-replay.mjs ---',
     replaySrc,

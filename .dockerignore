@@ -6,3 +6,4 @@
 !scripts/verify-vendor.mjs
 !docker/*
 !solution-v3/package/*
+!solution-next/**

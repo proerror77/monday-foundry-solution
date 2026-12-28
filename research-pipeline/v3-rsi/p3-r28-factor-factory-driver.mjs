@@ -1056,21 +1056,72 @@ export function stagePreP3MainlinePackage(stageDir, {
     copyFileSync(resolve(sourcePackageDir, 'automate.json'), join(stageDir, 'automate.json'));
     copyFileSync(resolve(sourcePackageDir, 'implementation.mjs'), join(stageDir, 'implementation.mjs'));
 
+    const p3AndP4Actions = new Set([
+      'RecordFactorFactoryRun',
+      'ReviewFactorCandidateAdmission',
+      'RegisterResearcherVersion',
+      'RecordResearchTrajectory',
+      'RecordResearchEfficiency',
+      'RecordImprovementDecision',
+    ]);
+    const p3AndP4Types = new Set([
+      'FactorFactoryRun',
+      'ResearcherVersion',
+      'ResearchTrajectory',
+      'ResearchEfficiency',
+      'ImprovementDecision',
+    ]);
+    const p3AndP4Links = new Set([
+      'FactorFactoryRunStudy',
+      'ResearchTrajectoryStudy',
+      'ResearchEfficiencyStudy',
+      'ImprovementDecisionStudy',
+      'ImprovementDecisionBaseEff',
+      'ImprovementDecisionCandEff',
+      'OperationalReviewImprovementDecision',
+    ]);
+    const p3AndP4Fns = new Set([
+      'QueryFactorFactoryStatus',
+      'CanRecordFactorFactoryRun',
+      'CanReviewFactorCandidateAdmission',
+      'RecordFactorFactoryRun',
+      'ReviewFactorCandidateAdmission',
+      'QueryResearcherImprovementStatus',
+      'ResolveActiveResearcherVersion',
+      'CanRegisterResearcherVersion',
+      'CanRecordResearchTrajectory',
+      'CanRecordResearchEfficiency',
+      'CanRecordImprovementDecision',
+      'RegisterResearcherVersion',
+      'RecordResearchTrajectory',
+      'RecordResearchEfficiency',
+      'RecordImprovementDecision',
+    ]);
+
     const roles = JSON.parse(readFileSync(resolve(sourcePackageDir, 'roles.json'), 'utf8'));
     delete roles.restrictedFunctions;
     for (const p of Object.values(roles.principals ?? {})) {
       if (Array.isArray(p.actions)) {
-        p.actions = p.actions.filter((a) => a !== 'RecordFactorFactoryRun' && a !== 'ReviewFactorCandidateAdmission');
+        p.actions = p.actions.filter((a) => !p3AndP4Actions.has(a));
       }
     }
     writeFileSync(join(stageDir, 'roles.json'), JSON.stringify(roles, null, 2) + '\n');
 
     const ops = JSON.parse(readFileSync(resolve(sourcePackageDir, 'operations.json'), 'utf8'));
     ops.objectViews = (ops.objectViews ?? [])
-      .filter((v) => v.type !== 'FactorFactoryRun')
+      .filter((v) => !p3AndP4Types.has(v.type))
       .map((v) => {
         if (v.type === 'Study') {
-          return { ...v, links: (v.links ?? []).filter((l) => l !== 'factoryRuns') };
+          return {
+            ...v,
+            links: (v.links ?? []).filter((l) => !['factoryRuns', 'researchTrajectories', 'researchEfficiencies', 'improvementDecisions'].includes(l)),
+          };
+        }
+        if (v.type === 'OperationalReview') {
+          return {
+            ...v,
+            links: (v.links ?? []).filter((l) => l !== 'improvementDecision'),
+          };
         }
         if (v.type === 'FactorVersion') {
           return {
@@ -1085,41 +1136,47 @@ export function stagePreP3MainlinePackage(stageDir, {
 
     const pkgJson = JSON.parse(readFileSync(resolve(sourcePackageDir, 'mondayv3.package.json'), 'utf8'));
     const doc = structuredClone(pkgJson.document);
-    const p3Fns = new Set([
-      'QueryFactorFactoryStatus',
-      'CanRecordFactorFactoryRun',
-      'CanReviewFactorCandidateAdmission',
-      'RecordFactorFactoryRun',
-      'ReviewFactorCandidateAdmission',
-    ]);
-    const p3Actions = new Set(['RecordFactorFactoryRun', 'ReviewFactorCandidateAdmission']);
 
     for (const tg of doc.typeGroups ?? []) {
       if (Array.isArray(tg.objectTypes)) {
-        tg.objectTypes = tg.objectTypes.filter((t) => t !== 'FactorFactoryRun');
+        tg.objectTypes = tg.objectTypes.filter((t) => !p3AndP4Types.has(t));
       }
     }
     for (const iface of doc.interfaceTypes ?? []) {
       if (Array.isArray(iface.implementedBy)) {
-        iface.implementedBy = iface.implementedBy.filter((t) => t !== 'FactorFactoryRun');
+        iface.implementedBy = iface.implementedBy.filter((t) => !p3AndP4Types.has(t));
       }
     }
     for (const prof of doc.agentProfiles ?? []) {
       if (prof.apiName === 'ResearchAgent') {
-        prof.terms = (prof.terms ?? []).filter((t) => t !== 'factory' && t !== 'dedup');
+        prof.terms = (prof.terms ?? []).filter((t) => !['factory', 'dedup', 'researcher', 'trajectory', 'self-improvement'].includes(t));
       } else if (prof.apiName === 'IndependentEvaluatorAgent') {
-        prof.terms = (prof.terms ?? []).filter((t) => t !== 'factory' && t !== 'admission');
+        prof.terms = (prof.terms ?? []).filter((t) => !['factory', 'admission', 'researcher', 'efficiency', 'improvement'].includes(t));
       }
-      prof.objects = (prof.objects ?? []).filter((o) => o !== 'FactorFactoryRun');
-      prof.actions = (prof.actions ?? []).filter((a) => !p3Actions.has(a));
-      prof.functions = (prof.functions ?? []).filter((f) => !p3Fns.has(f));
+      prof.objects = (prof.objects ?? []).filter((o) => !p3AndP4Types.has(o));
+      prof.actions = (prof.actions ?? []).filter((a) => !p3AndP4Actions.has(a));
+      prof.functions = (prof.functions ?? []).filter((f) => !p3AndP4Fns.has(f));
       prof.instructions = (prof.instructions ?? []).filter(
-        (inst) => !p3Fns.has(inst.function) && !p3Actions.has(inst.action),
+        (inst) => !p3AndP4Fns.has(inst.function) && !p3AndP4Actions.has(inst.action),
       );
     }
     doc.objectTypes = (doc.objectTypes ?? [])
-      .filter((t) => t.apiName !== 'FactorFactoryRun')
+      .filter((t) => !p3AndP4Types.has(t.apiName))
       .map((t) => {
+        if (t.apiName === 'OperationalReview') {
+          const nextProps = { ...t.properties };
+          delete nextProps.improvementDecisionRef;
+          if (nextProps.targetType?.schema?.enum) {
+            nextProps.targetType = {
+              ...nextProps.targetType,
+              schema: {
+                ...nextProps.targetType.schema,
+                enum: nextProps.targetType.schema.enum.filter((e) => e !== 'ImprovementDecision'),
+              },
+            };
+          }
+          return { ...t, properties: nextProps };
+        }
         if (t.apiName !== 'FactorVersion') return t;
         const nextProps = { ...t.properties };
         delete nextProps.admissionReviewLedgerJson;
@@ -1135,9 +1192,9 @@ export function stagePreP3MainlinePackage(stageDir, {
         }
         return { ...t, properties: nextProps };
       });
-    doc.linkTypes = (doc.linkTypes ?? []).filter((l) => l.apiName !== 'FactorFactoryRunStudy');
-    doc.functionTypes = (doc.functionTypes ?? []).filter((f) => !p3Fns.has(f.apiName));
-    doc.actionTypes = (doc.actionTypes ?? []).filter((a) => !p3Actions.has(a.apiName));
+    doc.linkTypes = (doc.linkTypes ?? []).filter((l) => !p3AndP4Links.has(l.apiName));
+    doc.functionTypes = (doc.functionTypes ?? []).filter((f) => !p3AndP4Fns.has(f.apiName));
+    doc.actionTypes = (doc.actionTypes ?? []).filter((a) => !p3AndP4Actions.has(a.apiName));
 
     const preModel = new Ontology(doc);
     pkgJson.document = doc;
@@ -2664,8 +2721,8 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(p3Upgraded.manifest.roleGrants.revokedStaleGrantsCount, 17);
     const installerRbacCheck = p3Upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
     assert.equal(installerRbacCheck?.ok, true);
-    assert.equal(installerRbacCheck?.probesExecuted, 14);
-    assert.equal(installerRbacCheck?.denied403Verified, 14);
+    assert.equal(installerRbacCheck?.probesExecuted, 42);
+    assert.equal(installerRbacCheck?.denied403Verified, 42);
 
     const sentinelsAfterUpgrade = readSameSubjectCrossOntologySentinels();
     assert.deepEqual(

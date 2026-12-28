@@ -41,7 +41,7 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.19.0 compiles cleanly with 33 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.19.0 compiles cleanly with 37 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
   assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.19.0']);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
@@ -59,9 +59,9 @@ test('MondayV3 3.19.0 compiles cleanly with 33 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 33 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 39 total objectTypes
-  assert.equal(model.document.objectTypes.length, 39);
-  assert.equal(model.document.linkTypes.length, 90, 'MondayV3 must have exactly 90 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
+  // 37 core business objects (+ ResearchRun + HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun + ResearcherVersion + ResearchTrajectory + ResearchEfficiency + ImprovementDecision) + 1 OntologyScenario + 5 Machinery ProcessLogs = 43 total objectTypes
+  assert.equal(model.document.objectTypes.length, 43);
+  assert.equal(model.document.linkTypes.length, 96, 'MondayV3 must have exactly 96 bounded linkTypes (including bounded StudyParentStudy and ResearchRunStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, HistoricalDataSource, or ResearcherVersionParent fan-out)');
   assert.ok(model.links.has('StudyParentStudy'));
   const trial = model.object('ResearchRun');
   assert.ok(model.implements('ResearchRun', 'EvidenceBacked'));
@@ -108,6 +108,13 @@ test('MondayV3 3.19.0 compiles cleanly with 33 orthogonal business objects (+ Sc
   assert.ok(model.links.has('VenueApiChangeNoticeSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiChangeNotice'));
+  assert.ok(model.objects.has('ResearcherVersion'));
+  assert.ok(model.objects.has('ResearchTrajectory'));
+  assert.ok(model.objects.has('ResearchEfficiency'));
+  assert.ok(model.objects.has('ImprovementDecision'));
+  assert.equal(model.object('ResearcherVersion').bitemporal, true, 'ResearcherVersion must use engine-native bitemporal history');
+  assert.equal(model.object('ResearcherVersion').properties.statusLedgerJson, undefined, 'ResearcherVersion must not embed statusLedgerJson array');
+  assert.equal(model.links.has('ResearcherVersionParent'), false, 'ResearcherVersion.parentVersionRef must stay a scalar history key (zero unbounded fan-out link)');
 
   // Every typeGroup and objectType has Chinese displayName
   for (const g of model.document.typeGroups) {
@@ -301,8 +308,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 33 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 33);
+  // Every ObjectView validates against objectViewSchema, covers all 37 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 37);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -501,11 +508,17 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
   assert.equal(roles.principals['trading-operations-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['research-agent'].actions.includes('RecordMandateHeartbeat'), false);
 
-  // 8. P3 least-privilege function execution grants (roles.restrictedFunctions)
+  // 8. P3 + P4 least-privilege function execution grants (roles.restrictedFunctions)
   assert.deepEqual(roles.restrictedFunctions, {
     QueryFactorFactoryStatus: ['operator', 'research-agent', 'independent-evaluator'],
     CanRecordFactorFactoryRun: ['operator', 'research-agent'],
     CanReviewFactorCandidateAdmission: ['operator', 'independent-evaluator'],
+    QueryResearcherImprovementStatus: ['operator', 'research-agent', 'independent-evaluator'],
+    ResolveActiveResearcherVersion: ['operator', 'research-agent', 'independent-evaluator'],
+    CanRegisterResearcherVersion: ['operator', 'independent-evaluator'],
+    CanRecordResearchTrajectory: ['operator', 'research-agent'],
+    CanRecordResearchEfficiency: ['operator', 'independent-evaluator'],
+    CanRecordImprovementDecision: ['operator', 'independent-evaluator'],
   });
 });
 
@@ -530,6 +543,13 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
     'FactorFactoryRun.innerDevSplitRef',
     'FactorFactoryRun.trainSplitRef',
     'FactorVersion.factorRef',
+    'ImprovementDecision.baselineVersionRef',
+    'ImprovementDecision.candidateVersionRef',
+    'ResearchEfficiency.baselineVersionRef',
+    'ResearchEfficiency.researcherVersionRef',
+    'ResearchTrajectory.factoryRunRef',
+    'ResearchTrajectory.researcherVersionRef',
+    'ResearcherVersion.parentVersionRef',
   ]);
   for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket', 'FactorVersionFactor', 'FactorFactoryRunTrainSplit', 'FactorFactoryRunInnerDevSplit']) {
     assert.equal(model.links.has(fanOutLink), false, `${fanOutLink} must remain excluded from LinkTypes`);
@@ -554,7 +574,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 33);
+  assert.equal(coreBusinessTypes.length, 37);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1307,8 +1327,8 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
 });
 
 test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog schema & agent bindings', () => {
-  // 33 core business objects (28 + Factor + FactorVersion + FactorFactoryRun + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 39
-  assert.equal(model.document.objectTypes.length, 39);
+  // 37 core business objects (33 + ResearcherVersion + ResearchTrajectory + ResearchEfficiency + ImprovementDecision) + OntologyScenario + 5 Machinery ProcessLogs = 43
+  assert.equal(model.document.objectTypes.length, 43);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
@@ -1349,6 +1369,47 @@ test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog sche
   assert.ok(researchProfile.functions.includes('QueryHistoricalDataSources'));
   assert.ok(researchProfile.actions.includes('RecordHistoricalBackfillReceipt'));
   assert.equal(researchProfile.actions.includes('RegisterHistoricalDataSource'), false);
+
+  // P4 Researcher Self-Improvement schema invariants:
+  // - ResearcherVersion has bitemporal: true and ZERO statusLedgerJson embedded history array
+  // - Bounded links ONLY (ResearcherVersionParent one-cardinality, Study-bounded trajectories/efficiencies/decisions, O(1) eff links)
+  // - Zero unbounded reverse fan-out relations from ResearcherVersion
+  const rvObj = model.object('ResearcherVersion');
+  assert.equal(rvObj.bitemporal, true, 'ResearcherVersion must use engine-native bitemporal history');
+  assert.equal(rvObj.properties.statusLedgerJson, undefined, 'ResearcherVersion must NOT embed statusLedgerJson array');
+  assert.ok(model.implements('ResearcherVersion', 'EvidenceBacked'));
+  assert.ok(model.implements('ResearchTrajectory', 'EvidenceBacked'));
+  assert.ok(model.implements('ResearchEfficiency', 'EvidenceBacked'));
+  assert.ok(model.implements('ImprovementDecision', 'EvidenceBacked'));
+  assert.ok(model.implements('ImprovementDecision', 'Reviewable'));
+  assert.equal(model.links.has('ResearcherVersionParent'), false, 'P1-1: ResearcherVersion.parentVersionRef must stay scalar history key with zero unbounded childVersions reverse fan-out');
+  assert.ok(model.links.has('ResearchTrajectoryStudy'));
+  assert.ok(model.links.has('ResearchEfficiencyStudy'));
+  assert.ok(model.links.has('ImprovementDecisionStudy'));
+  assert.ok(model.links.has('ImprovementDecisionBaseEff'));
+  assert.ok(model.links.has('ImprovementDecisionCandEff'));
+  assert.ok(model.links.has('OperationalReviewImprovementDecision'));
+  for (const forbiddenLink of [
+    'ResearcherVersionParent',
+    'ResearchTrajectoryVersion',
+    'ResearchTrajectoryFactoryRun',
+    'ResearchEfficiencyVersion',
+    'ResearchEfficiencyBaselineVersion',
+    'ImprovementDecisionBaselineVersion',
+    'ImprovementDecisionCandidateVersion',
+  ]) {
+    assert.equal(model.links.has(forbiddenLink), false, `Unbounded fan-out link ${forbiddenLink} must not exist`);
+  }
+  assert.ok(researchProfile.functions.includes('QueryResearcherImprovementStatus'));
+  assert.ok(researchProfile.functions.includes('ResolveActiveResearcherVersion'));
+  assert.ok(researchProfile.actions.includes('RecordResearchTrajectory'));
+  assert.equal(researchProfile.actions.includes('RegisterResearcherVersion'), false);
+  assert.equal(researchProfile.actions.includes('RecordResearchEfficiency'), false);
+  assert.equal(researchProfile.actions.includes('RecordImprovementDecision'), false);
+  assert.ok(evalProfile.actions.includes('RegisterResearcherVersion'));
+  assert.ok(evalProfile.actions.includes('RecordResearchEfficiency'));
+  assert.ok(evalProfile.actions.includes('RecordImprovementDecision'));
+  assert.equal(evalProfile.actions.includes('RecordResearchTrajectory'), false);
   assert.ok(evalProfile.functions.includes('QueryResearchKnowledgeNetwork'));
   assert.ok(evalProfile.functions.includes('QueryHistoricalDataSources'));
   assert.equal(evalProfile.actions.includes('RecordHistoricalBackfillReceipt'), false);
@@ -1591,6 +1652,46 @@ test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs 
   const onlyActionable = await queryHandlers.InspectPreGameShockOpportunities({ asOf, includeRejected: false }, { objects });
   assert.equal(onlyActionable.opportunities.length, 1);
   assert.equal(onlyActionable.opportunities[0].opportunityId, 'src:opp:nba-shock:act');
+});
+
+test('MondayV3 P4 Canonical Frozen Protocol Spec & Digest: 100% verbatim parity with p4-equal-budget-protocol.v1.json and restored unrelaxed thresholds', async () => {
+  const {
+    CANONICAL_P4_PROTOCOL_DIGEST,
+    CANONICAL_P4_PROTOCOL_SPEC,
+    P4_ADOPTION_THRESHOLDS,
+    canonicalJsonBoundary,
+    resolveRegisteredP4Protocol,
+    sha256HexBoundary,
+  } = await import('../handlers/index.mjs');
+
+  const protoPath = new URL('../../research-pipeline/v3-rsi/p4-equal-budget-protocol.v1.json', import.meta.url);
+  const fileSpec = JSON.parse(readFileSync(protoPath, 'utf8'));
+  const fileCanon = canonicalJsonBoundary(fileSpec);
+  const validatorCanon = canonicalJsonBoundary(CANONICAL_P4_PROTOCOL_SPEC);
+  const fileDigest = sha256HexBoundary(fileCanon);
+
+  assert.equal(fileCanon, validatorCanon, 'Compiled Ontology canonical P4 protocol spec must match p4-equal-budget-protocol.v1.json 100% verbatim');
+  assert.equal(fileDigest, CANONICAL_P4_PROTOCOL_DIGEST, 'Compiled Ontology CANONICAL_P4_PROTOCOL_DIGEST must match p4-equal-budget-protocol.v1.json SHA-256');
+  assert.ok(resolveRegisteredP4Protocol(CANONICAL_P4_PROTOCOL_DIGEST), 'Canonical protocol digest must resolve in registry');
+  assert.equal(resolveRegisteredP4Protocol('e'.repeat(64)), null, 'Unregistered/forged 64-hex digest must fail closed');
+
+  // Verify exact restored unrelaxed thresholds (zero unapproved relaxation!)
+  assert.deepEqual(fileSpec.equalBudgetCaps.seeds, [
+    'p4-synth-seed-101',
+    'p4-synth-seed-202',
+    'p4-synth-seed-303',
+  ]);
+  assert.equal(fileSpec.equalBudgetCaps.maxCandidatesPerSeed, 12);
+  assert.equal(fileSpec.equalBudgetCaps.trialsPlannedPerSeed, 8);
+  assert.equal(fileSpec.equalBudgetCaps.cpuSecondsCapPerSeed, 30);
+  assert.equal(fileSpec.equalBudgetCaps.wallClockSecondsCapPerSeed, 45);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minAbsoluteNetReturnBps, 0);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minAbsoluteNetReturnBpsStrictPositive, true);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minNetLiftBps, 5);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxRepeatedFailureRateAbs, 0.1);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxRepeatedFailureRateRatioVsBaseline, 0.5);
+  assert.equal(P4_ADOPTION_THRESHOLDS.maxWallClockRatio, 1.1);
+  assert.equal(P4_ADOPTION_THRESHOLDS.minValidYieldLiftFallback, undefined, 'Fallback bypass must remain removed');
 });
 
 test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT social intel & Red-Team critique, PredictionMetricsSpec on EvaluationReport, AgentProfile discipline, and event/L2 granularities', async () => {

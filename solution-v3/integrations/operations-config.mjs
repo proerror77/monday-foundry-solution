@@ -325,7 +325,7 @@ export function buildV3OperationsSpec() {
       links: [
         'mandate', 'program', 'marketRegime', 'corridor', 'opportunity',
         'portfolio', 'marginAccount', 'balance', 'positionGroup', 'position',
-        'study', 'historicalDataSource', 'apiSurface', 'apiChangeNotice',
+        'study', 'historicalDataSource', 'improvementDecision', 'apiSurface', 'apiChangeNotice',
       ],
       actions: ['AdvanceOperationalReview'],
     },
@@ -339,7 +339,7 @@ export function buildV3OperationsSpec() {
         'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'knownAt',
       ],
-      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'factoryRuns', 'researchRuns', 'reviews'],
+      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'factoryRuns', 'researchRuns', 'researchTrajectories', 'researchEfficiencies', 'improvementDecisions', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
     },
     {
@@ -463,6 +463,58 @@ export function buildV3OperationsSpec() {
       ],
       links: ['study'],
       actions: [],
+    },
+    {
+      type: 'ResearcherVersion',
+      title: '研究策略双时态版本视图',
+      properties: [
+        'parentVersionRef', 'family', 'status', 'policySpecJson', 'configDigest',
+        'codeCommitSha', 'codeDigest', 'addressedDirectiveRefsJson', 'feedbackLineageJson',
+        'knownAt', 'effectiveAt', 'createdAt', 'updatedAt',
+      ],
+      links: [],
+      actions: [],
+    },
+    {
+      type: 'ResearchTrajectory',
+      title: '研究执行轨迹与预算漏斗视图',
+      properties: [
+        'researcherVersionRef', 'factoryRunRef', 'datasetFamily', 'datasetSourceDigest',
+        'datasetSourceUri', 'evalSplitRef', 'evalLabelRangeFrom', 'evalLabelRangeTo',
+        'evalLabelHorizonHours', 'evalPurgeHours', 'seed', 'trialsPlanned', 'trialsExecuted',
+        'validCount', 'falsifiedCount', 'preEvalEliminatedCount', 'repeatedFailureCount',
+        'cpuSecondsUsed', 'cpuSecondsCap', 'wallClockSecondsUsed', 'wallClockSecondsCap',
+        'stopReason', 'costAccountingJson', 'netReturnBps', 'orthogonalizedIncrementalNetBps',
+        'cumulativeTrialsDenominator', 'trajectoryDigest', 'startedAt', 'completedAt', 'knownAt',
+      ],
+      links: ['study'],
+      actions: [],
+    },
+    {
+      type: 'ResearchEfficiency',
+      title: '研究效率独立聚合评估视图',
+      properties: [
+        'researcherVersionRef', 'baselineVersionRef', 'datasetFamily', 'benchmarkId',
+        'frozenProtocolDigest', 'trajectoryRefsJson', 'datasetSourceDigest',
+        'evalCoverageFrom', 'evalCoverageTo', 'evalLabelHorizonHours', 'evalPurgeHours',
+        'seedCount', 'totalTrialsExecuted', 'validYieldPerTrial', 'validYieldPerCpuSec',
+        'repeatedFailureRate', 'preEvalWasteRate', 'meanNetReturnBps',
+        'meanOrthogonalizedIncrementalNetBps', 'totalCpuSeconds', 'totalWallClockSeconds',
+        'cumulativeTrialsDenominator', 'efficiencyDigest', 'evaluatedAt', 'knownAt',
+      ],
+      links: ['study', 'baselineForDecisions', 'candidateForDecisions'],
+      actions: [],
+    },
+    {
+      type: 'ImprovementDecision',
+      title: '研究策略改进裁定与零重叠审计视图',
+      properties: [
+        'family', 'datasetFamily', 'benchmarkId', 'frozenProtocolDigest',
+        'baselineVersionRef', 'candidateVersionRef', 'verdict', 'rationale',
+        'overlapAuditJson', 'decisionDigest', 'decidedAt', 'knownAt',
+      ],
+      links: ['study', 'baselineEfficiency', 'candidateEfficiency', 'reviews'],
+      actions: ['OpenOperationalReview'],
     },
 
     // Domain 7: Operations (2)

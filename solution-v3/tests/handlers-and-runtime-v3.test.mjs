@@ -12761,6 +12761,1631 @@ pq.write_table(pa.Table.from_pylist([
   }
 });
 
+test('MondayV3 P4 Researcher Self-Improvement: guards, engine bi-temporal >32 governed transitions, single-active mutual exclusion, all Round-1 P0/P1 adversarial regressions (ATTACK_1A..6 + P1-3), efficiency recomputation, RBAC, and reject->adopt->rollback lifecycle', async () => {
+  const {
+    CANONICAL_P4_PROTOCOL_DIGEST,
+    CANONICAL_P4_PROTOCOL_SPEC,
+    canonicalJsonBoundary,
+    computeResearcherConfigDigest,
+    evaluateP4AdoptionThresholds,
+    evaluateP4OverlapAndCausality,
+    recomputeResearchEfficiencyFromTrajectories,
+  } = await import('../handlers/index.mjs');
+
+  const FAM = 'p4-unit-synth-family';
+  const FAM_OVERLAP = 'p4-unit-overlap-family';
+  const studyId = 'gov:study:p4-unit-1';
+  const overlapStudyId = 'gov:study:p4-unit-overlap';
+  const priorDirId = 'gov:dir:p4-unit-prior';
+  const futureDirId = 'gov:dir:p4-unit-future';
+  const priorRunId = 'gov:ffr:p4-unit-prior';
+  const priorTrainSplitId = 'gov:split:p4-unit-prior-train';
+  const priorDevSplitId = 'gov:split:p4-unit-prior-dev';
+  const unseenSplitId = 'gov:split:p4-unit-unseen';
+  const sealedSplitId = 'gov:split:p4-unit-sealed';
+  const SOURCE_PRIOR = 'a'.repeat(64);
+  const SOURCE_UNSEEN = 'c'.repeat(64);
+  const PROTOCOL_DIGEST = CANONICAL_P4_PROTOCOL_DIGEST;
+  const CANONICAL_SEEDS = CANONICAL_P4_PROTOCOL_SPEC.equalBudgetCaps.seeds;
+  const COMMIT_SHA = '4f1df45823298b75307778c7c8a40d5fb95a190a';
+  const CODE_DIGEST = 'b'.repeat(64);
+
+  const [boundaryKey, boundaryProps] = makeBoundaryEntry(FAM, [{
+    windowId: 'p4-unit-sealed-2026-09',
+    role: 'sealed_holdout',
+    rangeFrom: '2026-09-01T00:00:00.000Z',
+    rangeTo: '2026-10-01T00:00:00.000Z',
+    purgeGapSeconds: 86_400,
+  }]);
+  const [ovBoundaryKey, ovBoundaryProps] = makeBoundaryEntry(FAM_OVERLAP, [{
+    windowId: 'p4-unit-ov-sealed-2026-09',
+    role: 'sealed_holdout',
+    rangeFrom: '2026-09-01T00:00:00.000Z',
+    rangeTo: '2026-10-01T00:00:00.000Z',
+    purgeGapSeconds: 86_400,
+  }]);
+
+  const g = mockGraph({
+    [boundaryKey]: boundaryProps,
+    [ovBoundaryKey]: ovBoundaryProps,
+    [`Study:${studyId}`]: {
+      studyId,
+      title: 'P4 Unit Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'manual',
+      targetMetric: 'meanNetReturnBps',
+      targetThreshold: 2.0,
+      problem: 'Unit test P4 contracts',
+      datasetFamily: FAM,
+      knownAt: '2026-06-01T00:00:00.000Z',
+      state: 'Executing',
+    },
+    [`Study:${overlapStudyId}`]: {
+      studyId: overlapStudyId,
+      title: 'P4 Unit Overlap Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'manual',
+      targetMetric: 'meanNetReturnBps',
+      targetThreshold: 2.0,
+      problem: 'Unit test P4 overlap study',
+      datasetFamily: FAM_OVERLAP,
+      knownAt: '2026-06-01T00:00:00.000Z',
+      state: 'Executing',
+    },
+    [`LearningDirective:${priorDirId}`]: {
+      directiveId: priorDirId,
+      title: 'Prior Lesson',
+      status: 'active',
+      scope: 'p4-unit',
+      summary: 'Prune repeated fee-eaten candidates.',
+      falsifiedClaim: 'Unpruned naive search is optimal.',
+      recordedBy: 'independent-evaluator',
+      recordedAt: '2026-06-20T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`LearningDirective:${futureDirId}`]: {
+      directiveId: futureDirId,
+      title: 'Future Lesson (Known after unseen eval opens)',
+      status: 'active',
+      scope: 'p4-unit',
+      summary: 'Future lesson leak probe.',
+      falsifiedClaim: 'Future data is allowed.',
+      recordedBy: 'independent-evaluator',
+      recordedAt: '2026-07-10T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${unseenSplitId}`]: {
+      splitId: unseenSplitId,
+      title: 'P4 Unit Unseen Eval Split',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-07-01T00:00:00.000Z',
+      rangeTo: '2026-07-15T00:00:00.000Z',
+      knownAt: '2026-06-20T00:00:00.000Z',
+      evidenceDigest: SOURCE_UNSEEN,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'ValidationSplit:gov:split:p4-unit-unfrozen': {
+      splitId: 'gov:split:p4-unit-unfrozen',
+      title: 'P4 Unit Unfrozen Split (P2-R2-1 probe)',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: false,
+      rangeFrom: '2026-07-01T00:00:00.000Z',
+      rangeTo: '2026-07-15T00:00:00.000Z',
+      knownAt: '2026-06-20T00:00:00.000Z',
+      evidenceDigest: SOURCE_UNSEEN,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${sealedSplitId}`]: {
+      splitId: sealedSplitId,
+      title: 'P4 Unit Sealed Holdout Split',
+      studyRef: studyId,
+      datasetFamily: FAM,
+      role: 'sealed_holdout',
+      frozen: true,
+      rangeFrom: '2026-09-01T00:00:00.000Z',
+      rangeTo: '2026-10-01T00:00:00.000Z',
+      knownAt: '2026-06-01T00:00:00.000Z',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+    },
+    [`ValidationSplit:${priorTrainSplitId}`]: {
+      splitId: priorTrainSplitId,
+      title: 'Prior Train Split',
+      studyRef: overlapStudyId,
+      datasetFamily: FAM_OVERLAP,
+      role: 'train',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      knownAt: '2026-06-16T00:00:00.000Z',
+      evidenceDigest: SOURCE_PRIOR,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${priorDevSplitId}`]: {
+      splitId: priorDevSplitId,
+      title: 'Prior Inner-Dev Split (1464..2159 analog)',
+      studyRef: overlapStudyId,
+      datasetFamily: FAM_OVERLAP,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-07-01T00:00:00.000Z',
+      rangeTo: '2026-07-15T00:00:00.000Z',
+      knownAt: '2026-06-16T00:00:00.000Z',
+      evidenceDigest: SOURCE_PRIOR,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`FactorFactoryRun:${priorRunId}`]: {
+      factoryRunId: priorRunId,
+      title: 'Prior Factor Factory Run on SOURCE_PRIOR',
+      studyRef: overlapStudyId,
+      trainSplitRef: priorTrainSplitId,
+      innerDevSplitRef: priorDevSplitId,
+      datasetFamily: FAM_OVERLAP,
+      factorFamily: 'r28_xs_perp',
+      frozenRulesDigest: PROTOCOL_DIGEST,
+      sourceShardDigest: SOURCE_PRIOR,
+      stopReason: 'completed_queue',
+      maxCandidatesGenerated: 10,
+      maxInnerDevEvaluations: 10,
+      maxCpuSeconds: 10,
+      consumedCpuSeconds: 5,
+      generatedCount: 5,
+      pitCoverageRejectedCount: 0,
+      exprDedupRejectedCount: 0,
+      corrDedupRejectedCount: 0,
+      innerDevEvaluatedCount: 5,
+      budgetSkippedCount: 0,
+      pendingIndependentReviewCount: 0,
+      falsifiedRetainedCount: 5,
+      priorCumulativeTrials: 0,
+      newEvaluatedTrials: 5,
+      cumulativeTrialsDenominator: 5,
+      candidateLedgerJson: '[]',
+      runDigest: 'd'.repeat(64),
+      startedAt: '2026-06-16T00:00:00.000Z',
+      completedAt: '2026-06-16T01:00:00.000Z',
+      knownAt: '2026-06-16T02:00:00.000Z',
+      recordedBy: 'research-agent',
+    },
+  });
+
+  const evalCtx = () => ({ objects: g.objects, principal: { role: 'independent-evaluator', actorOwner: 'independent-evaluator' } });
+  const resCtx = () => ({ objects: g.objects, principal: { role: 'research-agent', actorOwner: 'research-agent' } });
+  const opsCtx = () => ({ objects: g.objects, principal: { role: 'trading-operations-agent', actorOwner: 'trading-operations-agent' } });
+
+  const applyGuarded = async (guardName, editName, input, role) => {
+    const ctx = { objects: g.objects, principal: { role, actorOwner: role } };
+    const allowed = await guards[guardName](input, ctx);
+    if (!allowed) {
+      const err = new Error(`Guard ${guardName} rejected`);
+      err.status = 409;
+      throw err;
+    }
+    return edits[editName](input, g.context(role));
+  };
+
+  const makeValidOverlapAudit = (sourceDigest = SOURCE_UNSEEN) => JSON.stringify({
+    nonOverlapping: true,
+    causalityVerified: true,
+    purgeHoursVerified: 24,
+    overlaps: [],
+    futureKnowledgeLeaks: [],
+    datasetSourceDigest: sourceDigest,
+  });
+
+  const polV0 = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v0' });
+  const polV1Good = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v1_good' });
+  const polV1Bad = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v1_bad' });
+  const polMalicious = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'UNVETTED_MALICIOUS_POLICY' });
+  const zeroPriorLineage = (fam = FAM) => JSON.stringify({
+    datasetFamily: fam,
+    isBaselineZeroPriorFeedback: true,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [],
+    consumedIntervals: [],
+  });
+  const cleanLineage = (fam = FAM) => JSON.stringify({
+    datasetFamily: fam,
+    isBaselineZeroPriorFeedback: false,
+    studyRefs: [studyId],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [priorDirId],
+    consumedIntervals: [{
+      datasetSourceDigest: SOURCE_PRIOR,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      labelHorizonHours: 24,
+      purgeHours: 24,
+      knownAt: '2026-06-20T00:00:00.000Z',
+    }],
+    latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+  });
+
+  const v0Input = {
+    versionId: 'gov:researcher:unit:v0',
+    title: 'Unit v0',
+    family: 'unit_fam',
+    status: 'active',
+    policySpecJson: polV0,
+    configDigest: computeResearcherConfigDigest(polV0),
+    codeCommitSha: COMMIT_SHA,
+    codeDigest: CODE_DIGEST,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: zeroPriorLineage(),
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  };
+  assert.equal(await guards.CanRegisterResearcherVersion(v0Input, resCtx()), false, 'research-agent denied CanRegisterResearcherVersion');
+  assert.equal(await guards.CanRegisterResearcherVersion(v0Input, evalCtx()), true);
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', v0Input, 'independent-evaluator');
+  // Exact idempotent replay returns true
+  assert.equal(await guards.CanRegisterResearcherVersion(v0Input, evalCtx()), true, 'Idempotent replay of RegisterResearcherVersion must succeed');
+
+  // P0-1 ATTACK_1A: Silent in-place mutation of active ResearcherVersion policySpecJson -> REJECTED!
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({
+      ...v0Input,
+      policySpecJson: polMalicious,
+      configDigest: computeResearcherConfigDigest(polMalicious),
+      effectiveAt: '2026-06-21T01:00:00.000Z',
+      updatedAt: '2026-06-21T01:00:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-1 ATTACK_1A: Silent in-place active policy mutation via RegisterResearcherVersion must be rejected',
+  );
+  // P0-1 ATTACK_1B: Direct retire of v0 or direct active creation of subsequent version -> REJECTED!
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({
+      ...v0Input,
+      status: 'retired',
+      effectiveAt: '2026-06-21T01:00:00.000Z',
+      updatedAt: '2026-06-21T01:00:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-1 ATTACK_1B: Direct retire via RegisterResearcherVersion must be rejected',
+  );
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({
+      ...v0Input,
+      versionId: 'gov:researcher:unit:v0-dup-active',
+      status: 'active',
+    }, evalCtx()),
+    false,
+    'P0-1: Second active version in same family must be rejected',
+  );
+
+  // P0-2 ATTACK_2: Non-baseline candidate spoofing isBaselineZeroPriorFeedback: true -> REJECTED!
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({
+      ...v0Input,
+      versionId: 'gov:researcher:unit:v1-spoof-zero',
+      parentVersionRef: 'gov:researcher:unit:v0',
+      status: 'candidate',
+      feedbackLineageJson: zeroPriorLineage(),
+    }, evalCtx()),
+    false,
+    'P0-2 ATTACK_2: Candidate spoofing isBaselineZeroPriorFeedback=true must be rejected at RegisterResearcherVersion',
+  );
+
+  // P0-5 ATTACK_5: knownAt > effectiveAt -> REJECTED!
+  assert.equal(
+    await guards.CanRegisterResearcherVersion({
+      ...v0Input,
+      versionId: 'gov:researcher:unit:v1-future-known',
+      parentVersionRef: 'gov:researcher:unit:v0',
+      status: 'candidate',
+      feedbackLineageJson: cleanLineage(),
+      createdAt: '2026-06-22T00:00:00.000Z',
+      knownAt: '2026-08-20T00:00:00.000Z',
+      effectiveAt: '2026-06-22T00:00:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-5 ATTACK_5: ResearcherVersion with knownAt > effectiveAt must be rejected',
+  );
+
+  // Non-research role rejected with 403 on queries
+  await assert.rejects(
+    () => queries.QueryResearcherImprovementStatus({ family: 'unit_fam', asOf: '2026-07-16T00:00:00.000Z' }, opsCtx()),
+    (err) => err.status === 403,
+  );
+  await assert.rejects(
+    () => queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T00:00:00.000Z' }, opsCtx()),
+    (err) => err.status === 403,
+  );
+
+  // Register candidates (good, bad, future, missing, retroactive post-eval)
+  const registerCand = (id, pol, lineage, ts = '2026-06-22T00:00:00.000Z', dirs = [priorDirId], fam = 'unit_fam', parent = 'gov:researcher:unit:v0') =>
+    applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+      versionId: id,
+      title: `Candidate ${id}`,
+      family: fam,
+      parentVersionRef: parent,
+      status: 'candidate',
+      policySpecJson: pol,
+      configDigest: computeResearcherConfigDigest(pol),
+      codeCommitSha: COMMIT_SHA,
+      codeDigest: CODE_DIGEST,
+      addressedDirectiveRefsJson: JSON.stringify(dirs),
+      feedbackLineageJson: lineage,
+      createdAt: ts,
+      knownAt: ts,
+      effectiveAt: ts,
+      updatedAt: ts,
+    }, 'independent-evaluator');
+
+  await registerCand('gov:researcher:unit:v1-good', polV1Good, cleanLineage());
+  await registerCand('gov:researcher:unit:v1-bad', polV1Bad, cleanLineage());
+  await registerCand('gov:researcher:unit:v1-future', polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId, futureDirId]);
+  await registerCand('gov:researcher:unit:v1-retroactive', polV1Good, cleanLineage(), '2026-08-15T00:00:00.000Z', [priorDirId]);
+  await registerCand('gov:researcher:unit:v1-missing', polV1Good, JSON.stringify({
+    datasetFamily: FAM,
+    isBaselineZeroPriorFeedback: false,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: [],
+    directiveRefs: [],
+    consumedIntervals: [],
+  }));
+
+  const makeTraj = (id, verRef, opts = {}) => {
+    const gross = opts.gross ?? 12.0;
+    const fee = opts.fee ?? 6.0;
+    const slip = opts.slip ?? 2.0;
+    const net = Number((gross - fee - slip).toFixed(6));
+    const trialsExec = opts.trialsExecuted ?? 8;
+    const preEval = opts.preEval ?? 0;
+    return {
+      trajectoryId: id,
+      title: `Traj ${id}`,
+      studyRef: opts.studyRef ?? studyId,
+      researcherVersionRef: verRef,
+      datasetFamily: opts.datasetFamily ?? FAM,
+      frozenProtocolDigest: opts.frozenProtocolDigest ?? PROTOCOL_DIGEST,
+      datasetSourceDigest: opts.sourceDigest ?? SOURCE_UNSEEN,
+      datasetSourceUri: 'artifact://synthetic/p4-unit.parquet',
+      evalSplitRef: opts.evalSplitRef ?? unseenSplitId,
+      evalLabelRangeFrom: opts.from ?? '2026-07-01T00:00:00.000Z',
+      evalLabelRangeTo: opts.to ?? '2026-07-15T00:00:00.000Z',
+      evalLabelHorizonHours: opts.evalLabelHorizonHours ?? 24,
+      evalPurgeHours: opts.evalPurgeHours ?? 24,
+      seed: opts.seed ?? CANONICAL_SEEDS[0],
+      maxCandidates: opts.maxCandidates ?? 12,
+      candidatesEvaluated: opts.candidatesEvaluated ?? (trialsExec + preEval),
+      trialsPlanned: opts.trialsPlanned ?? 8,
+      trialsExecuted: trialsExec,
+      validCount: opts.validCount ?? 3,
+      falsifiedCount: opts.falsifiedCount ?? 5,
+      preEvalEliminatedCount: preEval,
+      repeatedFailureCount: opts.repFail ?? 3,
+      cpuSecondsUsed: opts.cpuUsed ?? 10.0,
+      cpuSecondsCap: opts.cpuSecondsCap ?? 30.0,
+      wallClockSecondsUsed: opts.wallUsed ?? 12.0,
+      wallClockSecondsCap: opts.wallClockSecondsCap ?? 45.0,
+      stopReason: opts.stopReason ?? 'completed_queue',
+      costAccountingJson: JSON.stringify({
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: gross,
+        feeBps: fee,
+        slippageBps: slip,
+        totalCostBps: Number((fee + slip).toFixed(6)),
+        netReturnBps: net,
+        residualBps: opts.residualBps ?? 0,
+      }),
+      netReturnBps: net,
+      orthogonalizedIncrementalNetBps: opts.ortho ?? 2.0,
+      cumulativeTrialsDenominator: opts.cumTrials ?? trialsExec,
+      startedAt: '2026-07-16T01:00:00.000Z',
+      completedAt: '2026-07-16T01:05:00.000Z',
+      knownAt: '2026-07-16T01:06:00.000Z',
+    };
+  };
+
+  // Trajectory guard negative checks: non-zero residual, budget exceeded, evaluator role, P0-4 ATTACK_4 zero-trial fabricated PnL, P1-3 missing/marked/mismatched evalSplitRef!
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:bad-res', 'gov:researcher:unit:v0', { residualBps: 0.5 }), resCtx()), false);
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:bad-cap', 'gov:researcher:unit:v0', { trialsExecuted: 9, validCount: 4, falsifiedCount: 5 }), resCtx()), false);
+  assert.equal(await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:unauth', 'gov:researcher:unit:v0'), evalCtx()), false);
+  // P0-4 ATTACK_4: Zero-trial trajectory with fabricated +999 bps net return -> REJECTED!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:attack4-zero-trials', 'gov:researcher:unit:v1-good', {
+      trialsExecuted: 0, validCount: 0, falsifiedCount: 0, repFail: 0, cpuUsed: 0, wallUsed: 0,
+      gross: 999.0, fee: 0, slip: 0, ortho: 999.0, cumTrials: 0, stopReason: 'completed_queue',
+    }), resCtx()),
+    false,
+    'P0-4 ATTACK_4: Zero-trial fabricated +999 bps trajectory must be rejected',
+  );
+  // P1-3: Missing, marked SEALED_HOLDOUT, and window-mismatched evalSplitRef -> ALL REJECTED!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:p13-missing-split', 'gov:researcher:unit:v0', { evalSplitRef: 'gov:split:does-not-exist' }), resCtx()),
+    false,
+    'P1-3: Non-existent evalSplitRef must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:p13-sealed-split', 'gov:researcher:unit:v0', { evalSplitRef: sealedSplitId }), resCtx()),
+    false,
+    'P1-3: Marked SEALED_HOLDOUT evalSplitRef must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:p13-mismatch-window', 'gov:researcher:unit:v0', { from: '2026-07-02T00:00:00.000Z' }), resCtx()),
+    false,
+    'P1-3: evalSplitRef with mismatched [rangeFrom, rangeTo] must be rejected',
+  );
+  // P2-R2-1: Unfrozen ValidationSplit (frozen: false) must be rejected!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:p2-r2-1-unfrozen', 'gov:researcher:unit:v0', { evalSplitRef: 'gov:split:p4-unit-unfrozen' }), resCtx()),
+    false,
+    'P2-R2-1: evalSplitRef with frozen !== true must be rejected',
+  );
+
+  const recordTrajAndEff = async (prefix, verRef, opts = {}) => {
+    const perSeed = Array.isArray(opts.perSeed) ? opts.perSeed : CANONICAL_SEEDS.map(() => opts);
+    const trajs = [];
+    let cum = 0;
+    for (let i = 0; i < CANONICAL_SEEDS.length; i += 1) {
+      const sOpts = { ...opts, ...(perSeed[i] ?? {}), seed: CANONICAL_SEEDS[i] };
+      const tExec = sOpts.trialsExecuted ?? 8;
+      cum += tExec;
+      const t = makeTraj(`gov:traj:${prefix}-s${i + 1}`, verRef, { ...sOpts, cumTrials: cum });
+      await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
+      trajs.push(t);
+    }
+    const m = recomputeResearchEfficiencyFromTrajectories(trajs, CANONICAL_P4_PROTOCOL_SPEC).metrics;
+    const eff = {
+      efficiencyId: `gov:eff:${prefix}`,
+      title: `Eff ${prefix}`,
+      studyRef: trajs[0].studyRef,
+      researcherVersionRef: verRef,
+      datasetFamily: trajs[0].datasetFamily,
+      benchmarkId: opts.benchmarkId ?? 'unit-bench-1',
+      frozenProtocolDigest: PROTOCOL_DIGEST,
+      trajectoryRefsJson: JSON.stringify(trajs.map((t) => t.trajectoryId).sort()),
+      evalSplitRef: m.evalSplitRef,
+      datasetSourceDigest: trajs[0].datasetSourceDigest,
+      evalCoverageFrom: m.evalCoverageFrom,
+      evalCoverageTo: m.evalCoverageTo,
+      evalLabelHorizonHours: 24,
+      evalPurgeHours: 24,
+      maxCandidatesPerSeed: m.maxCandidatesPerSeed,
+      trialsPlannedPerSeed: m.trialsPlannedPerSeed,
+      cpuSecondsCapPerSeed: m.cpuSecondsCapPerSeed,
+      wallClockSecondsCapPerSeed: m.wallClockSecondsCapPerSeed,
+      incompleteOrFailedSeedCount: m.incompleteOrFailedSeedCount,
+      seedCount: m.seedCount,
+      totalTrialsExecuted: m.totalTrialsExecuted,
+      validYieldPerTrial: m.validYieldPerTrial,
+      validYieldPerCpuSec: m.validYieldPerCpuSec,
+      repeatedFailureRate: m.repeatedFailureRate,
+      preEvalWasteRate: m.preEvalWasteRate,
+      meanNetReturnBps: m.meanNetReturnBps,
+      meanOrthogonalizedIncrementalNetBps: m.meanOrthogonalizedIncrementalNetBps,
+      totalCpuSeconds: m.totalCpuSeconds,
+      totalWallClockSeconds: m.totalWallClockSeconds,
+      cumulativeTrialsDenominator: m.cumulativeTrialsDenominator,
+      evaluatedAt: '2026-07-16T02:00:00.000Z',
+      knownAt: '2026-07-16T02:01:00.000Z',
+    };
+    assert.equal(await guards.CanRecordResearchEfficiency({ ...eff, meanNetReturnBps: eff.meanNetReturnBps + 1.0 }, evalCtx()), false);
+    assert.equal(await guards.CanRecordResearchEfficiency(eff, resCtx()), false);
+    await applyGuarded('CanRecordResearchEfficiency', 'RecordResearchEfficiency', eff, 'independent-evaluator');
+    return eff.efficiencyId;
+  };
+
+  const baseEffId = await recordTrajAndEff('u-base', 'gov:researcher:unit:v0', { gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const goodEffId = await recordTrajAndEff('u-good', 'gov:researcher:unit:v1-good', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const badEffId = await recordTrajAndEff('u-bad', 'gov:researcher:unit:v1-bad', { gross: 7.0, validCount: 1, falsifiedCount: 7, repFail: 4, ortho: -1.0 });
+  const futureEffId = await recordTrajAndEff('u-future', 'gov:researcher:unit:v1-future', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const retroEffId = await recordTrajAndEff('u-retro', 'gov:researcher:unit:v1-retroactive', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+  const missingEffId = await recordTrajAndEff('u-missing', 'gov:researcher:unit:v1-missing', { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+
+  // Overlap family setup (overlapping with priorRunId on FAM_OVERLAP / SOURCE_PRIOR)
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: 'gov:researcher:ov:v0',
+    family: 'ov_fam',
+    feedbackLineageJson: zeroPriorLineage(FAM_OVERLAP),
+  }, 'independent-evaluator');
+  await registerCand('gov:researcher:ov:v1', polV1Good, cleanLineage(FAM_OVERLAP), '2026-06-22T00:00:00.000Z', [priorDirId], 'ov_fam', 'gov:researcher:ov:v0');
+  const overlapBaseEffId = await recordTrajAndEff('u-ov-base', 'gov:researcher:ov:v0', {
+    studyRef: overlapStudyId, datasetFamily: FAM_OVERLAP, evalSplitRef: priorDevSplitId,
+    sourceDigest: SOURCE_PRIOR, gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5,
+  });
+  const overlapCandEffId = await recordTrajAndEff('u-ov-cand', 'gov:researcher:ov:v1', {
+    studyRef: overlapStudyId, datasetFamily: FAM_OVERLAP, evalSplitRef: priorDevSplitId,
+    sourceDigest: SOURCE_PRIOR, gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5,
+  });
+
+  const baseDec = {
+    studyRef: studyId,
+    family: 'unit_fam',
+    datasetFamily: FAM,
+    benchmarkId: 'unit-bench-1',
+    frozenProtocolDigest: PROTOCOL_DIGEST,
+    baselineVersionRef: 'gov:researcher:unit:v0',
+    overlapAuditJson: makeValidOverlapAudit(SOURCE_UNSEEN),
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    knownAt: '2026-07-16T03:01:00.000Z',
+  };
+
+  // All Round-1 P0-3 validator regressions (ATTACK_3A, ATTACK_3B, ATTACK_3D)
+  const attack3ALineage = {
+    datasetFamily: FAM,
+    studyRefs: [],
+    factoryRunRefs: [],
+    evaluationReportRefs: ['src:eval:a3a'],
+    directiveRefs: [],
+    intervalsWithMs: [],
+    latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+  };
+  const attack3ARes = evaluateP4OverlapAndCausality({
+    candidateLineage: attack3ALineage,
+    candidateCreatedAt: '2026-06-22T00:00:00.000Z',
+    candidateKnownAt: '2026-06-22T00:00:00.000Z',
+    evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+    evalCoverageTo: '2026-07-15T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    datasetFamily: FAM,
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    evalReportById: new Map([['src:eval:a3a', { reportId: 'src:eval:a3a', splitRef: 'gov:split:a3a', knownAt: '2026-06-20T00:00:00.000Z' }]]),
+    splitById: new Map([['gov:split:a3a', { splitId: 'gov:split:a3a', datasetFamily: FAM, evidenceDigest: 'f'.repeat(64), rangeFrom: '2026-07-01T00:00:00.000Z', rangeTo: '2026-07-15T00:00:00.000Z' }]]),
+  });
+  assert.equal(attack3ARes.ok, false, 'P0-3 ATTACK_3A: EvaluationReport overlapping split with different evidenceDigest on same datasetFamily must fail closed');
+  assert.equal(attack3ARes.reason, 'eval_window_overlaps_prior_or_feedback_lineage');
+
+  const attack3BRes = evaluateP4OverlapAndCausality({
+    candidateLineage: attack3ALineage,
+    candidateCreatedAt: '2026-06-22T00:00:00.000Z',
+    candidateKnownAt: '2026-06-22T00:00:00.000Z',
+    evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+    evalCoverageTo: '2026-07-15T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    datasetFamily: FAM,
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    evalReportById: new Map([['src:eval:a3a', { reportId: 'src:eval:a3a', splitRef: 'gov:split:marked-missing', knownAt: '2026-06-20T00:00:00.000Z' }]]),
+    splitById: new Map(),
+  });
+  assert.equal(attack3BRes.ok, false, 'P0-3 ATTACK_3B: Referenced EvaluationReport pointing to marked/missing split must fail closed');
+  assert.equal(attack3BRes.reason, 'missing_independence_evidence');
+
+  const attack3DRes = evaluateP4OverlapAndCausality({
+    candidateLineage: {
+      datasetFamily: FAM,
+      studyRefs: ['gov:study:a3d-no-knownat'],
+      factoryRunRefs: [],
+      evaluationReportRefs: [],
+      directiveRefs: [],
+      intervalsWithMs: [],
+      latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+    },
+    candidateCreatedAt: '2026-06-22T00:00:00.000Z',
+    candidateKnownAt: '2026-06-22T00:00:00.000Z',
+    evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+    evalCoverageTo: '2026-07-15T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    datasetFamily: FAM,
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    studyById: new Map([['gov:study:a3d-no-knownat', { studyId: 'gov:study:a3d-no-knownat', datasetFamily: 'other-family', periodFrom: '2026-06-01T00:00:00.000Z', periodTo: '2026-07-20T00:00:00.000Z' }]]),
+  });
+  assert.equal(attack3DRes.ok, false, 'P0-3 ATTACK_3D: Study missing knownAt must fail closed');
+  assert.equal(attack3DRes.reason, 'missing_independence_evidence');
+
+  const attack3DFuturePeriodRes = evaluateP4OverlapAndCausality({
+    candidateLineage: {
+      datasetFamily: FAM,
+      studyRefs: ['gov:study:a3d-future-period'],
+      factoryRunRefs: [],
+      evaluationReportRefs: [],
+      directiveRefs: [],
+      intervalsWithMs: [],
+      latestFeedbackKnownAt: '2026-06-20T00:00:00.000Z',
+    },
+    candidateCreatedAt: '2026-06-22T00:00:00.000Z',
+    candidateKnownAt: '2026-06-22T00:00:00.000Z',
+    evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+    evalCoverageTo: '2026-07-15T00:00:00.000Z',
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    datasetFamily: FAM,
+    decidedAt: '2026-07-16T03:00:00.000Z',
+    studyById: new Map([['gov:study:a3d-future-period', { studyId: 'gov:study:a3d-future-period', datasetFamily: 'other-family', knownAt: '2026-06-20T00:00:00.000Z', periodFrom: '2026-06-01T00:00:00.000Z', periodTo: '2026-07-20T00:00:00.000Z' }]]),
+  });
+  assert.equal(attack3DFuturePeriodRes.ok, false, 'P0-3 ATTACK_3D: Cross-family Study with periodTo > evalCoverageFrom must fail closed');
+  assert.equal(attack3DFuturePeriodRes.reason, 'future_knowledge_leak_in_candidate_lineage');
+
+  // Guard-level negative adopt checks (overlap, future directive, ATTACK_3C retroactive candidate, missing lineage, sub-threshold, ATTACK_6 bad overlapAuditJson)
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    studyRef: overlapStudyId,
+    family: 'ov_fam',
+    datasetFamily: FAM_OVERLAP,
+    baselineVersionRef: 'gov:researcher:ov:v0',
+    candidateVersionRef: 'gov:researcher:ov:v1',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: overlapBaseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: overlapCandEffId },
+    overlapAuditJson: makeValidOverlapAudit(SOURCE_PRIOR),
+    decisionId: 'gov:dec:u-neg-overlap',
+    title: 'Overlap via prior FactorFactoryRun on SOURCE_PRIOR',
+    verdict: 'adopt',
+    rationale: 'Must reject overlap with prior FactorFactoryRun on SOURCE_PRIOR',
+  }, evalCtx()), false, 'Overlap with prior FactorFactoryRun on same source must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-future',
+    title: 'Future knowledge directive',
+    candidateVersionRef: 'gov:researcher:unit:v1-future',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: futureEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject future directive knownAt > evalCoverageFrom',
+  }, evalCtx()), false, 'Future knowledge must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-attack3c',
+    title: 'P0-3 ATTACK_3C Post-Eval Created Candidate',
+    candidateVersionRef: 'gov:researcher:unit:v1-retroactive',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: retroEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject candidate created after eval window opened',
+    decidedAt: '2026-08-20T00:00:00.000Z',
+    knownAt: '2026-08-20T00:01:00.000Z',
+  }, evalCtx()), false, 'P0-3 ATTACK_3C: Post-eval-created candidate must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-missing',
+    title: 'Missing lineage evidence',
+    candidateVersionRef: 'gov:researcher:unit:v1-missing',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: missingEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject missing lineage',
+  }, evalCtx()), false, 'Missing lineage must fail closed');
+
+  assert.equal(await guards.CanRecordImprovementDecision({
+    ...baseDec,
+    decisionId: 'gov:dec:u-neg-sub',
+    title: 'Sub-threshold candidate',
+    candidateVersionRef: 'gov:researcher:unit:v1-bad',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+    verdict: 'adopt',
+    rationale: 'Must reject non-positive net return',
+  }, evalCtx()), false, 'Sub-threshold candidate adopt must fail closed');
+
+  // P1-2 ATTACK_6: Empty {} or contradictory overlapAuditJson on adopt -> REJECTED!
+  for (const badAudit of [
+    '{}',
+    JSON.stringify({ nonOverlapping: false, causalityVerified: true, purgeHoursVerified: 24, overlaps: ['fake'], futureKnowledgeLeaks: [], datasetSourceDigest: SOURCE_UNSEEN }),
+    JSON.stringify({ nonOverlapping: true, causalityVerified: true, purgeHoursVerified: 24, overlaps: [], futureKnowledgeLeaks: [], datasetSourceDigest: '0'.repeat(64) }),
+  ]) {
+    assert.equal(await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:u-neg-attack6',
+      title: 'P1-2 ATTACK_6 Contradictory overlapAuditJson',
+      candidateVersionRef: 'gov:researcher:unit:v1-good',
+      baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+      verdict: 'adopt',
+      rationale: 'Must reject contradictory or empty overlapAuditJson',
+      overlapAuditJson: badAudit,
+    }, evalCtx()), false, `P1-2 ATTACK_6: bad overlapAuditJson ${badAudit} must fail closed`);
+  }
+
+  // Lifecycle: reject -> ATTACK_R2_1 rejected -> adopt -> ATTACK_R2_2 rejected -> rollback!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-reject',
+    title: 'Reject v1-bad',
+    candidateVersionRef: 'gov:researcher:unit:v1-bad',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+    verdict: 'reject',
+    rationale: 'Unforced rejection of v1-bad',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T03:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  // P0-R2-1 ATTACK_R2_1: 2-step reject -> rollback promotion hijack (swapped refs: baseline=v1-bad, candidate=v0) -> REJECTED!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:u-attack-r2-1',
+      title: 'ATTACK_R2_1 Reject-Then-Rollback Promotion Hijack',
+      baselineVersionRef: 'gov:researcher:unit:v1-bad',
+      candidateVersionRef: 'gov:researcher:unit:v0',
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+      verdict: 'rollback',
+      rationale: 'Attempt to promote rejected v1-bad by rolling back bootstrap v0',
+      decidedAt: '2026-07-16T03:15:00.000Z',
+      knownAt: '2026-07-16T03:16:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-R2-1 ATTACK_R2_1: reject(v0, v1-bad) -> rollback(baseline=v1-bad, candidate=v0) must fail closed',
+  );
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T03:20:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-adopt',
+    title: 'Adopt v1-good',
+    candidateVersionRef: 'gov:researcher:unit:v1-good',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+    verdict: 'adopt',
+    rationale: 'Adopt v1-good on clean unseen synthetic benchmark',
+    decidedAt: '2026-07-16T04:00:00.000Z',
+    knownAt: '2026-07-16T04:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T04:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v1-good');
+
+  // P0-R2-1 ATTACK_R2_2: Rollback targeting previously rejected v1-bad after valid adopt(v0 -> v1-good) -> REJECTED!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:u-attack-r2-2',
+      title: 'ATTACK_R2_2 Rollback to Rejected Candidate After Valid Adopt',
+      baselineVersionRef: 'gov:researcher:unit:v1-bad',
+      candidateVersionRef: 'gov:researcher:unit:v1-good',
+      baselineEfficiency: { type: 'ResearchEfficiency', id: badEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+      verdict: 'rollback',
+      rationale: 'Attempt to activate never-active rejected v1-bad via rollback from v1-good',
+      decidedAt: '2026-07-16T04:15:00.000Z',
+      knownAt: '2026-07-16T04:16:00.000Z',
+    }, evalCtx()),
+    false,
+    'P0-R2-1 ATTACK_R2_2: rollback(baseline=v1-bad, candidate=v1-good) must fail closed',
+  );
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T04:20:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v1-good');
+
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:u-rollback',
+    title: 'Rollback to v0',
+    candidateVersionRef: 'gov:researcher:unit:v1-good',
+    baselineEfficiency: { type: 'ResearchEfficiency', id: baseEffId },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: goodEffId },
+    verdict: 'rollback',
+    rationale: 'Rollback v1-good back to v0',
+    decidedAt: '2026-07-16T05:00:00.000Z',
+    knownAt: '2026-07-16T05:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: 'unit_fam', asOf: '2026-07-16T05:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, 'gov:researcher:unit:v0');
+
+  // P0-R2-1 Legitimate Chained Rollback: adopt(c0 -> c1) -> adopt(c1 -> c2) -> reject skip(c2 -> c0) -> rollback(c2 -> c1) -> rollback(c1 -> c0)!
+  const chainFam = 'chain_rb_fam';
+  const c0Id = 'gov:researcher:chain:c0';
+  const c1Id = 'gov:researcher:chain:c1';
+  const c2Id = 'gov:researcher:chain:c2';
+  const polC2 = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v2_chained' });
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: c0Id,
+    title: 'Chain Baseline c0',
+    family: chainFam,
+    status: 'active',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  }, 'independent-evaluator');
+  await registerCand(c1Id, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], chainFam, c0Id);
+  await registerCand(c2Id, polC2, cleanLineage(), '2026-06-22T01:00:00.000Z', [priorDirId], chainFam, c1Id);
+  const c0Eff = await recordTrajAndEff('ch-c0', c0Id, {
+    gross: 10.0, ortho: 1.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=2.0, repFail = 6/20 = 0.30
+  });
+  const c1Eff = await recordTrajAndEff('ch-c1', c1Id, {
+    gross: 15.0, ortho: 3.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=7.0 (+5.0), repFail = 2/20 = 0.10 (<= 0.15 and <= 0.10)
+  });
+  const c2Eff = await recordTrajAndEff('ch-c2', c2Id, {
+    gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0,
+  }); // net=12.0 (+5.0), repFail = 0.0 (<= 0.05 and <= 0.10)
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-adopt-c1',
+    title: 'Chain Adopt c0 -> c1',
+    family: chainFam,
+    baselineVersionRef: c0Id,
+    candidateVersionRef: c1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    verdict: 'adopt',
+    rationale: 'Chained adopt step 1',
+    decidedAt: '2026-07-16T06:00:00.000Z',
+    knownAt: '2026-07-16T06:01:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:05:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c1Id);
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-adopt-c2',
+    title: 'Chain Adopt c1 -> c2',
+    family: chainFam,
+    baselineVersionRef: c1Id,
+    candidateVersionRef: c2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+    verdict: 'adopt',
+    rationale: 'Chained adopt step 2',
+    decidedAt: '2026-07-16T06:10:00.000Z',
+    knownAt: '2026-07-16T06:11:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:15:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c2Id);
+  // Skipping intermediate baseline (c2 -> c0 directly) must fail closed
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:ch-skip-c0',
+      title: 'Invalid Skip Rollback c2 -> c0',
+      family: chainFam,
+      baselineVersionRef: c0Id,
+      candidateVersionRef: c2Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+      verdict: 'rollback',
+      rationale: 'Must unwind to exact replaced baseline c1 first',
+      decidedAt: '2026-07-16T06:20:00.000Z',
+      knownAt: '2026-07-16T06:21:00.000Z',
+    }, evalCtx()),
+    false,
+    'Skipping intermediate baseline in chained rollback (c2 -> c0) must fail closed',
+  );
+  // Unwind c2 -> c1 -> c0 cleanly!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-rb-c2-c1',
+    title: 'Chain Rollback c2 -> c1',
+    family: chainFam,
+    baselineVersionRef: c1Id,
+    candidateVersionRef: c2Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c2Eff },
+    verdict: 'rollback',
+    rationale: 'Chained rollback step 1 (c2 -> c1)',
+    decidedAt: '2026-07-16T06:25:00.000Z',
+    knownAt: '2026-07-16T06:26:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:30:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c1Id);
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:ch-rb-c1-c0',
+    title: 'Chain Rollback c1 -> c0',
+    family: chainFam,
+    baselineVersionRef: c0Id,
+    candidateVersionRef: c1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: c0Eff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: c1Eff },
+    verdict: 'rollback',
+    rationale: 'Chained rollback step 2 (c1 -> c0)',
+    decidedAt: '2026-07-16T06:35:00.000Z',
+    knownAt: '2026-07-16T06:36:00.000Z',
+  }, 'independent-evaluator');
+  assert.equal((await queries.ResolveActiveResearcherVersion({ family: chainFam, asOf: '2026-07-16T06:40:00.000Z', datasetFamily: FAM }, resCtx())).versionId, c0Id);
+
+  // P0-1 Bi-temporal > 32 GOVERNED transitions (36 transitions = 18 adopt + 18 rollback cycles via RecordImprovementDecision, ZERO statusLedgerJson!)
+  const histFam = 'hist36_gov_fam';
+  const histV0Id = 'gov:researcher:hist36:v0';
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: histV0Id,
+    title: 'Hist36 Baseline v0',
+    family: histFam,
+    status: 'active',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  }, 'independent-evaluator');
+  const histBaseEff = await recordTrajAndEff('h36-v0', histV0Id, { gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const histDecBaseMs = Date.parse('2026-07-17T00:00:00.000Z');
+  for (let k = 1; k <= 18; k += 1) {
+    const candId = `gov:researcher:hist36:v${k}`;
+    const pJson = canonicalJsonBoundary({ policySchema: 'monday.v3.researcher_policy.v1', mode: 'v1_good', cycle: k });
+    await registerCand(candId, pJson, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], histFam, histV0Id);
+    const candEff = await recordTrajAndEff(`h36-v${k}`, candId, { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+    const adoptAt = new Date(histDecBaseMs + ((k * 2 - 1) * 60_000)).toISOString();
+    const rollbackAt = new Date(histDecBaseMs + ((k * 2) * 60_000)).toISOString();
+    await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+      ...baseDec,
+      decisionId: `gov:dec:h36-adopt-${k}`,
+      title: `Hist36 Adopt ${k}`,
+      family: histFam,
+      baselineVersionRef: histV0Id,
+      candidateVersionRef: candId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: histBaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: candEff },
+      verdict: 'adopt',
+      rationale: `Governed bi-temporal cycle ${k} adopt`,
+      decidedAt: adoptAt,
+      knownAt: adoptAt,
+    }, 'independent-evaluator');
+    await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+      ...baseDec,
+      decisionId: `gov:dec:h36-rollback-${k}`,
+      title: `Hist36 Rollback ${k}`,
+      family: histFam,
+      baselineVersionRef: histV0Id,
+      candidateVersionRef: candId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: histBaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: candEff },
+      verdict: 'rollback',
+      rationale: `Governed bi-temporal cycle ${k} rollback`,
+      decidedAt: rollbackAt,
+      knownAt: rollbackAt,
+    }, 'independent-evaluator');
+  }
+  const pitStep15 = await queries.ResolveActiveResearcherVersion(
+    { family: histFam, asOf: new Date(histDecBaseMs + 15 * 60_000 + 5000).toISOString(), datasetFamily: FAM },
+    resCtx(),
+  );
+  assert.equal(pitStep15.versionId, 'gov:researcher:hist36:v8', 'Engine bi-temporal PIT query must reconstruct governed transition #15 (v8 active)');
+  assert.equal(pitStep15.statusLedgerJson, undefined, 'Zero embedded statusLedgerJson');
+  const pitStep36 = await queries.ResolveActiveResearcherVersion(
+    { family: histFam, asOf: new Date(histDecBaseMs + 36 * 60_000 + 5000).toISOString(), datasetFamily: FAM },
+    resCtx(),
+  );
+  assert.equal(pitStep36.versionId, histV0Id, 'Engine bi-temporal PIT query must reconstruct governed transition #36 (v0 restored)');
+
+  // =========================================================================
+  // P4 Gate-1 Protocol Binding, Complete 3-Seed, Budget/StopReason & Exact Restored Threshold Boundary Regressions
+  // =========================================================================
+  const FORGED_PROTO = 'f'.repeat(64);
+  const protoBindFam = 'p4_proto_bind_unit_fam';
+  const pbBaseId = 'gov:researcher:pb:v0';
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: pbBaseId,
+    title: 'Protocol Binding Unit Baseline v0',
+    family: protoBindFam,
+    status: 'active',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+  }, 'independent-evaluator');
+
+  // 1. Forged/unregistered frozenProtocolDigest -> REJECTED at Trajectory, Efficiency, AND Decision (even when both arms pass the SAME forged digest!)
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-forged-proto', pbBaseId, { frozenProtocolDigest: FORGED_PROTO }), resCtx()),
+    false,
+    'Forged frozenProtocolDigest must be rejected at CanRecordResearchTrajectory',
+  );
+  // Also test unregistered task datasetFamily & unregistered seed!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-bad-seed', pbBaseId, { seed: 'unregistered-seed-999' }), resCtx()),
+    false,
+    'Unregistered seedId must be rejected at CanRecordResearchTrajectory',
+  );
+  // Altered budget caps (maxCandidates != 12, trialsPlanned != 8, cpuSecondsCap != 30, wallClockSecondsCap != 45) -> ALL REJECTED!
+  for (const [label, override] of [
+    ['maxCandidates=10', { maxCandidates: 10 }],
+    ['trialsPlanned=6', { trialsPlanned: 6, trialsExecuted: 6, validCount: 3, falsifiedCount: 3 }],
+    ['cpuSecondsCap=20', { cpuSecondsCap: 20 }],
+    ['wallClockSecondsCap=40', { wallClockSecondsCap: 40 }],
+  ]) {
+    assert.equal(
+      await guards.CanRecordResearchTrajectory(makeTraj(`gov:traj:pb-cap-${label}`, pbBaseId, override), resCtx()),
+      false,
+      `Altered budget cap (${label}) must be rejected at CanRecordResearchTrajectory`,
+    );
+  }
+  // Strict stopReason completeness: partial completion falsely reporting completed_queue, spoofed candidatesEvaluated, unsubstantiated budget_exhausted / wall_timeout -> ALL REJECTED!
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-partial-completed', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, repFail: 0, stopReason: 'completed_queue',
+    }), resCtx()),
+    false,
+    'Partial completion falsely claiming stopReason=completed_queue must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-spoofed-candeval', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 12, repFail: 0, stopReason: 'completed_queue',
+    }), resCtx()),
+    false,
+    'Spoofed candidatesEvaluated != trialsExecuted + preEvalEliminatedCount must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-fake-budget-ex', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, cpuUsed: 5.0, repFail: 0, stopReason: 'budget_exhausted',
+    }), resCtx()),
+    false,
+    'Unsubstantiated budget_exhausted with low CPU and unfinished trials must be rejected',
+  );
+  assert.equal(
+    await guards.CanRecordResearchTrajectory(makeTraj('gov:traj:pb-fake-wall-to', pbBaseId, {
+      trialsExecuted: 3, validCount: 2, falsifiedCount: 1, preEval: 2, candidatesEvaluated: 5, wallUsed: 10.0, repFail: 0, stopReason: 'wall_timeout',
+    }), resCtx()),
+    false,
+    'Unsubstantiated wall_timeout with wallClockUsed < cap - 0.25 must be rejected',
+  );
+
+  // 2. Missing seeds (1/3 seeds, 2/3 seeds, duplicate seed) -> REJECTED at CanRecordResearchEfficiency!
+  const pbBaseEffId = await recordTrajAndEff('pb-base', pbBaseId, {
+    gross: 10.0, ortho: 1.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=2.0, repFail=6/20=0.30, wall=36.0
+  });
+  const pbBaseEffDoc = (await g.objects.read({ type: 'ResearchEfficiency', id: pbBaseEffId })).properties;
+  const pbBaseTrajs = JSON.parse(pbBaseEffDoc.trajectoryRefsJson);
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-1seed',
+      trajectoryRefsJson: JSON.stringify([pbBaseTrajs[0]]),
+      seedCount: 1,
+      totalTrialsExecuted: 8,
+    }, evalCtx()),
+    false,
+    '1/3 seeds must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-2seeds',
+      trajectoryRefsJson: JSON.stringify(pbBaseTrajs.slice(0, 2)),
+      seedCount: 2,
+      totalTrialsExecuted: 16,
+    }, evalCtx()),
+    false,
+    '2/3 seeds must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-dup-seed',
+      trajectoryRefsJson: JSON.stringify([pbBaseTrajs[0], pbBaseTrajs[0], pbBaseTrajs[1]]),
+      seedCount: 3,
+    }, evalCtx()),
+    false,
+    'Duplicate seed trajectoryRefs must be rejected at CanRecordResearchEfficiency',
+  );
+  assert.equal(
+    await guards.CanRecordResearchEfficiency({
+      ...pbBaseEffDoc,
+      efficiencyId: 'gov:eff:pb-forged-proto-eff',
+      frozenProtocolDigest: FORGED_PROTO,
+    }, evalCtx()),
+    false,
+    'Forged frozenProtocolDigest must be rejected at CanRecordResearchEfficiency',
+  );
+
+  // Defense-in-depth at CanRecordImprovementDecision: even if two arms spoofed the SAME forged protocol digest OR SAME altered budget cap directly in storage -> REJECTED!
+  const pbCandSpoofId = 'gov:researcher:pb:v1-spoof';
+  await registerCand(pbCandSpoofId, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const pbCandGoodEffId = await recordTrajAndEff('pb-cand-good', pbCandSpoofId, {
+    gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 3.0,
+  });
+  const pbCandGoodEffDoc = (await g.objects.read({ type: 'ResearchEfficiency', id: pbCandGoodEffId })).properties;
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-base' }, { ...pbBaseEffDoc, efficiencyId: 'gov:eff:pb-forged-base', frozenProtocolDigest: FORGED_PROTO });
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-cand' }, { ...pbCandGoodEffDoc, efficiencyId: 'gov:eff:pb-forged-cand', frozenProtocolDigest: FORGED_PROTO });
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-both-forged-proto',
+      title: 'Both Arms Same Forged Protocol Digest',
+      family: protoBindFam,
+      frozenProtocolDigest: FORGED_PROTO,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandSpoofId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-base' },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-forged-cand' },
+      verdict: 'adopt',
+      rationale: 'Must fail closed even when both arms submit identical forged protocol digest',
+    }, evalCtx()),
+    false,
+    'Both arms passing SAME forged frozenProtocolDigest must fail closed at CanRecordImprovementDecision',
+  );
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-base' }, { ...pbBaseEffDoc, efficiencyId: 'gov:eff:pb-altcap-base', maxCandidatesPerSeed: 10 });
+  await g.objects.create({ type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-cand' }, { ...pbCandGoodEffDoc, efficiencyId: 'gov:eff:pb-altcap-cand', maxCandidatesPerSeed: 10 });
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-both-alt-cap',
+      title: 'Both Arms Same Altered Budget Cap',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandSpoofId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-base' },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: 'gov:eff:pb-altcap-cand' },
+      verdict: 'adopt',
+      rationale: 'Must fail closed even when both arms alter maxCandidatesPerSeed identically',
+    }, evalCtx()),
+    false,
+    'Both arms changing SAME budget cap must fail closed at CanRecordImprovementDecision',
+  );
+
+  // 3. Failed trajectory (stopReason='fail_closed_gate_error') honestly recorded in 3-seed efficiency (incompleteOrFailedSeedCount=1) -> REJECTED on adopt, ALLOWED on reject!
+  const pbCandFailSampleId = 'gov:researcher:pb:v1-fail-sample';
+  await registerCand(pbCandFailSampleId, polV1Good, cleanLineage(), '2026-06-22T00:05:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const pbFailSampleEffId = await recordTrajAndEff('pb-fail-sample', pbCandFailSampleId, {
+    perSeed: [
+      { gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0, stopReason: 'completed_queue' },
+      { gross: 20.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 5.0, stopReason: 'completed_queue' },
+      { gross: 0.0, fee: 0.0, slip: 0.0, trialsExecuted: 0, validCount: 0, falsifiedCount: 0, preEval: 0, candidatesEvaluated: 0, repFail: 0, cpuUsed: 0.0, wallUsed: 0.0, ortho: 0.0, stopReason: 'fail_closed_gate_error' },
+    ],
+  });
+  const pbFailEffStored = (await g.objects.read({ type: 'ResearchEfficiency', id: pbFailSampleEffId })).properties;
+  assert.equal(pbFailEffStored.incompleteOrFailedSeedCount, 1, 'Efficiency must accurately track incompleteOrFailedSeedCount=1');
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-adopt-fail-sample',
+      title: 'Adopt Candidate With Failed Seed Sample',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandFailSampleId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: pbBaseEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: pbFailSampleEffId },
+      verdict: 'adopt',
+      rationale: 'Must reject adopt when any seed ended in fail_closed_gate_error',
+    }, evalCtx()),
+    false,
+    'Candidate with fail_closed_gate_error seed must fail closed on adopt',
+  );
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:pb-reject-fail-sample',
+      title: 'Reject Candidate With Failed Seed Sample',
+      family: protoBindFam,
+      baselineVersionRef: pbBaseId,
+      candidateVersionRef: pbCandFailSampleId,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: pbBaseEffId },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: pbFailSampleEffId },
+      verdict: 'reject',
+      rationale: 'Honestly reject candidate containing a failed seed',
+    }, evalCtx()),
+    true,
+    'Candidate with fail_closed_gate_error seed may still be honestly rejected',
+  );
+
+  // 4. Exact Restored Unrelaxed Threshold Boundary Tests (direct evaluator AND full guarded CanRecordImprovementDecision!)
+  const mkEffRow = (net, rep, wall, ortho = 2.0, yieldV = 0.5, seeds = 3, trials = 18, inc = 0) => ({
+    seedCount: seeds,
+    totalTrialsExecuted: trials,
+    incompleteOrFailedSeedCount: inc,
+    validYieldPerTrial: yieldV,
+    meanNetReturnBps: net,
+    meanOrthogonalizedIncrementalNetBps: ortho,
+    repeatedFailureRate: rep,
+    totalWallClockSeconds: wall,
+  });
+  // Direct exact decimal boundary matrix:
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(-5.0, 0.20, 30.0), mkEffRow(0.0, 0.10, 30.0)).ok, false, 'candNet === 0.0 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(-5.0, 0.20, 30.0), mkEffRow(0.01, 0.10, 30.0)).ok, true, 'candNet === 0.01 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(5.99, 0.10, 30.0)).ok, false, 'netLift === 4.99 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(6.00, 0.10, 30.0)).ok, true, 'netLift === 5.00 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.30, 30.0), mkEffRow(7.0, 0.15, 30.0)).ok, false, 'base=0.30, cand=0.15 (>0.10) must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.30, 30.0), mkEffRow(7.0, 0.10, 30.0)).ok, true, 'base=0.30, cand=0.10 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.16, 30.0), mkEffRow(7.0, 0.09, 30.0)).ok, false, 'base=0.16, cand=0.09 (>0.08) must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.16, 30.0), mkEffRow(7.0, 0.08, 30.0)).ok, true, 'base=0.16, cand=0.08 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.1001, 30.0)).ok, false, 'base=0.20, cand=0.1001 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 30.0)).ok, true, 'base=0.20, cand=0.10 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.0, 30.0), mkEffRow(7.0, 0.0, 30.0)).ok, true, 'base=0.0, cand=0.0 must PASS');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 33.003)).ok, false, 'wallClockRatio === 1.1001 must FAIL');
+  assert.equal(evaluateP4AdoptionThresholds(mkEffRow(1.0, 0.20, 30.0), mkEffRow(7.0, 0.10, 33.0)).ok, true, 'wallClockRatio === 1.10 must PASS');
+
+  // Guard-level CanRecordImprovementDecision boundary proofs with real 3-seed trajectories!
+  const bndCandId = 'gov:researcher:pb:v1-bnd';
+  await registerCand(bndCandId, polV1Good, cleanLineage(), '2026-06-22T00:10:00.000Z', [priorDirId], protoBindFam, pbBaseId);
+  const bndNegBaseEff = await recordTrajAndEff('pb-bnd-negbase', pbBaseId, {
+    gross: 3.0, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+    ], // net=-5.0, repFail=4/20=0.20, wall=30.0
+  });
+  const bndZeroNetEff = await recordTrajAndEff('pb-bnd-zeronet', bndCandId, {
+    gross: 8.0, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=0.0, lift=+5.0, repFail=2/20=0.10, wall=30.0
+  });
+  const bndPos001Eff = await recordTrajAndEff('pb-bnd-pos001', bndCandId, {
+    gross: 8.01, ortho: 0.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=0.01, lift=+5.01, repFail=2/20=0.10, wall=30.0
+  });
+  const bndLiftBaseEff = await recordTrajAndEff('pb-bnd-liftbase', pbBaseId, {
+    gross: 9.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 2 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 2 },
+    ], // net=1.0, repFail=6/20=0.30, wall=30.0
+  });
+  const bndLift499Eff = await recordTrajAndEff('pb-bnd-lift499', bndCandId, {
+    gross: 13.99, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=5.99, lift=4.99 -> FAIL
+  });
+  const bndLift500Eff = await recordTrajAndEff('pb-bnd-lift500', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // net=6.00, lift=5.00 -> PASS
+  });
+  const bndRep015Eff = await recordTrajAndEff('pb-bnd-rep015', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 10.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 1 },
+    ], // repFail=3/20=0.15 (halved vs 0.30, but > 0.10) -> FAIL
+  });
+  const bndWall11001Eff = await recordTrajAndEff('pb-bnd-wall11001', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 11.001,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // wall=33.003/30.0=1.1001 -> FAIL
+  });
+  const bndWall11000Eff = await recordTrajAndEff('pb-bnd-wall11000', bndCandId, {
+    gross: 14.0, ortho: 1.0, wallUsed: 11.0,
+    perSeed: [
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 1, falsifiedCount: 7, preEval: 0, repFail: 1 },
+      { validCount: 2, falsifiedCount: 6, preEval: 0, repFail: 0 },
+    ], // wall=33.0/30.0=1.10 -> PASS
+  });
+  for (const [label, bEff, cEff, expectedOk] of [
+    ['candNet=0.0 FAIL', bndNegBaseEff, bndZeroNetEff, false],
+    ['candNet=0.01 PASS', bndNegBaseEff, bndPos001Eff, true],
+    ['netLift=4.99 FAIL', bndLiftBaseEff, bndLift499Eff, false],
+    ['netLift=5.00 PASS', bndLiftBaseEff, bndLift500Eff, true],
+    ['baseRep=0.30 candRep=0.15 FAIL', bndLiftBaseEff, bndRep015Eff, false],
+    ['wallRatio=1.1001 FAIL', bndLiftBaseEff, bndWall11001Eff, false],
+    ['wallRatio=1.10 PASS', bndLiftBaseEff, bndWall11000Eff, true],
+  ]) {
+    assert.equal(
+      await guards.CanRecordImprovementDecision({
+        ...baseDec,
+        decisionId: `gov:dec:pb-bnd-${label.replace(/[^a-z0-9]/gi, '-')}`,
+        title: `Boundary ${label}`,
+        family: protoBindFam,
+        baselineVersionRef: pbBaseId,
+        candidateVersionRef: bndCandId,
+        baselineEfficiency: { type: 'ResearchEfficiency', id: bEff },
+        candidateEfficiency: { type: 'ResearchEfficiency', id: cEff },
+        verdict: 'adopt',
+        rationale: `Boundary check: ${label}`,
+      }, evalCtx()),
+      expectedOk,
+      `CanRecordImprovementDecision boundary ${label}`,
+    );
+  }
+
+  // =========================================================================
+  // PR #192 Codex 4-Thread Regressions (Threads 1, 2, 3 — Thread 4 in Python)
+  // =========================================================================
+
+  // Codex Thread 1 (5077799783): Bi-temporal version transition timestamp synchronized with decision knowledge time
+  const t1Fam = 'codex_t1_bitemp_fam';
+  const t1V0Id = 'gov:researcher:codex-t1:v0';
+  const t1V1Id = 'gov:researcher:codex-t1:v1';
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...v0Input,
+    versionId: t1V0Id,
+    title: 'Codex T1 Base v0',
+    family: t1Fam,
+    status: 'active',
+  }, 'independent-evaluator');
+  await registerCand(t1V1Id, polV1Good, cleanLineage(), '2026-06-22T00:00:00.000Z', [priorDirId], t1Fam, t1V0Id);
+  const t1BaseEff = await recordTrajAndEff('codex-t1-base', t1V0Id, { gross: 10.0, validCount: 3, falsifiedCount: 5, repFail: 3, ortho: 1.5 });
+  const t1CandEff = await recordTrajAndEff('codex-t1-cand', t1V1Id, { gross: 15.0, validCount: 6, falsifiedCount: 2, preEval: 4, repFail: 0, ortho: 4.5 });
+
+  // knownAt < decidedAt must fail closed
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:codex-t1-known-before-decided',
+      title: 'Codex T1 knownAt < decidedAt',
+      family: t1Fam,
+      baselineVersionRef: t1V0Id,
+      candidateVersionRef: t1V1Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+      verdict: 'adopt',
+      rationale: 'Must reject knownAt < decidedAt',
+      decidedAt: '2026-07-16T04:01:00.000Z',
+      knownAt: '2026-07-16T04:00:00.000Z',
+    }, evalCtx()),
+    false,
+    'Codex Thread 1: knownAt < decidedAt must fail closed',
+  );
+
+  // Adopt with decidedAt = 04:00, knownAt = 04:01 -> transition must become visible at 04:01, NOT 04:00!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:codex-t1-adopt',
+    title: 'Codex T1 Adopt (decidedAt < knownAt)',
+    family: t1Fam,
+    baselineVersionRef: t1V0Id,
+    candidateVersionRef: t1V1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+    verdict: 'adopt',
+    rationale: 'Adopt with decidedAt=04:00 and knownAt=04:01',
+    decidedAt: '2026-07-16T04:00:00.000Z',
+    knownAt: '2026-07-16T04:01:00.000Z',
+  }, 'independent-evaluator');
+
+  for (const [label, asOf, expectVer, expectHasAdopt] of [
+    ['adopt asOf < decidedAt', '2026-07-16T03:59:59.000Z', t1V0Id, false],
+    ['adopt asOf === decidedAt', '2026-07-16T04:00:00.000Z', t1V0Id, false],
+    ['adopt decidedAt < asOf < knownAt', '2026-07-16T04:00:30.000Z', t1V0Id, false],
+    ['adopt asOf === knownAt', '2026-07-16T04:01:00.000Z', t1V1Id, true],
+    ['adopt asOf > knownAt', '2026-07-16T04:02:00.000Z', t1V1Id, true],
+  ]) {
+    const resolved = await queries.ResolveActiveResearcherVersion({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    const st = await queries.QueryResearcherImprovementStatus({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    assert.equal(resolved.versionId, expectVer, `Codex Thread 1 ResolveActive (${label})`);
+    assert.equal(st.activeVersion?.versionId, expectVer, `Codex Thread 1 Status.activeVersion (${label})`);
+    assert.equal(st.decisions.some((d) => d.decisionId === 'gov:dec:codex-t1-adopt'), expectHasAdopt, `Codex Thread 1 Status.decisions (${label})`);
+  }
+
+  // Backdating rollback decidedAt before prior adopt knownAt (04:00:30 <= 04:01:00) must fail closed!
+  assert.equal(
+    await guards.CanRecordImprovementDecision({
+      ...baseDec,
+      decisionId: 'gov:dec:codex-t1-backdate-rb',
+      title: 'Codex T1 Backdated Rollback Before Adopt knownAt',
+      family: t1Fam,
+      baselineVersionRef: t1V0Id,
+      candidateVersionRef: t1V1Id,
+      baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+      candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+      verdict: 'rollback',
+      rationale: 'Must reject rollback backdated before prior adopt knownAt',
+      decidedAt: '2026-07-16T04:00:30.000Z',
+      knownAt: '2026-07-16T04:02:00.000Z',
+    }, evalCtx()),
+    false,
+    'Codex Thread 1: rollback backdated before prior adopt knownAt must fail closed',
+  );
+
+  // Rollback with decidedAt = 05:00, knownAt = 05:01 -> verify all 5 boundary points!
+  await applyGuarded('CanRecordImprovementDecision', 'RecordImprovementDecision', {
+    ...baseDec,
+    decisionId: 'gov:dec:codex-t1-rollback',
+    title: 'Codex T1 Rollback (decidedAt < knownAt)',
+    family: t1Fam,
+    baselineVersionRef: t1V0Id,
+    candidateVersionRef: t1V1Id,
+    baselineEfficiency: { type: 'ResearchEfficiency', id: t1BaseEff },
+    candidateEfficiency: { type: 'ResearchEfficiency', id: t1CandEff },
+    verdict: 'rollback',
+    rationale: 'Rollback with decidedAt=05:00 and knownAt=05:01',
+    decidedAt: '2026-07-16T05:00:00.000Z',
+    knownAt: '2026-07-16T05:01:00.000Z',
+  }, 'independent-evaluator');
+
+  for (const [label, asOf, expectVer, expectHasRb] of [
+    ['rollback asOf < decidedAt', '2026-07-16T04:59:59.000Z', t1V1Id, false],
+    ['rollback asOf === decidedAt', '2026-07-16T05:00:00.000Z', t1V1Id, false],
+    ['rollback decidedAt < asOf < knownAt', '2026-07-16T05:00:30.000Z', t1V1Id, false],
+    ['rollback asOf === knownAt', '2026-07-16T05:01:00.000Z', t1V0Id, true],
+    ['rollback asOf > knownAt', '2026-07-16T05:02:00.000Z', t1V0Id, true],
+  ]) {
+    const resolved = await queries.ResolveActiveResearcherVersion({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    const st = await queries.QueryResearcherImprovementStatus({ family: t1Fam, asOf, datasetFamily: FAM }, resCtx());
+    assert.equal(resolved.versionId, expectVer, `Codex Thread 1 ResolveActive (${label})`);
+    assert.equal(st.activeVersion?.versionId, expectVer, `Codex Thread 1 Status.activeVersion (${label})`);
+    assert.equal(st.decisions.some((d) => d.decisionId === 'gov:dec:codex-t1-rollback'), expectHasRb, `Codex Thread 1 Status.decisions (${label})`);
+  }
+
+  // Codex Thread 2 (5077799794): Cross-seed cumulativeTrialsDenominator accounting
+  const mkCumTrajs = (prefix, cums, timings = null) => CANONICAL_SEEDS.map((seed, idx) => {
+    const base = makeTraj(`gov:traj:${prefix}-s${idx + 1}`, t1V1Id, {
+      seed,
+      gross: 15.0,
+      validCount: 6,
+      falsifiedCount: 2,
+      preEval: 4,
+      repFail: 0,
+      ortho: 4.5,
+      cumTrials: cums[idx],
+    });
+    if (timings) {
+      base.startedAt = timings[idx].startedAt;
+      base.completedAt = timings[idx].completedAt;
+      base.knownAt = timings[idx].knownAt;
+    }
+    return base;
+  });
+
+  // Valid prior=0 (8, 16, 24) and valid non-zero prior=16 (24, 32, 40)
+  const t2ZeroPrior = recomputeResearchEfficiencyFromTrajectories(mkCumTrajs('t2-z', [8, 16, 24]), CANONICAL_P4_PROTOCOL_SPEC);
+  assert.equal(t2ZeroPrior.ok, true);
+  assert.equal(t2ZeroPrior.metrics.totalTrialsExecuted, 24);
+  assert.equal(t2ZeroPrior.metrics.cumulativeTrialsDenominator, 24);
+
+  const t2NonZeroTrajs = mkCumTrajs('t2-nz', [24, 32, 40]);
+  for (const t of t2NonZeroTrajs) {
+    await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', t, 'research-agent');
+  }
+  const t2NonZeroRecomp = recomputeResearchEfficiencyFromTrajectories(t2NonZeroTrajs, CANONICAL_P4_PROTOCOL_SPEC);
+  assert.equal(t2NonZeroRecomp.ok, true);
+  assert.equal(t2NonZeroRecomp.metrics.totalTrialsExecuted, 24);
+  assert.equal(t2NonZeroRecomp.metrics.cumulativeTrialsDenominator, 40);
+  await applyGuarded('CanRecordResearchEfficiency', 'RecordResearchEfficiency', {
+    efficiencyId: 'gov:eff:codex-t2-nonzero-prior',
+    title: 'Codex T2 Non-Zero Prior (24, 32, 40)',
+    studyRef: studyId,
+    researcherVersionRef: t1V1Id,
+    datasetFamily: FAM,
+    benchmarkId: 'unit-bench-1',
+    frozenProtocolDigest: PROTOCOL_DIGEST,
+    trajectoryRefsJson: JSON.stringify(t2NonZeroTrajs.map((t) => t.trajectoryId).sort()),
+    evalSplitRef: unseenSplitId,
+    datasetSourceDigest: SOURCE_UNSEEN,
+    evalCoverageFrom: t2NonZeroRecomp.metrics.evalCoverageFrom,
+    evalCoverageTo: t2NonZeroRecomp.metrics.evalCoverageTo,
+    evalLabelHorizonHours: 24,
+    evalPurgeHours: 24,
+    maxCandidatesPerSeed: t2NonZeroRecomp.metrics.maxCandidatesPerSeed,
+    trialsPlannedPerSeed: t2NonZeroRecomp.metrics.trialsPlannedPerSeed,
+    cpuSecondsCapPerSeed: t2NonZeroRecomp.metrics.cpuSecondsCapPerSeed,
+    wallClockSecondsCapPerSeed: t2NonZeroRecomp.metrics.wallClockSecondsCapPerSeed,
+    incompleteOrFailedSeedCount: 0,
+    seedCount: 3,
+    totalTrialsExecuted: 24,
+    validYieldPerTrial: t2NonZeroRecomp.metrics.validYieldPerTrial,
+    validYieldPerCpuSec: t2NonZeroRecomp.metrics.validYieldPerCpuSec,
+    repeatedFailureRate: t2NonZeroRecomp.metrics.repeatedFailureRate,
+    preEvalWasteRate: t2NonZeroRecomp.metrics.preEvalWasteRate,
+    meanNetReturnBps: t2NonZeroRecomp.metrics.meanNetReturnBps,
+    meanOrthogonalizedIncrementalNetBps: t2NonZeroRecomp.metrics.meanOrthogonalizedIncrementalNetBps,
+    totalCpuSeconds: t2NonZeroRecomp.metrics.totalCpuSeconds,
+    totalWallClockSeconds: t2NonZeroRecomp.metrics.totalWallClockSeconds,
+    cumulativeTrialsDenominator: 40,
+    evaluatedAt: '2026-07-16T02:00:00.000Z',
+    knownAt: '2026-07-16T02:01:00.000Z',
+  }, 'independent-evaluator');
+
+  // Invalid cross-seed cumulativeTrialsDenominator cases: reset (8,8,8), regression (8,16,12), partial overlap (8,14,22), chronological backwards!
+  for (const [caseTag, badCums, timings, expectedReason] of [
+    ['reset-8-8-8', [8, 8, 8], null, 'cumulative_trials_overlap_or_reset'],
+    ['regression-8-16-12', [8, 16, 12], null, 'cumulative_trials_overlap_or_reset'],
+    ['partial-overlap-8-14-22', [8, 14, 22], null, 'cumulative_trials_overlap_or_reset'],
+    ['chrono-backwards-24-16-8', [24, 16, 8], [
+      { startedAt: '2026-07-16T01:00:00.000Z', completedAt: '2026-07-16T01:05:00.000Z', knownAt: '2026-07-16T01:06:00.000Z' },
+      { startedAt: '2026-07-16T01:06:00.000Z', completedAt: '2026-07-16T01:10:00.000Z', knownAt: '2026-07-16T01:11:00.000Z' },
+      { startedAt: '2026-07-16T01:11:00.000Z', completedAt: '2026-07-16T01:15:00.000Z', knownAt: '2026-07-16T01:16:00.000Z' },
+    ], 'cumulative_trials_chronological_regression'],
+  ]) {
+    const badTrajs = mkCumTrajs(`t2-${caseTag}`, badCums, timings);
+    const r = recomputeResearchEfficiencyFromTrajectories(badTrajs, CANONICAL_P4_PROTOCOL_SPEC);
+    assert.equal(r.ok, false, `Codex Thread 2 (${caseTag}) must fail recompute`);
+    assert.equal(r.reason, expectedReason, `Codex Thread 2 (${caseTag}) reason`);
+    for (const bt of badTrajs) {
+      await applyGuarded('CanRecordResearchTrajectory', 'RecordResearchTrajectory', bt, 'research-agent');
+    }
+    assert.equal(
+      await guards.CanRecordResearchEfficiency({
+        efficiencyId: `gov:eff:codex-t2-${caseTag}`,
+        title: `Codex T2 Reject ${caseTag}`,
+        studyRef: studyId,
+        researcherVersionRef: t1V1Id,
+        datasetFamily: FAM,
+        benchmarkId: 'unit-bench-1',
+        frozenProtocolDigest: PROTOCOL_DIGEST,
+        trajectoryRefsJson: JSON.stringify(badTrajs.map((t) => t.trajectoryId).sort()),
+        evalSplitRef: unseenSplitId,
+        datasetSourceDigest: SOURCE_UNSEEN,
+        evalCoverageFrom: '2026-07-01T00:00:00.000Z',
+        evalCoverageTo: '2026-07-15T00:00:00.000Z',
+        evalLabelHorizonHours: 24,
+        evalPurgeHours: 24,
+        maxCandidatesPerSeed: 12,
+        trialsPlannedPerSeed: 8,
+        cpuSecondsCapPerSeed: 30,
+        wallClockSecondsCapPerSeed: 45,
+        incompleteOrFailedSeedCount: 0,
+        seedCount: 3,
+        totalTrialsExecuted: 24,
+        validYieldPerTrial: 0.75,
+        validYieldPerCpuSec: 0.6,
+        repeatedFailureRate: 0,
+        preEvalWasteRate: 0.333333,
+        meanNetReturnBps: 7,
+        meanOrthogonalizedIncrementalNetBps: 4.5,
+        totalCpuSeconds: 30,
+        totalWallClockSeconds: 36,
+        cumulativeTrialsDenominator: Math.max(...badCums),
+        evaluatedAt: '2026-07-16T02:00:00.000Z',
+        knownAt: '2026-07-16T02:01:00.000Z',
+      }, evalCtx()),
+      false,
+      `Codex Thread 2: CanRecordResearchEfficiency must reject ${caseTag}`,
+    );
+  }
+
+  // Codex Thread 3 (5077799803): Empty family must reject candidate-first (prevents bricking family)
+  const t3Fam = 'codex_t3_empty_fam';
+  const t3CandFirst = {
+    versionId: 'gov:researcher:codex-t3:cand-first',
+    title: 'Codex T3 Candidate First In Empty Family',
+    family: t3Fam,
+    status: 'candidate',
+    policySpecJson: polV1Good,
+    configDigest: computeResearcherConfigDigest(polV1Good),
+    codeCommitSha: v0Input.codeCommitSha,
+    codeDigest: v0Input.codeDigest,
+    addressedDirectiveRefsJson: JSON.stringify([priorDirId]),
+    feedbackLineageJson: cleanLineage(),
+    createdAt: '2026-06-21T00:00:00.000Z',
+    knownAt: '2026-06-21T00:00:00.000Z',
+    effectiveAt: '2026-06-21T00:00:00.000Z',
+    updatedAt: '2026-06-21T00:00:00.000Z',
+  };
+  assert.equal(await guards.CanRegisterResearcherVersion(t3CandFirst, evalCtx()), false, 'Codex Thread 3: candidate-first in empty family must be rejected');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3CandFirst, versionId: 'gov:researcher:codex-t3:ret-first', status: 'retired' }, evalCtx()), false, 'Codex Thread 3: retired-first in empty family must be rejected');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3CandFirst, versionId: 'gov:researcher:codex-t3:act-nz', status: 'active' }, evalCtx()), false, 'Codex Thread 3: non-zero-prior active in empty family must be rejected');
+
+  // Family remains unbricked: valid zero-prior active baseline succeeds, idempotent replay succeeds, mutated replay fails!
+  const t3V0 = {
+    ...v0Input,
+    versionId: 'gov:researcher:codex-t3:v0',
+    title: 'Codex T3 Active Zero-Prior Baseline',
+    family: t3Fam,
+    status: 'active',
+  };
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', t3V0, 'independent-evaluator');
+  assert.equal(await guards.CanRegisterResearcherVersion(t3V0, evalCtx()), true, 'Codex Thread 3: exact idempotent replay of baseline v0 must succeed');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3V0, title: 'Mutated Title' }, evalCtx()), false, 'Codex Thread 3: mutated replay of baseline v0 must fail');
+  assert.equal(await guards.CanRegisterResearcherVersion({ ...t3V0, versionId: 'gov:researcher:codex-t3:v0-second' }, evalCtx()), false, 'Codex Thread 3: second active version in family must fail');
+  await applyGuarded('CanRegisterResearcherVersion', 'RegisterResearcherVersion', {
+    ...t3CandFirst,
+    versionId: 'gov:researcher:codex-t3:v1',
+    parentVersionRef: t3V0.versionId,
+  }, 'independent-evaluator');
+});
+
 test('Historical verification survives a rejected paper recheck, missing references and mismatched observations', async () => {
   const { handlers } = register();
   const inspect = handlers.get('InspectResearchDecision');
@@ -12815,4 +14440,111 @@ test('Evaluation purpose never derives independence from a conclusion or a role 
   assert.equal((await run({ ...attestation, splitRef: 'v' })).kind, 'unclassified');
   assert.equal((await run({ markings: ['SEALED_HOLDOUT'] })).status, 'unavailable');
   assert.equal((await run({ splitRef: 'v' }, { markings: ['FOLD_VALIDATION'] })).reason, 'split_unavailable');
+});
+
+test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=1 shallow clone, preserves all 6 unmodified files, and fails closed on unreachable SHA', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const {
+    EXPECTED_V3_PACKAGE_FILES,
+    extractUnmodifiedBaselinePackage,
+  } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
+
+  const scratch = mkdtempSync(join(tmpdir(), 'p4-shallow-unit-'));
+  const originRepo = join(scratch, 'origin-repo');
+  const shallowRepo = join(scratch, 'shallow-depth1');
+  const outDir = join(scratch, 'extracted-baseline');
+  const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  }).trim();
+
+  try {
+    mkdirSync(join(originRepo, 'solution-v3', 'package'), { recursive: true });
+    git(originRepo, ['init', '-b', 'main']);
+    const baseImplBytes = Buffer.from('// baseline 3.19.0 unmodified implementation bytes\nexport function register() { return { handlers: new Map() }; }\n');
+    const baseImplSha = createHash('sha256').update(baseImplBytes).digest('hex');
+    const baseDefDigest = '1'.repeat(64);
+    const baseManifestStr = JSON.stringify({
+      format: 'ontology-installation-v1',
+      definition: 'mondayv3.package.json',
+      definitionDigest: baseDefDigest,
+      implementation: { file: 'implementation.mjs', sha256: baseImplSha },
+    }, null, 2) + '\n';
+    const baseFiles = {
+      'automate.json': '[]\n',
+      'implementation.mjs': baseImplBytes,
+      'manifest.json': baseManifestStr,
+      'mondayv3.package.json': JSON.stringify({ version: '3.19.0', digest: baseDefDigest }) + '\n',
+      'operations.json': '{}\n',
+      'roles.json': '{"principals":{},"restrictedFunctions":{}}\n',
+    };
+    for (const [k, v] of Object.entries(baseFiles)) {
+      writeFileSync(join(originRepo, 'solution-v3', 'package', k), v);
+    }
+    git(originRepo, ['add', '.']);
+    git(originRepo, ['commit', '-m', 'baseline 3.19.0 unmodified']);
+    const baselineSha = git(originRepo, ['rev-parse', 'HEAD']);
+
+    // Commit 2 modifies implementation.mjs & manifest.json so HEAD differs from baseline
+    const headImplBytes = Buffer.from('// head P4 implementation bytes (distinct from baseline)\nexport function register() { return { handlers: new Map() }; }\n');
+    const headImplSha = createHash('sha256').update(headImplBytes).digest('hex');
+    const headDefDigest = '2'.repeat(64);
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'implementation.mjs'), headImplBytes);
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.19.0', digest: headDefDigest }) + '\n');
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'manifest.json'), JSON.stringify({
+      format: 'ontology-installation-v1',
+      definition: 'mondayv3.package.json',
+      definitionDigest: headDefDigest,
+      implementation: { file: 'implementation.mjs', sha256: headImplSha },
+    }, null, 2) + '\n');
+    git(originRepo, ['add', '.']);
+    git(originRepo, ['commit', '-m', 'head P4']);
+
+    // Clone with --depth=1 --no-local (reproducing CI shallow clone where baselineSha is absent!)
+    execFileSync('git', ['clone', '--quiet', '--depth=1', '--no-local', `file://${originRepo}`, shallowRepo]);
+    assert.equal(Number(git(shallowRepo, ['rev-list', '--count', 'HEAD'])), 1, 'Shallow clone must start with depth=1');
+    assert.notEqual(
+      spawnSync('git', ['-C', shallowRepo, 'cat-file', '-e', `${baselineSha}^{commit}`], { stdio: 'ignore' }).status,
+      0,
+      'Baseline commit must initially be absent from depth=1 shallow clone',
+    );
+
+    const extracted = extractUnmodifiedBaselinePackage({
+      repoRoot: shallowRepo,
+      baselineCommit: baselineSha,
+      destDir: outDir,
+      expectedVersion: '3.19.0',
+      expectedDefinitionDigest: baseDefDigest,
+      expectedImplSha256: baseImplSha,
+    });
+    assert.equal(extracted.fetchedFromShallowClone, true);
+    assert.equal(extracted.definitionDigest, baseDefDigest);
+    assert.equal(extracted.implementationSha256, baseImplSha);
+    assert.notEqual(extracted.implementationSha256, headImplSha);
+    assert.deepEqual(Object.keys(extracted.fileDigests).sort(), [...EXPECTED_V3_PACKAGE_FILES]);
+    assert.equal(readFileSync(join(outDir, 'manifest.json'), 'utf8'), baseManifestStr, 'manifest.json must be extracted byte-for-byte unmodified');
+    assert.deepEqual(readFileSync(join(outDir, 'implementation.mjs')), baseImplBytes, 'implementation.mjs must be extracted byte-for-byte unmodified');
+
+    // Fail-closed: unreachable 40-hex commit SHA MUST throw loudly (never skip, never fall back to HEAD!)
+    assert.throws(
+      () => extractUnmodifiedBaselinePackage({
+        repoRoot: shallowRepo,
+        baselineCommit: '0'.repeat(40),
+        destDir: join(scratch, 'unreachable'),
+      }),
+      /Fail-closed: unable to fetch pinned baseline commit/,
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

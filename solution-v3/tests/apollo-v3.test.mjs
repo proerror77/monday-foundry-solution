@@ -969,6 +969,29 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
   for (const denied of ['research-agent', 'trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
     assert.equal(hasFnGrant(denied, 'CanReviewFactorCandidateAdmission'), false);
   }
+  // P4 QueryResearcherImprovementStatus & ResolveActiveResearcherVersion: allowed ONLY for operator, research-agent, independent-evaluator
+  for (const fn of ['QueryResearcherImprovementStatus', 'ResolveActiveResearcherVersion']) {
+    for (const allowed of ['operator', 'research-agent', 'independent-evaluator']) {
+      assert.equal(hasFnGrant(allowed, fn), true, `${allowed} must hold ${fn}`);
+    }
+    for (const denied of ['trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+      assert.equal(hasFnGrant(denied, fn), false, `${denied} must NOT hold ${fn}`);
+    }
+  }
+  // P4 CanRecordResearchTrajectory: allowed ONLY for operator, research-agent
+  assert.equal(hasFnGrant('operator', 'CanRecordResearchTrajectory'), true);
+  assert.equal(hasFnGrant('research-agent', 'CanRecordResearchTrajectory'), true);
+  for (const denied of ['independent-evaluator', 'trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+    assert.equal(hasFnGrant(denied, 'CanRecordResearchTrajectory'), false);
+  }
+  // P4 CanRegisterResearcherVersion, CanRecordResearchEfficiency, CanRecordImprovementDecision: allowed ONLY for operator, independent-evaluator
+  for (const fn of ['CanRegisterResearcherVersion', 'CanRecordResearchEfficiency', 'CanRecordImprovementDecision']) {
+    assert.equal(hasFnGrant('operator', fn), true);
+    assert.equal(hasFnGrant('independent-evaluator', fn), true);
+    for (const denied of ['research-agent', 'trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+      assert.equal(hasFnGrant(denied, fn), false);
+    }
+  }
   // Existing NBA shock & P0-P2 read-only functions retain zero-regression permissions
   for (const p of ['market-intelligence-agent', 'research-agent', 'independent-evaluator', 'operator']) {
     assert.equal(hasFnGrant(p, 'InspectPreGameShockOpportunities'), true);
@@ -1030,7 +1053,7 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     resourceGrants: [
       ...structuredClone(expectedV2ResourceGrants),
       // Stale pre-upgrade broad execute_function grants across all 7 principals + group:eigos-members
-      ...['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission'].flatMap((fn) => [
+      ...Object.keys(loaded.roles.restrictedFunctions).flatMap((fn) => [
         ...Object.keys(loaded.roles.principals).map((p) => ({
           subject: ownerOf(p),
           resource: `MondayV3/function/${fn}`,
@@ -1128,13 +1151,13 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     );
     assert.equal(upgraded.manifest.action, 'upgrade-activated');
     assert.equal(upgraded.manifest.verification.ok, true);
-    // 4 denied on QueryFactorFactoryStatus + 5 denied on CanRecordFactorFactoryRun + 5 denied on CanReviewFactorCandidateAdmission + 3 group:eigos-members = 17 revoked!
-    assert.equal(upgraded.manifest.roleGrants.revokedStaleGrantsCount, 17);
+    // 42 unauthorized principal grants + 9 group:eigos-members across all 9 restrictedFunctions = 51 revoked!
+    assert.equal(upgraded.manifest.roleGrants.revokedStaleGrantsCount, 51);
     assert.equal(upgraded.manifest.roleGrants.securityEpoch, '11');
     const rbacCheck = upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
     assert.ok(rbacCheck?.ok);
-    assert.equal(rbacCheck.probesExecuted, 14);
-    assert.equal(rbacCheck.denied403Verified, 14);
+    assert.equal(rbacCheck.probesExecuted, 42);
+    assert.equal(rbacCheck.denied403Verified, 42);
 
     // ALL FOUR cross-ontology sentinels on the EXACT SAME shared subjects MUST remain 100% byte-for-byte intact after upgrade!
     const sentinelsAfterUpgrade = structuredClone(extractCrossOntologySentinels());
