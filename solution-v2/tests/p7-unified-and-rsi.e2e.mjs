@@ -10,6 +10,7 @@
 // Runs on its own throwaway Compose project (`monday-foundry-v2-p7-e2e`) and dedicated port (`3391`),
 // never touching monday-foundry-local (3310), monday-foundry-v2 (3312), or any other e2e test.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { AUTOMATE_RULES } from '../automate/rules.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,6 +26,7 @@ import { discoverAndSync } from '../integrations/discover.mjs';
 import { unifiedClient } from '../integrations/foundry-target.mjs';
 import { assertNoIpAddresses, assertNoSecrets } from '../integrations/redact.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p7-backups-'));
 const env = environment('monday-foundry-v2-p7-e2e', 3391, { backups });
 

@@ -3,6 +3,7 @@
 // Uses two isolated throwaway Compose stacks (ports 3394 & 3393) and cleans them up completely;
 // NEVER touches monday-foundry-local (3310) or monday-foundry-v2 (3312).
 import assert from 'node:assert/strict';
+import { holdTestSlot, localMac } from '../../scripts/test-slot.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import {
 import { DOMAIN_SOURCE_DOMAINS } from '../resources/domains.mjs';
 import { makeCompleteDomainsFixture } from './fixtures/domains-fixture.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p4-mig-backups-'));
 const v1Env = environment('monday-foundry-v1-p4-mig-e2e', 3394, { backups });
 const v2Env = environment('monday-foundry-v2-p4-mig-e2e', 3393, { backups });
@@ -29,10 +31,9 @@ let migrationPlan;
 before(async () => {
   v1Env.reset({ quiet: true });
   v2Env.reset({ quiet: true });
-  await Promise.all([
-    v1Env.up({ quiet: true, solution: 'solution' }),
-    v2Env.up({ quiet: true, solution: 'solution-v2/package' }),
-  ]);
+  const v1 = v1Env.up({ quiet: true, solution: 'solution' });
+  if (localMac) await v1;
+  await Promise.all([v1, v2Env.up({ quiet: true, solution: 'solution-v2/package' })]);
   v1Operator = await v1Env.client('operator');
   [v2Operator, v2Research, v2Evaluator, v2Data, v2StratOps, v2Portfolio, v2Risk, v2Trading] = await Promise.all([
     'operator', 'research-agent', 'independent-evaluator', 'data-agent',

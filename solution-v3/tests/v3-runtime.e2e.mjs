@@ -14,6 +14,7 @@
 // Runs on its own throwaway Compose project (`monday-foundry-v3-e2e`) and dedicated port (`3390`),
 // avoiding ports 3391..3399 used by V1/V2 concurrent E2E suites and cleaning up in `after()`.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -31,6 +32,7 @@ import {
 import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
 const env = environment(
   process.env.MONDAY_V3_E2E_PROJECT || 'monday-foundry-v3-e2e',
