@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,7 @@ import {
 } from '../research-pipeline/paper_engine/r36_tsmom_shadow_to_v3.mjs';
 import { queries as v3Queries } from '../solution-v3/handlers/queries.mjs';
 
+holdTestSlot();
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function runPy(code) {

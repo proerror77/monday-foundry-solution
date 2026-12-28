@@ -1,6 +1,7 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
-// All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
+// InspectCexReplay only serves live governance records, never Scenario projections.
+import { inspectCexReplay } from './guards.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
   cmpCodepointFactor,
@@ -38,6 +39,29 @@ async function queryAll(objects, spec, maxPages = 1000) {
     if (!cursor) break;
   }
   return items;
+}
+
+const PREDICTION_PRODUCT_KINDS_QUERY = ['prediction_outcome', 'event_contract'];
+
+async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) {
+  const unique = [...new Set(rawValues.filter((v) => v !== undefined && v !== null && String(v).trim() !== ''))];
+  if (!unique.length) return [];
+  const byId = new Map();
+  const fallback = [];
+  for (let i = 0; i < unique.length; i += 100) {
+    const values = unique.slice(i, i + 100);
+    const filter = { op: 'in', property, values };
+    const chunk = await queryAll(objects, { ...extraSpec, type, filter });
+    for (const item of chunk) {
+      const id = item?.ref?.id;
+      if (id !== undefined && id !== null) {
+        if (!byId.has(id)) byId.set(id, item);
+      } else {
+        fallback.push(item);
+      }
+    }
+  }
+  return [...byId.values(), ...fallback];
 }
 
 function scenarioSafe(fn) {
@@ -3205,6 +3229,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 }
 
 export const queries = {
+  InspectCexReplay: inspectCexReplay,
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
@@ -5431,13 +5456,21 @@ export const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAll(objects, { type: 'MarketRegime' }),
-      queryAll(objects, { type: 'Market' }),
-      queryAll(objects, { type: 'Instrument' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAll(objects, { type: 'ExecutionVenue' }),
-      queryAll(objects, { type: 'Underlying' }),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const predUnderlyingIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [markets, underlyings] = await Promise.all([
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds),
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUnderlyingIds),
+    ]);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -5700,14 +5733,19 @@ export const queries = {
       return /prediction|nba|polymarket|kalshi/.test(s);
     };
 
-    const [directives, studies, programs, instruments, markets, regimes] = await Promise.all([
+    const [directives, studies, programs, instruments] = await Promise.all([
       queryAll(objects, { type: 'LearningDirective' }),
       queryAll(objects, { type: 'Study' }),
       queryAll(objects, { type: 'PlaybookProgram' }),
-      queryAll(objects, { type: 'Instrument' }),
-      queryAll(objects, { type: 'Market' }),
-      queryAll(objects, { type: 'MarketRegime' }),
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -5892,48 +5930,94 @@ export const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAll(objects, { type: 'MarketRegime' }),
-      queryAll(objects, { type: 'Market' }),
-      queryAll(objects, { type: 'Instrument' }),
-      queryAll(objects, { type: 'ExecutionVenue' }),
-      queryAll(objects, { type: 'Underlying' }),
-    ]);
-
     // Enforces gov:dir:nba-inplay-halftime-stern-taker-falsified without requiring Research RBAC on MarketIntelligenceAgent
     const scoreOnlyTakerBlocked = true;
+
+    let venues;
+    let instruments;
+    let underlyings;
+    let markets;
+    let regimes;
+    let targetUnderlyingIds = null;
+    let targetInstrumentIds = null;
+
+    if (input.opportunity) {
+      const [oppDoc, legs, allVenues] = await Promise.all([
+        objects.read(input.opportunity),
+        objects.follow(input.opportunity, 'legs'),
+        queryAll(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const legMarketIds = legs.map((leg) => leg.properties?.marketRef).filter(Boolean);
+      const legMarkets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
+      const legInstIds = legMarkets.map((m) => m.properties?.instrumentRef).filter(Boolean);
+      const legInsts = await queryAllByIn(objects, 'Instrument', 'instrumentId', legInstIds);
+      const uSet = new Set();
+      const iSet = new Set();
+      for (const inst of legInsts) {
+        const iId = inst.ref?.id ?? inst.properties?.instrumentId;
+        if (iId) iSet.add(iId);
+        if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
+      }
+      targetInstrumentIds = iSet;
+      if (!uSet.size && oppDoc?.properties?.opportunityId) {
+        targetUnderlyingIds = new Set();
+        underlyings = [];
+        instruments = legInsts;
+        markets = legMarkets;
+        regimes = [];
+      } else {
+        targetUnderlyingIds = uSet;
+        const uList = [...uSet];
+        const [uRows, uInsts] = await Promise.all([
+          queryAllByIn(objects, 'Underlying', 'underlyingId', uList),
+          queryAllByIn(objects, 'Instrument', 'underlyingRef', uList),
+        ]);
+        underlyings = uRows;
+        const instMap = new Map([...legInsts, ...uInsts].map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+        instruments = [...instMap.values()];
+        const instIds = [...instMap.keys()].filter(Boolean);
+        markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+        const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      }
+    } else if (input.underlying) {
+      const [uDoc, allVenues] = await Promise.all([
+        objects.read(input.underlying),
+        queryAll(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const uId = uDoc.ref?.id ?? uDoc.properties?.underlyingId;
+      targetUnderlyingIds = new Set([uId]);
+      underlyings = [uDoc];
+      instruments = uId ? await queryAll(objects, { type: 'Instrument', where: { underlyingRef: uId } }) : [];
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    } else {
+      const [predInsts, allVenues] = await Promise.all([
+        queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
+        queryAll(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      instruments = predInsts;
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      const uIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+      const [uRows, mktRows] = await Promise.all([
+        queryAllByIn(objects, 'Underlying', 'underlyingId', uIds),
+        queryAllByIn(objects, 'Market', 'instrumentRef', instIds),
+      ]);
+      underlyings = uRows;
+      markets = mktRows;
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
-
-    let targetUnderlyingIds = null;
-    let targetInstrumentIds = null;
-    if (input.opportunity) {
-      const oppDoc = await objects.read(input.opportunity);
-      const legs = await objects.follow(input.opportunity, 'legs');
-      const uSet = new Set();
-      const iSet = new Set();
-      for (const leg of legs) {
-        const mkt = marketById.get(leg.properties?.marketRef);
-        const inst = mkt ? instrumentById.get(mkt.properties?.instrumentRef) : null;
-        if (inst) {
-          const iId = inst.ref?.id ?? inst.properties?.instrumentId;
-          if (iId) iSet.add(iId);
-          if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
-        }
-      }
-      targetInstrumentIds = iSet;
-      if (!uSet.size && oppDoc?.properties?.opportunityId) {
-        targetUnderlyingIds = new Set();
-      } else {
-        targetUnderlyingIds = uSet;
-      }
-    } else if (input.underlying) {
-      const uDoc = await objects.read(input.underlying);
-      targetUnderlyingIds = new Set([uDoc.ref?.id ?? uDoc.properties?.underlyingId]);
-    }
 
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
@@ -8388,13 +8472,49 @@ export const queries = {
       return feeRate * Math.pow(p * (1 - p), feeExp);
     };
 
-    const [underlyings, instruments, markets, regimes, venues] = await Promise.all([
-      queryAll(objects, { type: 'Underlying' }),
-      queryAll(objects, { type: 'Instrument' }),
-      queryAll(objects, { type: 'Market' }),
-      queryAll(objects, { type: 'MarketRegime' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAll(objects, { type: 'ExecutionVenue' }),
     ]);
+    const predInstIds = instruments
+      .filter((i) => !i.properties?.status || i.properties.status === 'trading')
+      .map((i) => i.ref?.id ?? i.properties?.instrumentId)
+      .filter(Boolean);
+    const predUIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [initialUnderlyings, markets] = await Promise.all([
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUIds),
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstIds),
+    ]);
+    const loadedUIds = new Set(initialUnderlyings.map((u) => u.ref?.id ?? u.properties?.underlyingId).filter(Boolean));
+    const missingCliqueUIds = initialUnderlyings
+      .flatMap((u) => (Array.isArray(u.properties?.mutuallyExclusiveRefs) ? u.properties.mutuallyExclusiveRefs : []))
+      .filter((id) => typeof id === 'string' && id.trim() !== '' && !loadedUIds.has(id));
+    const extraUnderlyings = missingCliqueUIds.length
+      ? await queryAllByIn(objects, 'Underlying', 'underlyingId', missingCliqueUIds)
+      : [];
+    const underlyings = [...initialUnderlyings, ...extraUnderlyings];
+    const activeVenueIds = new Set(
+      venues
+        .filter((v) => {
+          const vp = v.properties ?? {};
+          if (vp.status && vp.status !== 'active') return false;
+          const vId = v.ref?.id ?? vp.venueId;
+          return String(vp.venueCode ?? vId ?? '').toLowerCase() === executionVenueCode;
+        })
+        .map((v) => v.ref?.id ?? v.properties?.venueId)
+        .filter(Boolean),
+    );
+    const matchingMarketIds = markets
+      .filter((m) => {
+        const mkp = m.properties ?? {};
+        if (mkp.status && mkp.status !== 'trading') return false;
+        const venueRef = mkp.venueRef;
+        if (activeVenueIds.size > 0) return activeVenueIds.has(venueRef);
+        return String(venueRef ?? '').toLowerCase() === executionVenueCode;
+      })
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -9868,12 +9988,14 @@ export const queries = {
     const includeRejected = input.includeRejected !== false;
     const limit = Number.isFinite(input.limit) ? Math.min(Math.max(1, Math.floor(input.limit)), 200) : 50;
 
-    const [opportunities, legs, underlyings, markets] = await Promise.all([
-      queryAll(objects, { type: 'Opportunity' }),
-      queryAll(objects, { type: 'OpportunityLeg' }),
+    const [opportunities, underlyings] = await Promise.all([
+      queryAll(objects, { type: 'Opportunity', where: { paradigm: 'prediction_parity', horizonKind: 'sub_second' } }),
       queryAll(objects, { type: 'Underlying' }),
-      queryAll(objects, { type: 'Market' }),
     ]);
+    const oppIds = opportunities.map((o) => o.properties?.opportunityId ?? o.ref?.id).filter(Boolean);
+    const legs = await queryAllByIn(objects, 'OpportunityLeg', 'opportunityRef', oppIds);
+    const legMarketIds = legs.map((lg) => lg.properties?.marketRef).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
 
     const legsByOppId = new Map();
     for (const leg of legs) {
@@ -10393,6 +10515,206 @@ export const queries = {
       boundaryProtectionVerified: true,
       ...chosen,
       governanceOnly: true,
+    };
+  }),
+
+  QueryResearchLabIndex: scenarioSafe(async (
+    { asOf, paradigm, studySlug, includeTerminal = false } = {},
+    { objects },
+  ) => {
+    const { hasAsOf, asOfMs: parsedAsOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'QueryResearchLabIndex');
+    const asOfIso = hasAsOf ? asOfNormalized : new Date().toISOString();
+    const asOfMs = hasAsOf ? parsedAsOfMs : Date.parse(asOfIso);
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const temporalClause = !isScenarioView && hasAsOf ? { asOf: { validAt: asOfNormalized } } : {};
+
+    const [allStudies, allStudyReviews, feedbackCollected] = await Promise.all([
+      queryAll(objects, { type: 'Study', ...temporalClause }),
+      queryAll(objects, { type: 'OperationalReview', where: { targetType: 'Study' }, ...temporalClause }),
+      collectPermittedResearchFeedbackQuery(objects, {
+        asOfMs,
+        wallNowMs: Date.now(),
+      }),
+    ]);
+
+    // Reuse canonical containment-filtered eligible directives (excludes sealed/folded markings,
+    // historically quarantined leaked directives, and contaminated references).
+    const activeDirectives = (feedbackCollected.eligibleDirectives ?? [])
+      .map((dp) => ({
+        directiveId: dp.directiveId,
+        title: dp.title ?? dp.directiveId,
+        scope: dp.scope ?? null,
+        summary: dp.summary ?? null,
+        recordedAt: dp.recordedAt ?? null,
+      }))
+      .sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
+    const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
+
+    const priorityRank = (priority, status) => {
+      if (priority === 'P0' || status === 'hard_blocked') return 0;
+      if (priority === 'P1') return 1;
+      if (priority === 'P2') return 2;
+      return 3;
+    };
+
+    const openReviewsByStudyId = new Map();
+    const openReviewQueue = [];
+    for (const r of allStudyReviews) {
+      const rp = r.properties ?? {};
+      if (['resolved', 'dismissed'].includes(rp.status)) continue;
+      if (rp.openedAt) {
+        const openedMs = Date.parse(rp.openedAt);
+        if (Number.isFinite(openedMs) && openedMs > asOfMs) continue;
+      }
+      const targetId = rp.targetId ?? rp.studyRef;
+      if (!targetId) continue;
+      const entry = {
+        reviewId: rp.reviewId ?? r.ref?.id,
+        studyId: targetId,
+        title: rp.title ?? r.ref?.id,
+        priority: rp.priority ?? (rp.status === 'hard_blocked' ? 'P0' : 'P2'),
+        status: rp.status,
+        triggerCategory: rp.triggerCategory ?? 'manual',
+        studyStage: rp.studyStage ?? null,
+        impactedDecision: rp.impactedDecision ?? null,
+        verificationCondition: rp.verificationCondition ?? null,
+        externalRef: rp.externalRef ?? null,
+        openedAt: rp.openedAt ?? null,
+      };
+      if (!openReviewsByStudyId.has(targetId)) openReviewsByStudyId.set(targetId, []);
+      openReviewsByStudyId.get(targetId).push(entry);
+      openReviewQueue.push(entry);
+    }
+
+    const childIdsByParent = new Map();
+    const visibleStudiesRaw = [];
+    for (const st of allStudies) {
+      const sp = st.properties ?? {};
+      const id = sp.studyId ?? st.ref?.id;
+      if (!id) continue;
+      if (sp.knownAt) {
+        const kMs = Date.parse(sp.knownAt);
+        if (Number.isFinite(kMs) && kMs > asOfMs) continue;
+      }
+      if (sp.parentStudyRef) {
+        if (!childIdsByParent.has(sp.parentStudyRef)) childIdsByParent.set(sp.parentStudyRef, []);
+        childIdsByParent.get(sp.parentStudyRef).push(id);
+      }
+      visibleStudiesRaw.push({ id, sp });
+    }
+
+    const visibleStudyIds = new Set();
+    const studies = [];
+    let activeStudies = 0;
+    let blockedStudies = 0;
+    let awaitingPlanApproval = 0;
+    let concludedStudies = 0;
+    let stoppedStudies = 0;
+    let totalChildBranches = 0;
+
+    for (const { id, sp } of visibleStudiesRaw) {
+      if (paradigm && sp.paradigm !== paradigm) continue;
+      if (studySlug && sp.studySlug !== studySlug) continue;
+      const isTerminal = ['Concluded', 'Stopped'].includes(sp.state);
+      if (sp.state === 'Concluded') concludedStudies += 1;
+      else if (sp.state === 'Stopped') stoppedStudies += 1;
+      else activeStudies += 1;
+      if (sp.state === 'Blocked') blockedStudies += 1;
+      if (sp.state === 'AwaitingPlanApproval') awaitingPlanApproval += 1;
+      if (sp.parentStudyRef) totalChildBranches += 1;
+
+      if (!includeTerminal && isTerminal) continue;
+      visibleStudyIds.add(id);
+
+      const addressed = Array.isArray(sp.addressedDirectiveRefs) ? sp.addressedDirectiveRefs : [];
+      const addressedSet = new Set(addressed);
+      const missingActiveDirectiveIds = activeDirectiveIds.filter((dId) => !addressedSet.has(dId));
+
+      const reviews = [...(openReviewsByStudyId.get(id) ?? [])].sort(
+        (a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+          || String(a.reviewId).localeCompare(String(b.reviewId)),
+      );
+      const blockedByP0 = reviews.some((r) => r.priority === 'P0' || r.status === 'hard_blocked');
+      let budgetCap = null;
+      if (typeof sp.budgetCapJson === 'string' && sp.budgetCapJson.trim()) {
+        try { budgetCap = JSON.parse(sp.budgetCapJson); } catch { budgetCap = null; }
+      }
+      const canonicalPath = sp.studySlug
+        ? (sp.stageKey ? `${sp.studySlug}/${sp.stageKey}` : sp.studySlug)
+        : id;
+      const childStudyIds = [...(childIdsByParent.get(id) ?? [])].sort();
+
+      studies.push({
+        studyId: id,
+        canonicalPath,
+        studySlug: sp.studySlug ?? null,
+        stageKey: sp.stageKey ?? null,
+        branchRole: sp.branchRole ?? null,
+        parentStudyRef: sp.parentStudyRef ?? null,
+        childStudyIds,
+        title: sp.title ?? id,
+        state: sp.state ?? 'Proposed',
+        owner: sp.owner ?? null,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        researchAllocationMode: sp.researchAllocationMode ?? null,
+        targetMetric: sp.targetMetric ?? null,
+        targetThreshold: sp.targetThreshold ?? null,
+        falsifiableHypothesis: sp.falsifiableHypothesis ?? null,
+        acceptanceCriteria: sp.acceptanceCriteria ?? null,
+        screeningSpecDigest: sp.screeningSpecDigest ?? null,
+        budgetCap,
+        gitBranch: sp.gitBranch ?? null,
+        gitCommitSha: sp.gitCommitSha ?? null,
+        externalIssueOrPrRef: sp.externalIssueOrPrRef ?? null,
+        reportArtifactUri: sp.reportArtifactUri ?? null,
+        reportArtifactDigest: sp.reportArtifactDigest ?? null,
+        addressedDirectiveRefs: addressed,
+        missingActiveDirectiveIds,
+        openReviews: reviews,
+        blockedByP0,
+        readyForExecution: Boolean(
+          sp.state === 'AwaitingPlanApproval'
+          && !blockedByP0
+          && missingActiveDirectiveIds.length === 0
+          && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0
+          && typeof sp.acceptanceCriteria === 'string' && sp.acceptanceCriteria.trim().length > 0,
+        ),
+      });
+    }
+
+    studies.sort((a, b) => String(a.canonicalPath).localeCompare(String(b.canonicalPath)));
+
+    const filteredQueue = openReviewQueue
+      .filter((r) => visibleStudyIds.has(r.studyId))
+      .sort((a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+        || String(a.studyId).localeCompare(String(b.studyId))
+        || String(a.reviewId).localeCompare(String(b.reviewId)));
+
+    return {
+      schema: 'monday.v3.research_lab_index.v1',
+      asOf: asOfIso,
+      filters: {
+        paradigm: paradigm ?? null,
+        studySlug: studySlug ?? null,
+        includeTerminal: Boolean(includeTerminal),
+      },
+      summary: {
+        totalStudies: studies.length,
+        activeStudies,
+        blockedStudies,
+        awaitingPlanApproval,
+        concludedStudies,
+        stoppedStudies,
+        totalChildBranches,
+        openP0Reviews: filteredQueue.filter((r) => r.priority === 'P0' || r.status === 'hard_blocked').length,
+        openP1Reviews: filteredQueue.filter((r) => r.priority === 'P1' && r.status !== 'hard_blocked').length,
+        openP2Reviews: filteredQueue.filter((r) => r.priority === 'P2' && r.status !== 'hard_blocked').length,
+        activeUnmarkedDirectives: activeDirectives.length,
+      },
+      studies,
+      openReviewQueue: filteredQueue,
+      activeDirectives,
     };
   }),
 };

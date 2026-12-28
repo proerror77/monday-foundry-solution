@@ -14,6 +14,7 @@
 // Runs on its own throwaway Compose project (`monday-foundry-v3-e2e`) and dedicated port (`3390`),
 // avoiding ports 3391..3399 used by V1/V2 concurrent E2E suites and cleaning up in `after()`.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -28,9 +29,11 @@ import {
   parseV3InstallArgs,
   runApolloAdapter,
 } from '../../scripts/install-monday-v3.mjs';
-import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
+import { digestReplay, syntheticReplay } from './cex-replay-fixture.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
 const env = environment(
   process.env.MONDAY_V3_E2E_PROJECT || 'monday-foundry-v3-e2e',
@@ -396,7 +399,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.12.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.14.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -992,6 +995,51 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
     assert.equal(restatedDoc.properties.metrics.grossAccountingBasis, 'pre_all_costs');
     assert.equal(restatedDoc.properties.costBreakdown.coverage, 'complete');
   }
+});
+
+// Run before the isolation suites tear down the shared Compose project.
+test('MondayV3 offline CEX replay through real Actions and independent principals with a synthetic receipt', { timeout: 120_000 }, async () => {
+  const f = syntheticReplay('binance_usdm');
+  const inspect = () => research.call('InspectCexReplay', { studyId: f.studyId });
+  const studyRow = async () => (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0];
+  const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
+  await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
+  await research.apply('CreateStudy', f.studyPayload);
+  await research.apply('RegisterValidationSplit', f.split);
+  await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
+  await research.apply('RequestCexReplay', f.request);
+  assert.equal((await inspect()).status, 'pending');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await advance(research, 'Planning');
+  await advance(research, 'AwaitingPlanApproval');
+  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
+  await advance(evaluator, 'Executing');
+  const ready = await inspect();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.requestJson, f.request.requestJson);
+  assert.equal(ready.requestSha256, f.result.requestSha256);
+  const reviewId = 'gov:review:synthetic-cex-pickup';
+  await evaluator.apply('OpenOperationalReview', {
+    reviewId, target: f.study, priority: 'P0', reason: 'Check the replay input after approval.',
+  });
+  assert.equal((await inspect()).status, 'blocked');
+  await assert.rejects(research.apply('RecordCexReplayResult', f.result), err => err.status === 409);
+  await evaluator.apply('AdvanceOperationalReview', {
+    review: { type: 'OperationalReview', id: reviewId }, toStatus: 'dismissed',
+  });
+  assert.deepEqual(await inspect(), ready);
+  await research.apply('RecordCexReplayResult', f.result);
+  const written = await studyRow();
+  assert.ok(written.properties.cexReplayRequestedBy && written.properties.cexReplayApprovedBy);
+  assert.notEqual(written.properties.cexReplayRequestedBy, written.properties.cexReplayApprovedBy);
+  await research.apply('RecordCexReplayResult', f.result);
+  assert.equal((await studyRow()).revision, written.revision);
+  await assert.rejects(research.apply('RecordCexReplayResult', {
+    ...f.result, receiptJson: JSON.stringify(f.failure),
+  }), err => err.status === 409);
+  assert.deepEqual(await inspect(), {
+    ...ready, status: 'completed', receiptJson: f.result.receiptJson, receiptSha256: digestReplay(f.result.receiptJson),
+  });
 });
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
@@ -3161,7 +3209,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.12.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.14.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3170,7 +3218,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.12.0');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.14.0');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
@@ -3245,7 +3293,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   }
 });
 
-test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 747af9ed (3.12.0)->P4 upgrade', { timeout: 900_000 }, async () => {
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 8ff5fcc1 (3.14.0)->P4 upgrade', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
     runIsolatedP4Gate1ContractProof,
@@ -3259,20 +3307,24 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     p4Env.reset({ quiet: true });
     await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Official in-place upgrade from actual latest origin/main @ 747af9ed (3.12.0) -> P4 HEAD (42/42 restrictedFunctions 403 probes + zero regressions)
+    // 1. Official in-place upgrade from actual latest origin/main @ 8ff5fcc1 (3.14.0) -> P4 HEAD (42/42 restrictedFunctions 403 probes + Research Lab/CEX Replay/Polymarket/R28 zero regressions)
     const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
       env: p4Env,
       project: p4Env.project,
       port: p4Env.port,
       unifiedClient,
     });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_747af9ed_312_proof.v1');
-    assert.equal(upgradeProof.baselineCommit, '747af9edc57bfe1b97dd9c373a5473a19992bcf2');
-    assert.equal(upgradeProof.baselineVersion, '3.12.0');
-    assert.equal(upgradeProof.upgradedVersion, '3.12.0');
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_8ff5fcc1_314_proof.v1');
+    assert.equal(upgradeProof.baselineCommit, '8ff5fcc1106d2ba3957b4dfb9c044d0889f93d3f');
+    assert.equal(upgradeProof.baselineVersion, '3.14.0');
+    assert.equal(upgradeProof.baselineDefinitionDigest, '5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9');
+    assert.equal(upgradeProof.upgradedVersion, '3.14.0');
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
     assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
+    assert.equal(upgradeProof.researchLab313PreservedVerified, true);
+    assert.equal(upgradeProof.cexReplay314PreservedVerified, true);
+    assert.equal(upgradeProof.r28EvidencePreservedVerified, true);
     assert.equal(upgradeProof.polymarket312PreservedVerified, true);
     assert.equal(upgradeProof.zeroRegressionsVerified, true);
 

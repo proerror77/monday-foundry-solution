@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
   resolveFoundryClient, UNIFIED_TARGET_USAGE,
-} from '../solution-v2/integrations/foundry-target.mjs';
+} from '../lib/foundry-target.mjs';
 import {
   collectVenueApiWatch,
   syncVenueApiWatchToFoundry,

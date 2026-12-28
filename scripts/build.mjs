@@ -1,13 +1,10 @@
 #!/usr/bin/env node
-// Builds the installations the engine loads: the definition, its digest, and the exact handler bytes. V1 goes to
-// `solution/`; V2, its own release, goes to `solution-v2/package/` with its policies. `--check` fails when either is stale.
+// Builds the MondayV3 installation the engine loads: the definition, its digest, the exact bundled handler bytes,
+// roles, Automate rules, and operations specs into `solution-v3/package/`. `--check` fails when any artifact is stale.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
-import { document } from '../src/ontology.mjs';
-import { AUTOMATE_RULES } from '../solution-v2/automate/rules.mjs';
-import { document as v2 } from '../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../solution-v3/automate/rules.mjs';
 import { buildV3OperationsSpec } from '../solution-v3/integrations/operations-config.mjs';
 import { EMBED_TEXT_LOCAL_DEFINITION } from '../solution-v3/ontology/functions.mjs';
@@ -24,44 +21,7 @@ import {
 } from '../solution-v3/handlers/researcher-improvement-validator.mjs';
 import { verifyVendor } from './verify-vendor.mjs';
 
-const OUT = {
-  v1: new URL('../solution/', import.meta.url),
-  v2: new URL('../solution-v2/package/', import.meta.url),
-  v3: new URL('../solution-v3/package/', import.meta.url),
-};
-
-export function artifacts(definition = document) {
-  verifyVendor();
-  const model = new Ontology(definition);
-  const implementation = readFileSync(new URL('../src/implementation.mjs', import.meta.url));
-  const json = value => JSON.stringify(value, null, 2) + '\n';
-  return {
-    'implementation.mjs': implementation,
-    'monday.package.json': Buffer.from(json({ format: 'eigos-ontology-package-v1', ontology: model.document.id, version: model.document.version, digest: model.digest, document: model.document })),
-    'manifest.json': Buffer.from(json({
-      format: 'ontology-installation-v1', definition: 'monday.package.json', definitionDigest: model.digest,
-      implementation: { file: 'implementation.mjs', sha256: createHash('sha256').update(implementation).digest('hex') },
-    })),
-  };
-}
-
-/** V2: the definition, its digest, the exact handler bytes, and who may see or feed which Domain. */
-export function artifactsV2(definition = v2) {
-  verifyVendor();
-  const model = new Ontology(definition);
-  const implementation = readFileSync(new URL('../solution-v2/implementation.mjs', import.meta.url));
-  const json = value => JSON.stringify(value, null, 2) + '\n';
-  return {
-    'implementation.mjs': implementation,
-    'mondayv2.package.json': Buffer.from(json({ format: 'eigos-ontology-package-v1', ontology: model.document.id, version: model.document.version, digest: model.digest, document: model.document })),
-    'manifest.json': Buffer.from(json({
-      format: 'ontology-installation-v1', definition: 'mondayv2.package.json', definitionDigest: model.digest,
-      implementation: { file: 'implementation.mjs', sha256: createHash('sha256').update(implementation).digest('hex') },
-    })),
-    'roles.json': readFileSync(new URL('../solution-v2/policies/roles.json', import.meta.url)),
-    'automate.json': Buffer.from(json(AUTOMATE_RULES)),
-  };
-}
+const OUT_V3 = new URL('../solution-v3/package/', import.meta.url);
 
 /** Deterministically bundles modular `solution-v3/handlers/*.mjs` into one zero-import exact-bytes artifact. */
 export function bundleV3Implementation() {
@@ -85,6 +45,7 @@ export function bundleV3Implementation() {
   const boundarySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/protected-window-boundary.mjs', import.meta.url), 'utf8'));
   const factorAssetsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-assets-validator.mjs', import.meta.url), 'utf8'));
   const researcherImprovSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/researcher-improvement-validator.mjs', import.meta.url), 'utf8'));
+  const replaySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/cex-replay.mjs', import.meta.url), 'utf8'));
   const guardsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/guards.mjs', import.meta.url), 'utf8'));
   const queriesSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/queries.mjs', import.meta.url), 'utf8'));
   const editsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/edits.mjs', import.meta.url), 'utf8'));
@@ -126,6 +87,9 @@ export function bundleV3Implementation() {
     '// --- researcher-improvement-validator.mjs ---',
     researcherImprovSrc,
     '',
+    '// --- cex-replay.mjs ---',
+    replaySrc,
+    '',
     '// --- guards.mjs ---',
     guardsFixed,
     '',
@@ -159,7 +123,7 @@ export function bundleV3Implementation() {
   ].join('\n'));
 }
 
-/** V3: clean-slate Ontology-Driven Trading Platform release (MondayV3 3.0.0). */
+/** V3: Ontology-Driven Trading Platform release (MondayV3). */
 export function artifactsV3(definition = v3) {
   verifyVendor();
   const model = new Ontology(definition);
@@ -180,14 +144,13 @@ export function artifactsV3(definition = v3) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const stale = [];
-  mkdirSync(OUT.v2, { recursive: true });
-  mkdirSync(OUT.v3, { recursive: true });
-  for (const [release, made] of [['v1', artifacts()], ['v2', artifactsV2()], ['v3', artifactsV3()]]) for (const [name, bytes] of Object.entries(made)) {
-    const target = new URL(name, OUT[release]);
+  mkdirSync(OUT_V3, { recursive: true });
+  for (const [name, bytes] of Object.entries(artifactsV3())) {
+    const target = new URL(name, OUT_V3);
     let current; try { current = readFileSync(target); } catch { /* not built yet */ }
     if (current?.equals(bytes)) continue;
-    if (process.argv.includes('--check')) stale.push(`${release}/${name}`); else writeFileSync(target, bytes);
+    if (process.argv.includes('--check')) stale.push(`v3/${name}`); else writeFileSync(target, bytes);
   }
   if (stale.length) { console.error('Stale, run `npm run build`: ' + stale.join(', ')); process.exit(1); }
-  for (const out of Object.values(OUT)) console.log(readFileSync(new URL('manifest.json', out), 'utf8').trim());
+  console.log(readFileSync(new URL('manifest.json', OUT_V3), 'utf8').trim());
 }

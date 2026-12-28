@@ -1,6 +1,8 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import { cexReplayActor } from './cex-replay.mjs';
+import { replaySplitForRequest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
@@ -15,6 +17,7 @@ import {
   normalizeAdmissionOutcomeToLifecycleState,
 } from './factor-assets-validator.mjs';
 import {
+  sha256HexBoundary,
   resolveHistoricalCatalogSnapshotByDigest,
   resolveQuoteAwareHistoricalCoin,
   validateProtectedWindowBoundaryRecord,
@@ -238,6 +241,10 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('corridor')) return 'transfer_corridor_paused';
   if (s.includes('promotion-velocity') || s.includes('coach-lock')) return 'promotion_velocity_lock';
   if (s.includes('activation')) return 'activation_failure';
+  if (s.includes('study-blocked') || s.includes('convergence')) return 'workflow_convergence';
+  if (s.includes('screening')) return 'screening_design_review';
+  if (s.includes('hypothesis')) return 'research_hypothesis_review';
+  if (s.includes('recheck') || s.includes('exploratory')) return 'exploratory_recheck';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
@@ -389,8 +396,11 @@ export function createEdits({ domainRelations }) {
 
   const editHandlers = {
     CreateStudy({
-      studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
-      problem, targetMetric, targetThreshold,
+      studyId, title, owner, parentStudyRef, studySlug, stageKey, branchRole,
+      paradigm, hypothesisAxis, researchAllocationMode,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
       inputSnapshotResourceIds, trainingRunResourceIds, knownAt,
     }, context) {
@@ -407,6 +417,9 @@ export function createEdits({ domainRelations }) {
       if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
         throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
       }
+      if (parentStudyRef && parentStudyRef === studyId) {
+        throw new Error(`Fail-closed: Study ${studyId} cannot set parentStudyRef to itself`);
+      }
       const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
@@ -414,10 +427,23 @@ export function createEdits({ domainRelations }) {
           studyId,
           title,
           owner,
+          ...(parentStudyRef ? { parentStudyRef } : {}),
+          ...(studySlug ? { studySlug } : {}),
+          ...(stageKey ? { stageKey } : {}),
+          ...(branchRole ? { branchRole } : {}),
           paradigm: paradigm.trim(),
           hypothesisAxis: hypothesisAxis.trim(),
           researchAllocationMode: researchAllocationMode.trim(),
           problem,
+          ...(falsifiableHypothesis ? { falsifiableHypothesis } : {}),
+          ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
+          ...(screeningSpecDigest ? { screeningSpecDigest } : {}),
+          ...(budgetCapJson ? { budgetCapJson } : {}),
+          ...(gitBranch ? { gitBranch } : {}),
+          ...(gitCommitSha ? { gitCommitSha } : {}),
+          ...(externalIssueOrPrRef ? { externalIssueOrPrRef } : {}),
+          ...(reportArtifactUri ? { reportArtifactUri } : {}),
+          ...(reportArtifactDigest ? { reportArtifactDigest } : {}),
           targetMetric,
           targetThreshold,
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
@@ -429,10 +455,76 @@ export function createEdits({ domainRelations }) {
           knownAt: normalizedKnownAt,
           state: 'Proposed',
         });
+        if (parentStudyRef) {
+          const pRef = { type: 'Study', id: parentStudyRef };
+          if (await tryRead(graph, pRef)) {
+            await graph.link({ type: 'StudyParentStudy', from: studyRef, to: pRef });
+          }
+        }
         for (const dId of addressedDirectiveRefs) {
           const dRef = { type: 'LearningDirective', id: dId };
           if (await tryRead(graph, dRef)) {
             await graph.link({ type: 'StudyAddressedDirectives', from: studyRef, to: dRef });
+          }
+        }
+      });
+    },
+
+    UpdateStudyPlan({
+      study, parentStudyRef, studySlug, stageKey, branchRole,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+    }, context) {
+      return context.edit(study, async (graph) => {
+        const current = await graph.read(study);
+        const patch = {};
+        if (parentStudyRef !== undefined) patch.parentStudyRef = parentStudyRef;
+        if (studySlug !== undefined) patch.studySlug = studySlug;
+        if (stageKey !== undefined) patch.stageKey = stageKey;
+        if (branchRole !== undefined) patch.branchRole = branchRole;
+        if (problem !== undefined) patch.problem = problem;
+        if (falsifiableHypothesis !== undefined) patch.falsifiableHypothesis = falsifiableHypothesis;
+        if (acceptanceCriteria !== undefined) patch.acceptanceCriteria = acceptanceCriteria;
+        if (screeningSpecDigest !== undefined) patch.screeningSpecDigest = screeningSpecDigest;
+        if (budgetCapJson !== undefined) patch.budgetCapJson = budgetCapJson;
+        if (gitBranch !== undefined) patch.gitBranch = gitBranch;
+        if (gitCommitSha !== undefined) patch.gitCommitSha = gitCommitSha;
+        if (externalIssueOrPrRef !== undefined) patch.externalIssueOrPrRef = externalIssueOrPrRef;
+        if (reportArtifactUri !== undefined) patch.reportArtifactUri = reportArtifactUri;
+        if (reportArtifactDigest !== undefined) patch.reportArtifactDigest = reportArtifactDigest;
+        if (addressedDirectiveRefs !== undefined) patch.addressedDirectiveRefs = addressedDirectiveRefs;
+        if (periodFrom !== undefined) patch.periodFrom = periodFrom;
+        if (periodTo !== undefined) patch.periodTo = periodTo;
+        if (datasetFamily !== undefined) patch.datasetFamily = datasetFamily;
+        if (Object.keys(patch).length > 0) {
+          await graph.edit(study, current.revision, patch);
+        }
+        if (parentStudyRef !== undefined) {
+          await replaceSingleLinkEdit(
+            graph,
+            'StudyParentStudy',
+            study,
+            'parentStudy',
+            parentStudyRef ? { type: 'Study', id: parentStudyRef } : null,
+          );
+        }
+        if (Array.isArray(addressedDirectiveRefs)) {
+          const existingDirs = await graph.follow(study, 'addressedDirectives');
+          const desiredSet = new Set(addressedDirectiveRefs);
+          for (const item of existingDirs) {
+            if (!desiredSet.has(item.ref.id)) {
+              await graph.unlink({ type: 'StudyAddressedDirectives', from: study, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingDirs.map((item) => item.ref.id));
+          for (const dId of desiredSet) {
+            if (!existingSet.has(dId)) {
+              const dRef = { type: 'LearningDirective', id: dId };
+              if (await tryRead(graph, dRef)) {
+                await graph.link({ type: 'StudyAddressedDirectives', from: study, to: dRef });
+              }
+            }
           }
         }
       });
@@ -1246,7 +1338,14 @@ export function createEdits({ domainRelations }) {
       });
     },
 
-    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    async OpenOperationalReview(
+      {
+        reviewId, target, reason, recommendations,
+        priority, triggerCategory: explicitTriggerCategory, studyStage,
+        impactedDecision, verificationCondition, externalRef,
+      },
+      context,
+    ) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
@@ -1281,18 +1380,25 @@ export function createEdits({ domainRelations }) {
         const targetTitle = targetDoc.properties?.title ?? target.id;
         const existing = await tryRead(graph, reviewRef);
         if (!existing) {
-          const triggerCategory = inferTriggerCategory(effectiveReviewId, target.type);
+          const triggerCategory = explicitTriggerCategory ?? inferTriggerCategory(effectiveReviewId, target.type);
+          const priorityTag = priority ? `[${priority}] ` : '';
+          const stageValue = studyStage ?? (target.type === 'Study' ? targetDoc.properties?.stageKey : undefined);
           const props = {
             reviewId: effectiveReviewId,
-            title: `【${binding.label}】${targetTitle}`,
+            title: `${priorityTag}【${binding.label}】${targetTitle}`,
             targetType: target.type,
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            severity: priority === 'P0' || HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            ...(priority ? { priority } : {}),
+            ...(stageValue ? { studyStage: stageValue } : {}),
             status: 'pending_review',
             assessment: reason,
+            ...(impactedDecision ? { impactedDecision } : {}),
+            ...(verificationCondition ? { verificationCondition } : {}),
             ...(recommendations ? { recommendations } : {}),
+            ...(externalRef ? { externalRef } : {}),
             openedBy: actor,
             openedAt: new Date().toISOString(),
           };
@@ -1311,10 +1417,46 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    RequestCexReplay({ study, engineSha256, requestJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayStatus) return; // Exact retry verified under the write lock.
+        const req = JSON.parse(requestJson);
+        const split = await replaySplitForRequest(graph, current.properties, req);
+        if (!split) throw new Error('Replay split is no longer eligible');
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: 'requested',
+          cexReplayRequestedBy: cexReplayActor(context.principal),
+          cexReplayRequestJson: requestJson,
+          cexReplayRequestSha256: sha256HexBoundary(requestJson),
+          cexReplayEngineSha256: engineSha256,
+          cexReplaySplitId: req.splitId,
+          cexReplaySplitRevision: split.revision,
+        });
+      });
+    },
+
+    RecordCexReplayResult({ study, receiptJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayReceiptJson) return; // The guard rejects conflicting retries.
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: JSON.parse(receiptJson).state,
+          cexReplayReceiptJson: receiptJson,
+          cexReplayReceiptSha256: sha256HexBoundary(receiptJson),
+        });
+      });
+    },
+
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async (graph) => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const patch = { state: toState };
+        if (current.properties.cexReplayStatus === 'requested' && current.properties.state === 'AwaitingPlanApproval'
+            && ['Executing', 'RunningOnCloud'].includes(toState)) {
+          patch.cexReplayApprovedBy = cexReplayActor(context.principal);
+        }
+        await graph.edit(study, current.revision, patch);
       });
     },
 

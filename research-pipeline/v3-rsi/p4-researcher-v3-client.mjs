@@ -2472,14 +2472,18 @@ export async function runIsolatedP4Gate1ContractProof({
  * Verifies official in-place upgrade from actual latest `origin/main` (`747af9ed`, `MondayV3 3.12.0` + engine `060fc168`)
  * to P4 HEAD on a dedicated throwaway ontology inside the same isolated Docker Postgres, checking that all 9
  * `restrictedFunctions` (`42/42` active RBAC 403 probes) are enforced with zero regressions to upstream 3.12.0
- * Polymarket extensions, AlphaPilot, NBA Shock, or P0-P3.
+ * Official in-place upgrade proof from actual current origin/main (8ff5fcc1, MondayV3 3.14.0)
+ * -> P4 HEAD (3.14.0 + P4) on @mdn-foundry/engine 0.20.2 @ 759bfc8, proving 42/42 restrictedFunctions
+ * RBAC enforcement (403 unauthorized / 200 authorized) and zero regression on Research Lab (#180),
+ * offline Rust CEX replay (#182), R28 study evidence (#178), Polymarket (3.12.0), AlphaPilot,
+ * NBA Shock, or P0-P3.
  */
 export async function runOfficialMainlineToP4UpgradeProof({
   env,
   project,
   port,
   unifiedClient,
-  baselineCommit = '747af9edc57bfe1b97dd9c373a5473a19992bcf2',
+  baselineCommit = '8ff5fcc1106d2ba3957b4dfb9c044d0889f93d3f',
 }) {
   const {
     DEFAULT_V3_PACKAGE_DIR,
@@ -2489,8 +2493,8 @@ export async function runOfficialMainlineToP4UpgradeProof({
   } = await import('../../scripts/install-monday-v3.mjs');
 
   const workDir = mkdtempSync(join(tmpdir(), 'monday-v3-p4-upgrade-'));
-  const baselinePkgDir = join(workDir, 'baseline-312-pkg');
-  const baselinePackDir = join(workDir, 'baseline-312-pack');
+  const baselinePkgDir = join(workDir, 'baseline-314-pkg');
+  const baselinePackDir = join(workDir, 'baseline-314-pack');
   const p4PackDir = join(workDir, 'p4-head-pack');
   const targetOrg = 'monday-v3-p4-upgrade';
   const targetOntology = 'MondayV3P4Upgrade';
@@ -2518,14 +2522,26 @@ export async function runOfficialMainlineToP4UpgradeProof({
       writeFileSync(join(baselinePkgDir, fname), content, 'utf8');
     }
     const basePkgParsed = JSON.parse(readFileSync(join(baselinePkgDir, 'mondayv3.package.json'), 'utf8'));
-    assert.equal(basePkgParsed.version, '3.12.0', `Baseline ${baselineCommit} must be MondayV3 3.12.0`);
+    const rawBaseManifest = JSON.parse(readFileSync(join(baselinePkgDir, 'manifest.json'), 'utf8'));
+    assert.equal(basePkgParsed.version, '3.14.0', `Baseline ${baselineCommit} must be MondayV3 3.14.0`);
+    assert.equal(
+      rawBaseManifest.definitionDigest,
+      basePkgParsed.digest,
+      `Baseline ${baselineCommit} manifest definitionDigest must match mondayv3.package.json digest`,
+    );
+    if (baselineCommit === '8ff5fcc1106d2ba3957b4dfb9c044d0889f93d3f') {
+      assert.equal(
+        rawBaseManifest.definitionDigest,
+        '5ed45bb0df0ab25083552b04984ffdd29b60c0210cc253199d23cc3be24e17c9',
+        'Baseline 8ff5fcc1 manifest definitionDigest must match exact mainline 3.14.0 digest',
+      );
+    }
     const baselineDefinitionDigest = basePkgParsed.digest;
 
-    // Bind host's compiled implementation.mjs runtimeId while keeping 747af9ed's exact 3.12.0 definition/roles/operations/automate
+    // Bind host's compiled implementation.mjs runtimeId while keeping 8ff5fcc1's exact 3.14.0 definition/roles/operations/automate
     copyFileSync(resolve(DEFAULT_V3_PACKAGE_DIR, 'implementation.mjs'), join(baselinePkgDir, 'implementation.mjs'));
     const hostImplSha = createHash('sha256').update(readFileSync(join(baselinePkgDir, 'implementation.mjs'))).digest('hex');
-    const baseManifest = JSON.parse(readFileSync(join(baselinePkgDir, 'manifest.json'), 'utf8'));
-    baseManifest.implementation = { file: 'implementation.mjs', sha256: hostImplSha };
+    const baseManifest = { ...rawBaseManifest, implementation: { file: 'implementation.mjs', sha256: hostImplSha } };
     writeFileSync(join(baselinePkgDir, 'manifest.json'), JSON.stringify(baseManifest, null, 2) + '\n');
 
     // Grant control-plane installation rights on throwaway MondayV3P4Upgrade inside isolated Postgres ONLY
@@ -2557,7 +2573,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const tokensFile = join(workDir, 'principal-tokens.json');
     writeFileSync(tokensFile, JSON.stringify(principalTokens, null, 2), 'utf8');
 
-    // 1. Pack & install actual latest origin/main (747af9ed, MondayV3 3.12.0) onto MondayV3P4Upgrade
+    // 1. Pack & install actual latest origin/main (8ff5fcc1, MondayV3 3.14.0) onto MondayV3P4Upgrade
     const packedBase = packApolloV3Release({
       outDir: baselinePackDir,
       packageDir: baselinePkgDir,
@@ -2584,13 +2600,13 @@ export async function runOfficialMainlineToP4UpgradeProof({
       ]),
     );
     assert.equal(baseApplied.manifest.action, 'install');
-    assert.equal(baseApplied.manifest.solutionVersion, '3.12.0');
+    assert.equal(baseApplied.manifest.solutionVersion, '3.14.0');
     assert.equal(baseApplied.manifest.verification.ok, true);
     const baseRbac = baseApplied.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
     assert.equal(baseRbac.probesExecuted, 14);
     assert.equal(baseRbac.denied403Verified, 14);
 
-    // 2. Pack & activate in-place upgrade to P4 HEAD (3.12.0 + P4) on the same MondayV3P4Upgrade ontology (0 DB wipe!)
+    // 2. Pack & activate in-place upgrade to P4 HEAD (3.14.0 + P4) on the same MondayV3P4Upgrade ontology (0 DB wipe!)
     const packedP4 = packApolloV3Release({
       outDir: p4PackDir,
       sourceSha: '0'.repeat(40),
@@ -2617,7 +2633,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
       ]),
     );
     assert.equal(p4Upgraded.manifest.action, 'upgrade-activated');
-    assert.equal(p4Upgraded.manifest.solutionVersion, '3.12.0');
+    assert.equal(p4Upgraded.manifest.solutionVersion, '3.14.0');
     assert.equal(p4Upgraded.manifest.verification.ok, true);
     const p4Rbac = p4Upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
     assert.equal(p4Rbac.ok, true);
@@ -2662,16 +2678,52 @@ export async function runOfficialMainlineToP4UpgradeProof({
       (err) => err.status === 403,
     );
 
-    // Verify upgraded live definition retains 3.12.0 Polymarket structs (PredictionMetricsSpec & ForecastAssessmentSpec PIT social intel) + P4 types!
+    // Verify upgraded live definition retains 3.14.0 Research Lab (#180), CEX Replay (#182), 3.12.0 Polymarket structs + P4 types!
     const upgradedDef = await opClient.service('raw_definition', {});
-    assert.equal(upgradedDef.version, '3.12.0');
+    assert.equal(upgradedDef.version, '3.14.0');
     const pmStruct = (upgradedDef.structTypes ?? []).find((s) => s.apiName === 'PredictionMetricsSpec');
     assert.ok(pmStruct, 'Upgraded ontology must preserve 3.12.0 PredictionMetricsSpec');
     const faStruct = (upgradedDef.structTypes ?? []).find((s) => s.apiName === 'ForecastAssessmentSpec');
     assert.ok(faStruct?.fields?.pitForwardOnly && faStruct?.fields?.sourceCitationsJson && faStruct?.fields?.riskCritiqueJson, 'Upgraded ontology must preserve 3.12.0 ForecastAssessmentSpec PIT social intel fields');
+    const studyType = (upgradedDef.objectTypes ?? []).find((o) => o.apiName === 'Study');
+    assert.ok(
+      studyType?.properties?.studySlug && studyType?.properties?.stageKey && studyType?.properties?.falsifiableHypothesis && studyType?.properties?.screeningSpecDigest && studyType?.properties?.budgetCapJson,
+      'Upgraded ontology must preserve 3.13.0 Research Lab Study fields',
+    );
+    assert.ok(
+      studyType?.properties?.cexReplayStatus && studyType?.properties?.cexReplayRequestJson && studyType?.properties?.cexReplayReceiptJson,
+      'Upgraded ontology must preserve 3.14.0 CEX Replay Study fields',
+    );
+    assert.equal((upgradedDef.linkTypes ?? []).some((l) => l.apiName === 'StudyParentStudy'), true, 'Upgraded ontology must preserve bounded StudyParentStudy link');
+    assert.equal((upgradedDef.actionTypes ?? []).some((a) => a.apiName === 'ApplyStudyPlanScenario'), true, 'Upgraded ontology must preserve ApplyStudyPlanScenario action');
+    assert.equal((upgradedDef.actionTypes ?? []).some((a) => a.apiName === 'UpdateStudyPlan'), true, 'Upgraded ontology must preserve UpdateStudyPlan action');
+    assert.equal((upgradedDef.actionTypes ?? []).some((a) => a.apiName === 'RequestCexReplay'), true, 'Upgraded ontology must preserve RequestCexReplay action');
+    assert.equal((upgradedDef.actionTypes ?? []).some((a) => a.apiName === 'RecordCexReplayResult'), true, 'Upgraded ontology must preserve RecordCexReplayResult action');
     const rvType = (upgradedDef.objectTypes ?? []).find((o) => o.apiName === 'ResearcherVersion');
     assert.ok(rvType && rvType.bitemporal === true && !rvType.properties?.statusLedgerJson, 'Upgraded ontology must expose bitemporal ResearcherVersion without statusLedgerJson');
     assert.equal((upgradedDef.linkTypes ?? []).some((l) => l.apiName === 'ResearcherVersionParent'), false, 'Upgraded ontology must not add ResearcherVersionParent link');
+
+    // Verify Research Lab (#180) live query & role access post-upgrade (HTTP 200 for research-agent & independent-evaluator)
+    // Note: Study & OperationalReview are non-bitemporal in MondayV3 3.14.0, so live Postgres invokes QueryResearchLabIndex without validAt asOf.
+    const labResCheck = await resClient.call('QueryResearchLabIndex', {});
+    assert.equal(typeof labResCheck?.summary?.totalStudies, 'number');
+    assert.ok(Array.isArray(labResCheck.studies) && Array.isArray(labResCheck.openReviewQueue));
+    const labEvalCheck = await evalClient.call('QueryResearchLabIndex', {});
+    assert.equal(typeof labEvalCheck?.summary?.openP0Reviews, 'number');
+
+    // Verify offline Rust CEX Replay (#182) live query & role enforcement post-upgrade
+    // Missing Study fails closed with status='blocked'; unauthorized principal receives HTTP 403 on RequestCexReplay.
+    const replayCheck = await resClient.call('InspectCexReplay', { studyId: 'gov:study:p4-upgrade-probe-none' });
+    assert.equal(replayCheck.studyId, 'gov:study:p4-upgrade-probe-none');
+    assert.equal(replayCheck.status, 'blocked');
+    await assert.rejects(
+      opsClient.apply('RequestCexReplay', {
+        study: { type: 'Study', id: 'gov:study:p4-upgrade-probe-none' },
+        requestJson: '{}',
+        engineSha256: 'a'.repeat(64),
+      }),
+      (err) => err.status === 403,
+    );
 
     // Verify existing 3.12.0 Polymarket, P0-P3, AlphaPilot & NBA Shock queries remain callable (HTTP 200) post-upgrade
     const shockCheck = await opClient.call('InspectPreGameShockOpportunities', { asOf: '2026-12-26T22:00:00.000Z' });
@@ -2683,15 +2735,25 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const combCheck = await mktClient.call('ScanCombinatorialPredictionOpportunities', { asOf: '2026-12-26T22:00:00.000Z' });
     assert.ok(Array.isArray(combCheck.opportunities));
 
+    // Verify R28 study evidence (#178) remains intact in V3 repository layout
+    const studiesEvidence = JSON.parse(
+      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../evidence/2026-12-studies.json'), 'utf8'),
+    );
+    const r28EvidencePresent = JSON.stringify(studiesEvidence).includes('r28');
+    assert.equal(r28EvidencePresent, true, 'R28 Bybit study evidence (#178) must remain intact');
+
     return {
-      schema: 'monday.v3.p4_upgrade_from_747af9ed_312_proof.v1',
+      schema: 'monday.v3.p4_upgrade_from_8ff5fcc1_314_proof.v1',
       baselineCommit,
-      baselineVersion: '3.12.0',
+      baselineVersion: '3.14.0',
       baselineDefinitionDigest,
       upgradedVersion: upgradedDef.version,
       upgradeAction: p4Upgraded.manifest.action,
       baselineRbacProbes403: `${baseRbac.denied403Verified}/${baseRbac.probesExecuted}`,
       upgradedRbacProbes403: `${p4Rbac.denied403Verified}/${p4Rbac.probesExecuted}`,
+      researchLab313PreservedVerified: true,
+      cexReplay314PreservedVerified: true,
+      r28EvidencePreservedVerified: true,
       polymarket312PreservedVerified: true,
       zeroRegressionsVerified: true,
     };

@@ -9,6 +9,7 @@ import {
   count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
+import { replayStudyProperties } from '../cex-replay.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 const DECISION_RECORD_LABELS = {
@@ -72,14 +73,21 @@ export const researchDomain = domain(
   '投研盲测与决策记忆',
   '调度 Colab GPU / 阿里云 ACK 的后置研究课题、原生 SEALED_HOLDOUT 盲测隔离、独立评估报告（产出 sealedEvaluationHash）及四眼审批决策记忆闭环',
   [
-    entity('Study', '投研课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources）', {
+    entity('Study', '投研课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources，支持统一编号、分阶段推进、思维分叉谱系与事前方案预算门禁）', {
       id: 'studyId',
+      parentStudyRef: ref('Study', 'childStudies', '父级研究课题或思维分叉源课题（按课题树有界收敛）', 'StudyParentStudy', ui('父课题/分叉源', '关联关系')),
+      ...replayStudyProperties,
       addressedDirectiveRefs: refs('LearningDirective', 'addressingStudies', '立项时已显式核对遵守的历史教训指令', 'StudyAddressedDirectives', ui('已核对历史教训', '关联关系')),
       state: lifecycle('投研课题状态机', [
         'Proposed', 'Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud',
         'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
       ], ui('课题阶段', '课题目标', { prominent: true })),
       owner: field('课题负责人或发起智能体', text, true, ui('课题负责人', '课题目标')),
+      studySlug: valueField('规范化课题短代号（如 r007-fed-warsh-wallets，与目录/分支/Issue 命名同轨）', 'EntityKey', false, ui('课题短代号', '课题目标', { prominent: true })),
+      stageKey: field('课题当前推进阶段编号（如 01-theory / 02-screening / 03-in-sample / 04-oos / 05-synthesis）', shortText, false, ui('阶段编号', '课题目标', { prominent: true })),
+      branchRole: field('课题分支角色（主干研究 / 阶段子课题 / 假设分叉探索）', oneOf(
+        'mainline', 'stage', 'hypothesis_fork',
+      ), false, ui('分支角色', '课题目标')),
       paradigm: field('课题所属交易范式（用于按范式聚合试错预算与 OAG 外环方向调度）', oneOf(
         'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
       ), false, ui('所属交易范式', '课题目标')),
@@ -92,6 +100,15 @@ export const researchDomain = domain(
       targetMetric: field('扣除全摩擦后的核心评估指标名称', text, true, ui('核心考核指标', '课题目标')),
       targetThreshold: field('晋升所需的最低量化达标阈值', number, true, ui('最低晋升阈值', '课题目标')),
       problem: field('研究目标市场、交易范式与核心量化假设', text, true, ui('研究问题与核心假设', '课题目标')),
+      falsifiableHypothesis: field('事前声明的可证伪假设（明确何种实测结果将推翻本课题）', text, false, ui('可证伪假设', '方案评审与预算')),
+      acceptanceCriteria: field('推进下一阶段或结题所需满足的客观量化验收标准', text, false, ui('客观验收标准', '方案评审与预算')),
+      screeningSpecDigest: valueField('经评审冻结的样本/钱包/市场筛选方案 SHA-256 摘要', 'Sha256Digest', false, ui('筛选方案 SHA-256', '方案评审与预算')),
+      budgetCapJson: field('算力、Token 与最大试错轮次预算上限契约 JSON（防未评审方案空烧预算）', { type: 'string', minLength: 2, maxLength: 8192 }, false, ui('预算上限契约 JSON', '方案评审与预算')),
+      gitBranch: field('绑定的 Git 研究分支名（如 r007-fed-warsh-wallets/02-screening）', shortText, false, ui('Git 研究分支', 'Git 与报告锚点')),
+      gitCommitSha: field('关键决议或筛选方案冻结对应的 Git Commit SHA（7-64 位小写十六进制）', { type: 'string', pattern: '^[a-f0-9]{7,64}$' }, false, ui('Git Commit SHA', 'Git 与报告锚点')),
+      externalIssueOrPrRef: field('关联的外部 GitHub Issue / PR 引用（如 #3 或 proerror77/monday#179）', shortText, false, ui('外部 Issue/PR 引用', 'Git 与报告锚点')),
+      reportArtifactUri: field('研究结论 Markdown 报告外部引用 URI/路径（正文以仓库为单一事实源）', { type: 'string', minLength: 1, maxLength: 512 }, false, ui('结论报告引用 URI', 'Git 与报告锚点')),
+      reportArtifactDigest: valueField('研究结论 Markdown 报告原文字节 SHA-256 摘要', 'Sha256Digest', false, ui('结论报告 SHA-256', 'Git 与报告锚点')),
       periodFrom: sharedField('windowFrom', false, ui('样本时间窗起点', '数据与多云训练')),
       periodTo: sharedField('windowTo', false, ui('样本时间窗终点', '数据与多云训练')),
       datasetFamily: field('所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）', text, false, ui('数据集家族', '数据与多云训练')),

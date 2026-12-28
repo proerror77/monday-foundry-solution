@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { environment } from '../../scripts/environment.mjs';
-import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
+import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { sha256HexBoundary } from '../../solution-v3/handlers/protected-window-boundary.mjs';
 import {
   R28_DATASET_FAMILY,

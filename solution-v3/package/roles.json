@@ -25,24 +25,25 @@
       "submits": ["Strategy", "Research", "Risk"],
       "markings": [],
       "actions": [
-        "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
+        "CreateStudy", "UpdateStudyPlan", "AdvanceStudyState", "RequestCexReplay", "RecordCexReplayResult", "RegisterValidationSplit", "RegisterPlaybookProgram",
         "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption", "RecordFactorFactoryRun",
         "RecordResearchTrajectory",
         "CreateLearningDirective", "RecordHistoricalBackfillReceipt", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
     "independent-evaluator": {
-      "purpose": "在 GCP 隔离环境内访问 SEALED_HOLDOUT 出具独立盲测报告与无泄漏放行凭证，并完成四眼审批与 DecisionLog 事后核验。",
+      "purpose": "在 GCP 隔离环境内访问 SEALED_HOLDOUT 出具独立盲测报告与无泄漏放行凭证，并完成研究方案/盲测四眼审批、P0/P1 投研复核处置与 DecisionLog 事后核验。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Strategy", "Research"],
+      "submits": ["Strategy", "Research", "Risk"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
         "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
         "UpdateFactorStatus", "RecordFactorEvaluation", "ReviewFactorCandidateAdmission",
         "RegisterResearcherVersion", "RecordResearchEfficiency", "RecordImprovementDecision",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
-        "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
+        "OpenOperationalReview", "AdvanceOperationalReview",
+        "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "ApplyStudyPlanScenario", "RelateV3DomainRecords"
       ]
     },
     "portfolio-risk-agent": {

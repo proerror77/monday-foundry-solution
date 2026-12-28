@@ -1,7 +1,14 @@
-# MondayV3 (v3.0.0) — Ontology-Driven Quantitative Trading Architecture
+# MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`) rebuilds Monday's trading Ontology from first principles on `@mdn-foundry/engine`.
-`Monday` V1 (`solution/`) and `MondayV2` (`solution-v2/`, 2.5.0) remain intact and read-only until migration and cutover are explicitly approved.
+`MondayV3` (`solution-v3/`, package version `3.14.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
+Release `3.13.0` integrates the multi-agent Research Lab workflow natively into `MondayV3` without adding redundant object types: unified `Study` path/branch lineage (`studySlug`, `stageKey`, `branchRole`, `StudyParentStudy`), falsifiable plan/budget gates (`UpdateStudyPlan`, four-eyes `ApplyStudyPlanScenario`), `[P0]/[P1]/[P2]` `OperationalReview` research queues blocking `AdvanceStudyState`, the `ReviewBlockedStudy` Automate convergence rule, and the PIT-safe `QueryResearchLabIndex` read model.
+
+Release `3.14.0` adds [offline CEX replay](cex-replay.md) to `Study`.
+`RequestCexReplay` freezes inputs before independent approval.
+`InspectCexReplay` checks current eligibility.
+An offline worker runs Monday's Rust `ReplayDriver` and calls `RecordCexReplayResult`.
+The record cannot authorize deployment or trading.
 
 ## Why V3 Replaces V2's Structure
 

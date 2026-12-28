@@ -19,16 +19,16 @@ const WRITERS = ['edge', 'gateway', 'worker', 'indexer'];
 /** A digest of everything the containers are made from. */
 function buildInputs(solution) {
   const files = ['package.json', 'package-lock.json', '.npmrc', 'scripts/verify-vendor.mjs',
-    ...['vendor/mdn-foundry', solution, 'access', 'docker'].flatMap(folder => readdirSync(root + folder).sort().map(name => `${folder}/${name}`))];
+    ...['vendor/mdn-foundry', solution, 'docker'].flatMap(folder => readdirSync(root + folder).sort().map(name => `${folder}/${name}`))];
   const digest = createHash('sha256');
   for (const file of files) digest.update(file.replace(solution, 'solution') + '\0').update(createHash('sha256').update(readFileSync(root + file)).digest());
   return digest.digest('hex');
 }
 
-/** Which Solution to serve again: the one asked for, else the one served last, else V1. A restore asks for none. */
-export const solutionOf = (asked, served) => asked ?? served?.solution ?? 'solution';
+/** Which Solution to serve again: the one asked for, else the one served last, else MondayV3. A restore asks for none. */
+export const solutionOf = (asked, served) => asked ?? served?.solution ?? 'solution-v3/package';
 
-export function environment(project = 'monday-foundry-local', port = 3310, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
+export function environment(project = 'monday-foundry-v3', port = 3313, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
   if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
   const dir = `${root}.local/${project}`;
   const env = { ...process.env, COMPOSE_PROJECT_NAME: project, MONDAY_LOCAL_DIR: dir, MONDAY_PORT: String(port) };
@@ -66,7 +66,7 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
   return {
     project, port, dir, backups, base: `http://127.0.0.1:${port}`, compose, prepare,
     /** Starts, or upgrades in place to, the definition in the `solution` folder. */
-    async up({ quiet = false, solution = 'solution' } = {}) {
+    async up({ quiet = false, solution = 'solution-v3/package' } = {}) {
       await prepare();
       compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet, env: { MONDAY_SOLUTION: solution, MONDAY_BUILD: buildInputs(solution) } });
       // Compose waits for containers; callers need the address itself to answer.
@@ -78,7 +78,7 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
       }
     },
     /** Whether `up` would serve the ledger with something else than last time. */
-    outdated: (solution = 'solution') => served()?.inputs !== buildInputs(solution),
+    outdated: (solution = 'solution-v3/package') => served()?.inputs !== buildInputs(solution),
     served,
     /** The Solution it served last; a restored ledger is served by it again. */
     servedSolution: () => solutionOf(undefined, served()),

@@ -580,6 +580,16 @@ const V3_DOMAIN_RELATIONS = [
   {
     "domain": "Research",
     "type": "Study",
+    "key": "parentStudyRef",
+    "link": "StudyParentStudy",
+    "name": "parentStudy",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "Study",
     "key": "addressedDirectiveRefs",
     "link": "StudyAddressedDirectives",
     "name": "addressedDirectives",
@@ -4876,9 +4886,96 @@ function evaluateP4AdoptionThresholds(
   };
 }
 
+// --- cex-replay.mjs ---
+// Offline request and receipt wire contracts. Never unwrap an arbitrary executor command.
+
+const CEX_REPLAY_FAMILIES = new Map([
+  ['bybit_linear', 'monday.bybit_l2_ofp.v1'],
+  ['binance_usdm', 'monday.binance_usdm_l2.v1'],
+]);
+const CEX_REPLAY_AMOUNTS = ['initialCashUsd', 'tickSize', 'lotSize', 'minQty', 'minNotionalUsd', 'maxOrderNotionalUsd'];
+const CEX_REPLAY_KEYS = [
+  'schema', 'studyId', 'splitId', 'venue', 'symbol', 'fromUs', 'toUs', 'tapeSha256',
+  ...CEX_REPLAY_AMOUNTS, 'intervalMs', 'threshold', 'latencyMs', 'formula',
+];
+const CEX_REPLAY_RESULT_BASE = ['schema', 'state', 'requestSha256', 'engineSha256'];
+const CEX_REPLAY_TRACES = ['hostReceiptSha256', 'bboTraceSha256', 'executionEventsSha256', 'ledgerCheckpointDigest'];
+const CEX_REPLAY_COUNTS = ['frameCount', 'eventCount', 'orderCount', 'fillCount', 'cancelCount'];
+const CEX_REPLAY_BALANCES = ['cashBalanceUsd', 'realizedPnlUsd', 'totalFeesUsd', 'positionQty'];
+const CEX_REPLAY_SILENCE_MS = 30_000;
+
+function compactReplayObject(raw, limit) {
+  if (typeof raw !== 'string' || raw.length > limit || !/^[ -~]+$/.test(raw)) return null;
+  try {
+    const doc = JSON.parse(raw);
+    return doc && typeof doc === 'object' && !Array.isArray(doc) && JSON.stringify(doc) === raw ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+const replayKeys = (doc, names) => Object.keys(doc).length === names.length && names.every(k => Object.hasOwn(doc, k));
+const replayHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const replayId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value);
+const replayUnits = value => {
+  const [whole, fraction = ''] = value.split('.');
+  // Eight decimal places can push the scaled value past Number.MAX_SAFE_INTEGER.
+  return BigInt(whole + fraction.padEnd(8, '0'));
+};
+
+function parseCexReplayRequest(raw) {
+  const r = compactReplayObject(raw, 16_384);
+  if (!r || !replayKeys(r, CEX_REPLAY_KEYS) || r.schema !== 'monday.cex_replay.request.v1'
+      || !replayId(r.studyId) || !replayId(r.splitId) || !replayHash(r.tapeSha256)
+      || !CEX_REPLAY_FAMILIES.has(r.venue) || typeof r.symbol !== 'string' || !/^[A-Z0-9]{1,28}USDT$/.test(r.symbol)
+      || !Number.isSafeInteger(r.fromUs) || !Number.isSafeInteger(r.toUs) || r.fromUs % 1000 || r.toUs % 1000
+      || r.fromUs <= 0 || r.toUs <= r.fromUs || r.toUs - r.fromUs > 86_400_000_000 || r.toUs > 1_788_134_400_000_000
+      || !Number.isInteger(r.intervalMs) || r.intervalMs < 1 || r.intervalMs > 86_400_000
+      || !Number.isInteger(r.latencyMs) || r.latencyMs < 0 || r.latencyMs > CEX_REPLAY_SILENCE_MS
+      || !Number.isFinite(r.threshold) || r.threshold < 0 || typeof r.formula !== 'object') return null;
+  if (!CEX_REPLAY_AMOUNTS.every(k => typeof r[k] === 'string' && /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/.test(r[k]) && /[1-9]/.test(r[k]))
+      || replayUnits(r.maxOrderNotionalUsd) > replayUnits(r.initialCashUsd)
+      || replayUnits(r.minNotionalUsd) > replayUnits(r.maxOrderNotionalUsd)
+      || replayUnits(r.minQty) % replayUnits(r.lotSize) !== 0n) return null;
+  const ast = validateFactorAst(r.formula, { requireLiveCapability: true });
+  return ast.ok && ast.liveCapability.eventDomain === 'Snapshot' ? r : null;
+}
+
+function replayDecimal(raw) {
+  if (typeof raw !== 'string' || !/^-?(?:0|[1-9][0-9]{0,28})(?:\.[0-9]{1,28})?$/.test(raw)) return false;
+  const coefficient = raw.replace(/[-.]/g, '').replace(/^0+/, '');
+  return coefficient.length < 29 || (coefficient.length === 29 && coefficient <= '79228162514264337593543950335');
+}
+
+function parseCexReplayResult(raw, req, requestSha256, engineSha256) {
+  const r = compactReplayObject(raw, 4096);
+  if (!r || r.schema !== 'monday.cex_replay.result.v1' || r.requestSha256 !== requestSha256 || r.engineSha256 !== engineSha256) return null;
+  if (r.state === 'failed') {
+    return replayKeys(r, [...CEX_REPLAY_RESULT_BASE, 'failureCode'])
+      && ['host_failed', 'timeout', 'invalid_receipt'].includes(r.failureCode) ? r : null;
+  }
+  if (r.state !== 'completed' || !replayKeys(r, [...CEX_REPLAY_RESULT_BASE, ...CEX_REPLAY_TRACES, ...CEX_REPLAY_COUNTS,
+    ...CEX_REPLAY_BALANCES, 'minEventTsUs', 'maxEventTsUs'])) return null;
+  if (!CEX_REPLAY_TRACES.every(k => replayHash(r[k])) || !CEX_REPLAY_BALANCES.every(k => replayDecimal(r[k]))
+      || !CEX_REPLAY_COUNTS.every(k => Number.isSafeInteger(r[k]) && r[k] >= 0)
+      || r.frameCount < 1 || r.eventCount < r.frameCount || r.eventCount > 100_000
+      || (r.totalFeesUsd.startsWith('-') && /[1-9]/.test(r.totalFeesUsd))
+      || !Number.isSafeInteger(r.minEventTsUs) || !Number.isSafeInteger(r.maxEventTsUs)
+      || r.minEventTsUs % 1000 || r.maxEventTsUs % 1000
+      || r.maxEventTsUs - r.minEventTsUs > (r.frameCount - 1) * CEX_REPLAY_SILENCE_MS * 1000
+      || r.minEventTsUs < req.fromUs || r.minEventTsUs > r.maxEventTsUs || r.maxEventTsUs >= req.toUs) return null;
+  return r;
+}
+
+function cexReplayActor(principal) {
+  const id = principal?.actorOwner ?? principal?.owner;
+  return typeof id === 'string' && id.trim() && !id.startsWith('org:') ? id : null;
+}
+
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+
 
 
 
@@ -5458,17 +5555,98 @@ async function tryReadGuard(objects, ref) {
   }
 }
 
-async function queryAllGuard(objects, spec, maxPages = 1000) {
+async function queryAllGuard(objects, spec, maxPages = 1000, requireComplete = false) {
   const items = [];
   let cursor;
   for (let page = 0; page < maxPages; page += 1) {
     const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (requireComplete && !Array.isArray(res?.items)) return null;
     if (Array.isArray(res?.items)) items.push(...res.items);
     cursor = res?.cursor;
     if (!cursor) break;
   }
-  return items;
+  return requireComplete && cursor ? null : items;
 }
+
+async function hasBlockingStudyReview(objects, studyId, requireComplete = false) {
+  const reviews = await queryAllGuard(objects, {
+    type: 'OperationalReview',
+    where: { targetType: 'Study', targetId: studyId },
+  }, 1000, requireComplete);
+  if (!reviews) return true;
+  return reviews.some(({ properties: review }) => {
+    if (!review?.status && requireComplete) return true;
+    if (['resolved', 'dismissed'].includes(review?.status)) return false;
+    return review?.priority === 'P0' || review?.status === 'hard_blocked';
+  });
+}
+
+// Only query unmarked splits. The authority for hidden windows is the signed-off
+// family projection. Re-evaluate it on submission, worker pickup and completion.
+const REPLAY_WRITERS = new Set(['operator', 'research-agent']);
+const replayUser = ({ principal, objects, scenarioEvaluation }, action) =>
+  !scenarioEvaluation && !objects?.model?.scenario && cexReplayActor(principal)
+  && isAuthorizedP3ActionGuardPrincipal(principal, objects, REPLAY_WRITERS, action);
+
+const replayTime = (iso, us) => {
+  const normalized = new Date(us / 1000).toISOString();
+  return iso === normalized || iso === normalized.replace('.000Z', 'Z');
+};
+
+const replaySplitForRequest = async (objects, p, req) => {
+  const family = CEX_REPLAY_FAMILIES.get(req.venue);
+  if (p.studyId !== req.studyId || p.datasetFamily !== family || !replayTime(p.periodFrom, req.fromUs)
+      || !replayTime(p.periodTo, req.toUs) || QUARANTINED_STUDY_IDS_GUARD.has(req.studyId)
+      || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(req.splitId)
+      || [req.studyId, req.splitId].some(id => CONTAMINATED_REFS_RE_GUARD.test(id) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(id))) return null;
+  const rows = await queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }, 1000, true);
+  if (!rows) return null;
+  const row = rows.find(s => s.ref?.id === req.splitId);
+  const split = row?.properties;
+  if (!split || !Number.isSafeInteger(row.revision) || row.revision < 1 || split.splitId !== req.splitId
+      || split.studyRef !== req.studyId || split.datasetFamily !== family || split.frozen !== true
+      || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(split.role) || split.evidenceDigest !== req.tapeSha256
+      || !Array.isArray(split.markings) || split.markings.length || !Array.isArray(split.dataClassification?.compartments)
+      || split.dataClassification.compartments.length || !['PUBLIC', 'INTERNAL'].includes(split.dataClassification.sensitivity)
+      || !replayTime(split.rangeFrom, req.fromUs) || !replayTime(split.rangeTo, req.toUs)) return null;
+  const boundary = resolveDatasetBoundaryProjection(family, rows);
+  if (!boundary.ok || boundary.restrictedRefDigests.has(sha256HexBoundary(req.splitId))
+      || boundary.restrictedRefDigests.has(sha256HexBoundary(req.studyId))
+      || splitWindowViolatesHoldoutGuard(split.rangeFrom, split.rangeTo, family, rows, new Map(), {
+        dynamicProtectedWindows: boundary.windows,
+      })) return null;
+  return row;
+};
+
+const inspectCexReplay = async ({ studyId }, context) => {
+  const blocked = { studyId, status: 'blocked' };
+  if (!replayUser(context, 'RequestCexReplay')) return blocked;
+  const p = (await tryReadGuard(context.objects, { type: 'Study', id: studyId }))?.properties;
+  if (!p || p.studyId !== studyId) return blocked;
+  const base = { studyId, state: p.state };
+  if (!p.cexReplayStatus) return Object.keys(p).some(k => k.startsWith('cexReplay')) ? blocked : { ...base, status: 'none' };
+  const req = parseCexReplayRequest(p.cexReplayRequestJson);
+  if (!req || !p.cexReplayRequestedBy || req.splitId !== p.cexReplaySplitId
+      || sha256HexBoundary(p.cexReplayRequestJson) !== p.cexReplayRequestSha256
+      || !replayHash(p.cexReplayEngineSha256)) return blocked;
+  const split = await replaySplitForRequest(context.objects, p, req);
+  if (!split || split.revision !== p.cexReplaySplitRevision) return blocked;
+  const bound = { ...base, requestSha256: p.cexReplayRequestSha256, engineSha256: p.cexReplayEngineSha256 };
+  if (p.cexReplayStatus === 'requested' && (p.cexReplayReceiptJson || p.cexReplayReceiptSha256)) return blocked;
+  if (p.cexReplayStatus === 'requested' && ['Proposed', 'Planning', 'AwaitingPlanApproval'].includes(p.state)) {
+    return { ...bound, status: 'pending' };
+  }
+  if (!p.cexReplayApprovedBy || p.cexReplayApprovedBy === p.cexReplayRequestedBy || p.cexReplayApprovedBy === p.owner) return blocked;
+  const request = { ...bound, requestJson: p.cexReplayRequestJson };
+  if (p.cexReplayStatus === 'requested') {
+    // A review can open after approval. Recheck at pickup and under the result write lock.
+    if (p.state !== 'Executing' || await hasBlockingStudyReview(context.objects, studyId, true)) return blocked;
+    return { ...request, status: 'ready' };
+  }
+  const receipt = parseCexReplayResult(p.cexReplayReceiptJson, req, bound.requestSha256, bound.engineSha256);
+  if (!receipt || receipt.state !== p.cexReplayStatus || sha256HexBoundary(p.cexReplayReceiptJson) !== p.cexReplayReceiptSha256) return blocked;
+  return { ...request, status: receipt.state, receiptJson: p.cexReplayReceiptJson, receiptSha256: p.cexReplayReceiptSha256 };
+};
 
 function createGuards({ machineryTransitions = {} } = {}) {
   function isAllowedTransition(objectType, actionName, fromState, toState) {
@@ -5684,20 +5862,124 @@ function createGuards({ machineryTransitions = {} } = {}) {
     return true;
   }
 
+  function isValidStudyBudgetCapJsonGuard(raw) {
+    if (raw === undefined || raw === null) return true;
+    if (typeof raw !== 'string' || raw.trim().length < 2) return false;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const entries = Object.entries(parsed);
+    if (entries.length === 0) return false;
+    let hasPositiveNumericCap = false;
+    for (const [, val] of entries) {
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val < 0) return false;
+        if (val > 0) hasPositiveNumericCap = true;
+      } else if (typeof val !== 'string' && typeof val !== 'boolean') {
+        return false;
+      }
+    }
+    return hasPositiveNumericCap;
+  }
+
+  async function hasStudyParentCycleGuard(objects, studyId, parentStudyRef) {
+    if (!parentStudyRef) return false;
+    if (parentStudyRef === studyId) return true;
+    if (!objects) return false;
+    const visited = new Set([studyId]);
+    let curId = parentStudyRef;
+    for (let depth = 0; depth < 32 && curId; depth += 1) {
+      if (visited.has(curId)) return true;
+      visited.add(curId);
+      const doc = await tryReadGuard(objects, { type: 'Study', id: curId });
+      if (!doc) return depth === 0; // immediate parent must exist; missing ancestor terminates chain
+      curId = doc.properties?.parentStudyRef ?? null;
+    }
+    return Boolean(curId);
+  }
+
   const guardHandlers = {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode, knownAt }) {
+    async CanRequestCexReplay({ study, requestJson, engineSha256 }, context) {
+      if (!replayUser(context, 'RequestCexReplay') || study?.type !== 'Study' || !replayHash(engineSha256)) return false;
+      const req = parseCexReplayRequest(requestJson);
+      if (!req || req.studyId !== study.id || SOURCE_MIRROR_KEY_RE.test(study.id)) return false;
+      const p = (await tryReadGuard(context.objects, study))?.properties;
+      if (!p || !['Proposed', 'Planning'].includes(p.state)) return false;
+      const split = await replaySplitForRequest(context.objects, p, req);
+      if (!split) return false;
+      if (!p.cexReplayStatus) return !Object.keys(p).some(k => k.startsWith('cexReplay'));
+      return p.cexReplayStatus === 'requested' && !p.cexReplayReceiptJson && !p.cexReplayReceiptSha256
+        && p.cexReplayRequestedBy === cexReplayActor(context.principal)
+        && p.cexReplayRequestJson === requestJson && p.cexReplayRequestSha256 === sha256HexBoundary(requestJson)
+        && p.cexReplaySplitId === req.splitId && p.cexReplaySplitRevision === split.revision && p.cexReplayEngineSha256 === engineSha256;
+    },
+
+    async CanRecordCexReplayResult({ study, requestSha256, engineSha256, receiptJson }, context) {
+      if (!replayUser(context, 'RecordCexReplayResult') || study?.type !== 'Study') return false;
+      const current = await inspectCexReplay({ studyId: study.id }, context);
+      if (current.state !== 'Executing' || current.requestSha256 !== requestSha256 || current.engineSha256 !== engineSha256) return false;
+      if (current.status === 'completed' || current.status === 'failed') return current.receiptJson === receiptJson;
+      return current.status === 'ready' && Boolean(parseCexReplayResult(receiptJson, JSON.parse(current.requestJson), requestSha256, engineSha256));
+    },
+
+    async CanCreateStudy(
+      { studyId, parentStudyRef, paradigm, hypothesisAxis, researchAllocationMode, budgetCapJson, knownAt },
+      { objects } = {},
+    ) {
       if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
       if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
       if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
       if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
         return false;
       }
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim() || parentStudyRef === studyId) return false;
+        if (objects && !(await tryReadGuard(objects, { type: 'Study', id: parentStudyRef }))) return false;
+      }
       if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
+      }
+      return true;
+    },
+
+    async CanUpdateStudyPlan(
+      {
+        study, parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      },
+      { objects } = {},
+    ) {
+      if (!study || study.type !== 'Study' || typeof study.id !== 'string' || !study.id) return false;
+      const doc = await tryReadGuard(objects, study);
+      if (!doc) return false;
+      const currentState = doc.properties?.state;
+      if (['Concluded', 'Stopped'].includes(currentState)) return false;
+
+      // Once submitted for approval or executing, block direct mutation of execution-critical plan fields;
+      // allow only harmless Git/report provenance updates. Revising an approved plan requires returning to Planning.
+      const mutatesExecutionCriticalPlan = [
+        parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      ].some((v) => v !== undefined);
+      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+        return false;
+      }
+
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
+        if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
       }
       return true;
     },
@@ -6828,13 +7110,26 @@ function createGuards({ machineryTransitions = {} } = {}) {
   async StudyTransitionIsValid({ study, toState }, { objects, principal }) {
     const doc = await tryReadGuard(objects, study);
     if (!doc) return false;
-    const fromState = doc.properties?.state;
+    const sp = doc.properties ?? {};
+    const fromState = sp.state;
     if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
+
+    if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)
+        && await hasBlockingStudyReview(objects, study.id)) return false;
+
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
-      const owner = doc.properties?.owner;
+      const owner = sp.owner;
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
+      if (sp.cexReplayStatus && (!sp.cexReplayRequestedBy || sp.cexReplayRequestedBy === approver)) return false;
+      // Structured lab studies (with studySlug, branchRole, or budgetCapJson) must declare falsifiableHypothesis + acceptanceCriteria before compute
+      const usesStructuredLabWorkflow = Boolean(sp.studySlug || sp.branchRole || sp.budgetCapJson);
+      if (usesStructuredLabWorkflow) {
+        if (typeof sp.falsifiableHypothesis !== 'string' || !sp.falsifiableHypothesis.trim()) return false;
+        if (typeof sp.acceptanceCriteria !== 'string' || !sp.acceptanceCriteria.trim()) return false;
+        if (!isValidStudyBudgetCapJsonGuard(sp.budgetCapJson)) return false;
+      }
     }
     if (toState === 'Executing' || toState === 'RunningOnCloud') {
       const [allSplits, allStudies] = await Promise.all([
@@ -9435,7 +9730,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
 // --- queries.mjs ---
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
-// All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
+// InspectCexReplay only serves live governance records, never Scenario projections.
+
 
 
 
@@ -9457,6 +9753,29 @@ async function queryAllQuery(objects, spec, maxPages = 1000) {
     if (!cursor) break;
   }
   return items;
+}
+
+const PREDICTION_PRODUCT_KINDS_QUERY = ['prediction_outcome', 'event_contract'];
+
+async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) {
+  const unique = [...new Set(rawValues.filter((v) => v !== undefined && v !== null && String(v).trim() !== ''))];
+  if (!unique.length) return [];
+  const byId = new Map();
+  const fallback = [];
+  for (let i = 0; i < unique.length; i += 100) {
+    const values = unique.slice(i, i + 100);
+    const filter = { op: 'in', property, values };
+    const chunk = await queryAllQuery(objects, { ...extraSpec, type, filter });
+    for (const item of chunk) {
+      const id = item?.ref?.id;
+      if (id !== undefined && id !== null) {
+        if (!byId.has(id)) byId.set(id, item);
+      } else {
+        fallback.push(item);
+      }
+    }
+  }
+  return [...byId.values(), ...fallback];
 }
 
 function scenarioSafe(fn) {
@@ -12624,6 +12943,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 }
 
 const queries = {
+  InspectCexReplay: inspectCexReplay,
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
@@ -14850,13 +15170,21 @@ const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAllQuery(objects, { type: 'MarketRegime' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAllQuery(objects, { type: 'ExecutionVenue' }),
-      queryAllQuery(objects, { type: 'Underlying' }),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const predUnderlyingIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [markets, underlyings] = await Promise.all([
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds),
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUnderlyingIds),
+    ]);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -15119,14 +15447,19 @@ const queries = {
       return /prediction|nba|polymarket|kalshi/.test(s);
     };
 
-    const [directives, studies, programs, instruments, markets, regimes] = await Promise.all([
+    const [directives, studies, programs, instruments] = await Promise.all([
       queryAllQuery(objects, { type: 'LearningDirective' }),
       queryAllQuery(objects, { type: 'Study' }),
       queryAllQuery(objects, { type: 'PlaybookProgram' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'MarketRegime' }),
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
     ]);
+    const predInstrumentIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'instrumentRef', predInstrumentIds);
+    const predMarketIds = markets
+      .filter((m) => !m.properties?.status || m.properties.status === 'trading')
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -15311,48 +15644,94 @@ const queries = {
       return ez / (1 + ez);
     };
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAllQuery(objects, { type: 'MarketRegime' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'ExecutionVenue' }),
-      queryAllQuery(objects, { type: 'Underlying' }),
-    ]);
-
     // Enforces gov:dir:nba-inplay-halftime-stern-taker-falsified without requiring Research RBAC on MarketIntelligenceAgent
     const scoreOnlyTakerBlocked = true;
+
+    let venues;
+    let instruments;
+    let underlyings;
+    let markets;
+    let regimes;
+    let targetUnderlyingIds = null;
+    let targetInstrumentIds = null;
+
+    if (input.opportunity) {
+      const [oppDoc, legs, allVenues] = await Promise.all([
+        objects.read(input.opportunity),
+        objects.follow(input.opportunity, 'legs'),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const legMarketIds = legs.map((leg) => leg.properties?.marketRef).filter(Boolean);
+      const legMarkets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
+      const legInstIds = legMarkets.map((m) => m.properties?.instrumentRef).filter(Boolean);
+      const legInsts = await queryAllByIn(objects, 'Instrument', 'instrumentId', legInstIds);
+      const uSet = new Set();
+      const iSet = new Set();
+      for (const inst of legInsts) {
+        const iId = inst.ref?.id ?? inst.properties?.instrumentId;
+        if (iId) iSet.add(iId);
+        if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
+      }
+      targetInstrumentIds = iSet;
+      if (!uSet.size && oppDoc?.properties?.opportunityId) {
+        targetUnderlyingIds = new Set();
+        underlyings = [];
+        instruments = legInsts;
+        markets = legMarkets;
+        regimes = [];
+      } else {
+        targetUnderlyingIds = uSet;
+        const uList = [...uSet];
+        const [uRows, uInsts] = await Promise.all([
+          queryAllByIn(objects, 'Underlying', 'underlyingId', uList),
+          queryAllByIn(objects, 'Instrument', 'underlyingRef', uList),
+        ]);
+        underlyings = uRows;
+        const instMap = new Map([...legInsts, ...uInsts].map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+        instruments = [...instMap.values()];
+        const instIds = [...instMap.keys()].filter(Boolean);
+        markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+        const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      }
+    } else if (input.underlying) {
+      const [uDoc, allVenues] = await Promise.all([
+        objects.read(input.underlying),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      const uId = uDoc.ref?.id ?? uDoc.properties?.underlyingId;
+      targetUnderlyingIds = new Set([uId]);
+      underlyings = [uDoc];
+      instruments = uId ? await queryAllQuery(objects, { type: 'Instrument', where: { underlyingRef: uId } }) : [];
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    } else {
+      const [predInsts, allVenues] = await Promise.all([
+        queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
+        queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      ]);
+      venues = allVenues;
+      instruments = predInsts;
+      const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
+      const uIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+      const [uRows, mktRows] = await Promise.all([
+        queryAllByIn(objects, 'Underlying', 'underlyingId', uIds),
+        queryAllByIn(objects, 'Market', 'instrumentRef', instIds),
+      ]);
+      underlyings = uRows;
+      markets = mktRows;
+      const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
+      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+    }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
-
-    let targetUnderlyingIds = null;
-    let targetInstrumentIds = null;
-    if (input.opportunity) {
-      const oppDoc = await objects.read(input.opportunity);
-      const legs = await objects.follow(input.opportunity, 'legs');
-      const uSet = new Set();
-      const iSet = new Set();
-      for (const leg of legs) {
-        const mkt = marketById.get(leg.properties?.marketRef);
-        const inst = mkt ? instrumentById.get(mkt.properties?.instrumentRef) : null;
-        if (inst) {
-          const iId = inst.ref?.id ?? inst.properties?.instrumentId;
-          if (iId) iSet.add(iId);
-          if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
-        }
-      }
-      targetInstrumentIds = iSet;
-      if (!uSet.size && oppDoc?.properties?.opportunityId) {
-        targetUnderlyingIds = new Set();
-      } else {
-        targetUnderlyingIds = uSet;
-      }
-    } else if (input.underlying) {
-      const uDoc = await objects.read(input.underlying);
-      targetUnderlyingIds = new Set([uDoc.ref?.id ?? uDoc.properties?.underlyingId]);
-    }
 
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
@@ -17807,13 +18186,49 @@ const queries = {
       return feeRate * Math.pow(p * (1 - p), feeExp);
     };
 
-    const [underlyings, instruments, markets, regimes, venues] = await Promise.all([
-      queryAllQuery(objects, { type: 'Underlying' }),
-      queryAllQuery(objects, { type: 'Instrument' }),
-      queryAllQuery(objects, { type: 'Market' }),
-      queryAllQuery(objects, { type: 'MarketRegime' }),
+    const [instruments, venues] = await Promise.all([
+      queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
       queryAllQuery(objects, { type: 'ExecutionVenue' }),
     ]);
+    const predInstIds = instruments
+      .filter((i) => !i.properties?.status || i.properties.status === 'trading')
+      .map((i) => i.ref?.id ?? i.properties?.instrumentId)
+      .filter(Boolean);
+    const predUIds = instruments.map((i) => i.properties?.underlyingRef).filter(Boolean);
+    const [initialUnderlyings, markets] = await Promise.all([
+      queryAllByIn(objects, 'Underlying', 'underlyingId', predUIds),
+      queryAllByIn(objects, 'Market', 'instrumentRef', predInstIds),
+    ]);
+    const loadedUIds = new Set(initialUnderlyings.map((u) => u.ref?.id ?? u.properties?.underlyingId).filter(Boolean));
+    const missingCliqueUIds = initialUnderlyings
+      .flatMap((u) => (Array.isArray(u.properties?.mutuallyExclusiveRefs) ? u.properties.mutuallyExclusiveRefs : []))
+      .filter((id) => typeof id === 'string' && id.trim() !== '' && !loadedUIds.has(id));
+    const extraUnderlyings = missingCliqueUIds.length
+      ? await queryAllByIn(objects, 'Underlying', 'underlyingId', missingCliqueUIds)
+      : [];
+    const underlyings = [...initialUnderlyings, ...extraUnderlyings];
+    const activeVenueIds = new Set(
+      venues
+        .filter((v) => {
+          const vp = v.properties ?? {};
+          if (vp.status && vp.status !== 'active') return false;
+          const vId = v.ref?.id ?? vp.venueId;
+          return String(vp.venueCode ?? vId ?? '').toLowerCase() === executionVenueCode;
+        })
+        .map((v) => v.ref?.id ?? v.properties?.venueId)
+        .filter(Boolean),
+    );
+    const matchingMarketIds = markets
+      .filter((m) => {
+        const mkp = m.properties ?? {};
+        if (mkp.status && mkp.status !== 'trading') return false;
+        const venueRef = mkp.venueRef;
+        if (activeVenueIds.size > 0) return activeVenueIds.has(venueRef);
+        return String(venueRef ?? '').toLowerCase() === executionVenueCode;
+      })
+      .map((m) => m.ref?.id ?? m.properties?.marketId)
+      .filter(Boolean);
+    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -19287,12 +19702,14 @@ const queries = {
     const includeRejected = input.includeRejected !== false;
     const limit = Number.isFinite(input.limit) ? Math.min(Math.max(1, Math.floor(input.limit)), 200) : 50;
 
-    const [opportunities, legs, underlyings, markets] = await Promise.all([
-      queryAllQuery(objects, { type: 'Opportunity' }),
-      queryAllQuery(objects, { type: 'OpportunityLeg' }),
+    const [opportunities, underlyings] = await Promise.all([
+      queryAllQuery(objects, { type: 'Opportunity', where: { paradigm: 'prediction_parity', horizonKind: 'sub_second' } }),
       queryAllQuery(objects, { type: 'Underlying' }),
-      queryAllQuery(objects, { type: 'Market' }),
     ]);
+    const oppIds = opportunities.map((o) => o.properties?.opportunityId ?? o.ref?.id).filter(Boolean);
+    const legs = await queryAllByIn(objects, 'OpportunityLeg', 'opportunityRef', oppIds);
+    const legMarketIds = legs.map((lg) => lg.properties?.marketRef).filter(Boolean);
+    const markets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
 
     const legsByOppId = new Map();
     for (const leg of legs) {
@@ -19814,12 +20231,214 @@ const queries = {
       governanceOnly: true,
     };
   }),
+
+  QueryResearchLabIndex: scenarioSafe(async (
+    { asOf, paradigm, studySlug, includeTerminal = false } = {},
+    { objects },
+  ) => {
+    const { hasAsOf, asOfMs: parsedAsOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'QueryResearchLabIndex');
+    const asOfIso = hasAsOf ? asOfNormalized : new Date().toISOString();
+    const asOfMs = hasAsOf ? parsedAsOfMs : Date.parse(asOfIso);
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const temporalClause = !isScenarioView && hasAsOf ? { asOf: { validAt: asOfNormalized } } : {};
+
+    const [allStudies, allStudyReviews, feedbackCollected] = await Promise.all([
+      queryAllQuery(objects, { type: 'Study', ...temporalClause }),
+      queryAllQuery(objects, { type: 'OperationalReview', where: { targetType: 'Study' }, ...temporalClause }),
+      collectPermittedResearchFeedbackQuery(objects, {
+        asOfMs,
+        wallNowMs: Date.now(),
+      }),
+    ]);
+
+    // Reuse canonical containment-filtered eligible directives (excludes sealed/folded markings,
+    // historically quarantined leaked directives, and contaminated references).
+    const activeDirectives = (feedbackCollected.eligibleDirectives ?? [])
+      .map((dp) => ({
+        directiveId: dp.directiveId,
+        title: dp.title ?? dp.directiveId,
+        scope: dp.scope ?? null,
+        summary: dp.summary ?? null,
+        recordedAt: dp.recordedAt ?? null,
+      }))
+      .sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
+    const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
+
+    const priorityRank = (priority, status) => {
+      if (priority === 'P0' || status === 'hard_blocked') return 0;
+      if (priority === 'P1') return 1;
+      if (priority === 'P2') return 2;
+      return 3;
+    };
+
+    const openReviewsByStudyId = new Map();
+    const openReviewQueue = [];
+    for (const r of allStudyReviews) {
+      const rp = r.properties ?? {};
+      if (['resolved', 'dismissed'].includes(rp.status)) continue;
+      if (rp.openedAt) {
+        const openedMs = Date.parse(rp.openedAt);
+        if (Number.isFinite(openedMs) && openedMs > asOfMs) continue;
+      }
+      const targetId = rp.targetId ?? rp.studyRef;
+      if (!targetId) continue;
+      const entry = {
+        reviewId: rp.reviewId ?? r.ref?.id,
+        studyId: targetId,
+        title: rp.title ?? r.ref?.id,
+        priority: rp.priority ?? (rp.status === 'hard_blocked' ? 'P0' : 'P2'),
+        status: rp.status,
+        triggerCategory: rp.triggerCategory ?? 'manual',
+        studyStage: rp.studyStage ?? null,
+        impactedDecision: rp.impactedDecision ?? null,
+        verificationCondition: rp.verificationCondition ?? null,
+        externalRef: rp.externalRef ?? null,
+        openedAt: rp.openedAt ?? null,
+      };
+      if (!openReviewsByStudyId.has(targetId)) openReviewsByStudyId.set(targetId, []);
+      openReviewsByStudyId.get(targetId).push(entry);
+      openReviewQueue.push(entry);
+    }
+
+    const childIdsByParent = new Map();
+    const visibleStudiesRaw = [];
+    for (const st of allStudies) {
+      const sp = st.properties ?? {};
+      const id = sp.studyId ?? st.ref?.id;
+      if (!id) continue;
+      if (sp.knownAt) {
+        const kMs = Date.parse(sp.knownAt);
+        if (Number.isFinite(kMs) && kMs > asOfMs) continue;
+      }
+      if (sp.parentStudyRef) {
+        if (!childIdsByParent.has(sp.parentStudyRef)) childIdsByParent.set(sp.parentStudyRef, []);
+        childIdsByParent.get(sp.parentStudyRef).push(id);
+      }
+      visibleStudiesRaw.push({ id, sp });
+    }
+
+    const visibleStudyIds = new Set();
+    const studies = [];
+    let activeStudies = 0;
+    let blockedStudies = 0;
+    let awaitingPlanApproval = 0;
+    let concludedStudies = 0;
+    let stoppedStudies = 0;
+    let totalChildBranches = 0;
+
+    for (const { id, sp } of visibleStudiesRaw) {
+      if (paradigm && sp.paradigm !== paradigm) continue;
+      if (studySlug && sp.studySlug !== studySlug) continue;
+      const isTerminal = ['Concluded', 'Stopped'].includes(sp.state);
+      if (sp.state === 'Concluded') concludedStudies += 1;
+      else if (sp.state === 'Stopped') stoppedStudies += 1;
+      else activeStudies += 1;
+      if (sp.state === 'Blocked') blockedStudies += 1;
+      if (sp.state === 'AwaitingPlanApproval') awaitingPlanApproval += 1;
+      if (sp.parentStudyRef) totalChildBranches += 1;
+
+      if (!includeTerminal && isTerminal) continue;
+      visibleStudyIds.add(id);
+
+      const addressed = Array.isArray(sp.addressedDirectiveRefs) ? sp.addressedDirectiveRefs : [];
+      const addressedSet = new Set(addressed);
+      const missingActiveDirectiveIds = activeDirectiveIds.filter((dId) => !addressedSet.has(dId));
+
+      const reviews = [...(openReviewsByStudyId.get(id) ?? [])].sort(
+        (a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+          || String(a.reviewId).localeCompare(String(b.reviewId)),
+      );
+      const blockedByP0 = reviews.some((r) => r.priority === 'P0' || r.status === 'hard_blocked');
+      let budgetCap = null;
+      if (typeof sp.budgetCapJson === 'string' && sp.budgetCapJson.trim()) {
+        try { budgetCap = JSON.parse(sp.budgetCapJson); } catch { budgetCap = null; }
+      }
+      const canonicalPath = sp.studySlug
+        ? (sp.stageKey ? `${sp.studySlug}/${sp.stageKey}` : sp.studySlug)
+        : id;
+      const childStudyIds = [...(childIdsByParent.get(id) ?? [])].sort();
+
+      studies.push({
+        studyId: id,
+        canonicalPath,
+        studySlug: sp.studySlug ?? null,
+        stageKey: sp.stageKey ?? null,
+        branchRole: sp.branchRole ?? null,
+        parentStudyRef: sp.parentStudyRef ?? null,
+        childStudyIds,
+        title: sp.title ?? id,
+        state: sp.state ?? 'Proposed',
+        owner: sp.owner ?? null,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        researchAllocationMode: sp.researchAllocationMode ?? null,
+        targetMetric: sp.targetMetric ?? null,
+        targetThreshold: sp.targetThreshold ?? null,
+        falsifiableHypothesis: sp.falsifiableHypothesis ?? null,
+        acceptanceCriteria: sp.acceptanceCriteria ?? null,
+        screeningSpecDigest: sp.screeningSpecDigest ?? null,
+        budgetCap,
+        gitBranch: sp.gitBranch ?? null,
+        gitCommitSha: sp.gitCommitSha ?? null,
+        externalIssueOrPrRef: sp.externalIssueOrPrRef ?? null,
+        reportArtifactUri: sp.reportArtifactUri ?? null,
+        reportArtifactDigest: sp.reportArtifactDigest ?? null,
+        addressedDirectiveRefs: addressed,
+        missingActiveDirectiveIds,
+        openReviews: reviews,
+        blockedByP0,
+        readyForExecution: Boolean(
+          sp.state === 'AwaitingPlanApproval'
+          && !blockedByP0
+          && missingActiveDirectiveIds.length === 0
+          && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0
+          && typeof sp.acceptanceCriteria === 'string' && sp.acceptanceCriteria.trim().length > 0,
+        ),
+      });
+    }
+
+    studies.sort((a, b) => String(a.canonicalPath).localeCompare(String(b.canonicalPath)));
+
+    const filteredQueue = openReviewQueue
+      .filter((r) => visibleStudyIds.has(r.studyId))
+      .sort((a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
+        || String(a.studyId).localeCompare(String(b.studyId))
+        || String(a.reviewId).localeCompare(String(b.reviewId)));
+
+    return {
+      schema: 'monday.v3.research_lab_index.v1',
+      asOf: asOfIso,
+      filters: {
+        paradigm: paradigm ?? null,
+        studySlug: studySlug ?? null,
+        includeTerminal: Boolean(includeTerminal),
+      },
+      summary: {
+        totalStudies: studies.length,
+        activeStudies,
+        blockedStudies,
+        awaitingPlanApproval,
+        concludedStudies,
+        stoppedStudies,
+        totalChildBranches,
+        openP0Reviews: filteredQueue.filter((r) => r.priority === 'P0' || r.status === 'hard_blocked').length,
+        openP1Reviews: filteredQueue.filter((r) => r.priority === 'P1' && r.status !== 'hard_blocked').length,
+        openP2Reviews: filteredQueue.filter((r) => r.priority === 'P2' && r.status !== 'hard_blocked').length,
+        activeUnmarkedDirectives: activeDirectives.length,
+      },
+      studies,
+      openReviewQueue: filteredQueue,
+      activeDirectives,
+    };
+  }),
 };
 
 // --- edits.mjs ---
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+
+
 
 
 
@@ -20030,6 +20649,10 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('corridor')) return 'transfer_corridor_paused';
   if (s.includes('promotion-velocity') || s.includes('coach-lock')) return 'promotion_velocity_lock';
   if (s.includes('activation')) return 'activation_failure';
+  if (s.includes('study-blocked') || s.includes('convergence')) return 'workflow_convergence';
+  if (s.includes('screening')) return 'screening_design_review';
+  if (s.includes('hypothesis')) return 'research_hypothesis_review';
+  if (s.includes('recheck') || s.includes('exploratory')) return 'exploratory_recheck';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
@@ -20181,8 +20804,11 @@ function createEdits({ domainRelations }) {
 
   const editHandlers = {
     CreateStudy({
-      studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
-      problem, targetMetric, targetThreshold,
+      studyId, title, owner, parentStudyRef, studySlug, stageKey, branchRole,
+      paradigm, hypothesisAxis, researchAllocationMode,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
       inputSnapshotResourceIds, trainingRunResourceIds, knownAt,
     }, context) {
@@ -20199,6 +20825,9 @@ function createEdits({ domainRelations }) {
       if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
         throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
       }
+      if (parentStudyRef && parentStudyRef === studyId) {
+        throw new Error(`Fail-closed: Study ${studyId} cannot set parentStudyRef to itself`);
+      }
       const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
@@ -20206,10 +20835,23 @@ function createEdits({ domainRelations }) {
           studyId,
           title,
           owner,
+          ...(parentStudyRef ? { parentStudyRef } : {}),
+          ...(studySlug ? { studySlug } : {}),
+          ...(stageKey ? { stageKey } : {}),
+          ...(branchRole ? { branchRole } : {}),
           paradigm: paradigm.trim(),
           hypothesisAxis: hypothesisAxis.trim(),
           researchAllocationMode: researchAllocationMode.trim(),
           problem,
+          ...(falsifiableHypothesis ? { falsifiableHypothesis } : {}),
+          ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
+          ...(screeningSpecDigest ? { screeningSpecDigest } : {}),
+          ...(budgetCapJson ? { budgetCapJson } : {}),
+          ...(gitBranch ? { gitBranch } : {}),
+          ...(gitCommitSha ? { gitCommitSha } : {}),
+          ...(externalIssueOrPrRef ? { externalIssueOrPrRef } : {}),
+          ...(reportArtifactUri ? { reportArtifactUri } : {}),
+          ...(reportArtifactDigest ? { reportArtifactDigest } : {}),
           targetMetric,
           targetThreshold,
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
@@ -20221,10 +20863,76 @@ function createEdits({ domainRelations }) {
           knownAt: normalizedKnownAt,
           state: 'Proposed',
         });
+        if (parentStudyRef) {
+          const pRef = { type: 'Study', id: parentStudyRef };
+          if (await tryReadEdit(graph, pRef)) {
+            await graph.link({ type: 'StudyParentStudy', from: studyRef, to: pRef });
+          }
+        }
         for (const dId of addressedDirectiveRefs) {
           const dRef = { type: 'LearningDirective', id: dId };
           if (await tryReadEdit(graph, dRef)) {
             await graph.link({ type: 'StudyAddressedDirectives', from: studyRef, to: dRef });
+          }
+        }
+      });
+    },
+
+    UpdateStudyPlan({
+      study, parentStudyRef, studySlug, stageKey, branchRole,
+      problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+      gitBranch, gitCommitSha, externalIssueOrPrRef, reportArtifactUri, reportArtifactDigest,
+      addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+    }, context) {
+      return context.edit(study, async (graph) => {
+        const current = await graph.read(study);
+        const patch = {};
+        if (parentStudyRef !== undefined) patch.parentStudyRef = parentStudyRef;
+        if (studySlug !== undefined) patch.studySlug = studySlug;
+        if (stageKey !== undefined) patch.stageKey = stageKey;
+        if (branchRole !== undefined) patch.branchRole = branchRole;
+        if (problem !== undefined) patch.problem = problem;
+        if (falsifiableHypothesis !== undefined) patch.falsifiableHypothesis = falsifiableHypothesis;
+        if (acceptanceCriteria !== undefined) patch.acceptanceCriteria = acceptanceCriteria;
+        if (screeningSpecDigest !== undefined) patch.screeningSpecDigest = screeningSpecDigest;
+        if (budgetCapJson !== undefined) patch.budgetCapJson = budgetCapJson;
+        if (gitBranch !== undefined) patch.gitBranch = gitBranch;
+        if (gitCommitSha !== undefined) patch.gitCommitSha = gitCommitSha;
+        if (externalIssueOrPrRef !== undefined) patch.externalIssueOrPrRef = externalIssueOrPrRef;
+        if (reportArtifactUri !== undefined) patch.reportArtifactUri = reportArtifactUri;
+        if (reportArtifactDigest !== undefined) patch.reportArtifactDigest = reportArtifactDigest;
+        if (addressedDirectiveRefs !== undefined) patch.addressedDirectiveRefs = addressedDirectiveRefs;
+        if (periodFrom !== undefined) patch.periodFrom = periodFrom;
+        if (periodTo !== undefined) patch.periodTo = periodTo;
+        if (datasetFamily !== undefined) patch.datasetFamily = datasetFamily;
+        if (Object.keys(patch).length > 0) {
+          await graph.edit(study, current.revision, patch);
+        }
+        if (parentStudyRef !== undefined) {
+          await replaceSingleLinkEdit(
+            graph,
+            'StudyParentStudy',
+            study,
+            'parentStudy',
+            parentStudyRef ? { type: 'Study', id: parentStudyRef } : null,
+          );
+        }
+        if (Array.isArray(addressedDirectiveRefs)) {
+          const existingDirs = await graph.follow(study, 'addressedDirectives');
+          const desiredSet = new Set(addressedDirectiveRefs);
+          for (const item of existingDirs) {
+            if (!desiredSet.has(item.ref.id)) {
+              await graph.unlink({ type: 'StudyAddressedDirectives', from: study, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingDirs.map((item) => item.ref.id));
+          for (const dId of desiredSet) {
+            if (!existingSet.has(dId)) {
+              const dRef = { type: 'LearningDirective', id: dId };
+              if (await tryReadEdit(graph, dRef)) {
+                await graph.link({ type: 'StudyAddressedDirectives', from: study, to: dRef });
+              }
+            }
           }
         }
       });
@@ -21038,7 +21746,14 @@ function createEdits({ domainRelations }) {
       });
     },
 
-    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    async OpenOperationalReview(
+      {
+        reviewId, target, reason, recommendations,
+        priority, triggerCategory: explicitTriggerCategory, studyStage,
+        impactedDecision, verificationCondition, externalRef,
+      },
+      context,
+    ) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
@@ -21073,18 +21788,25 @@ function createEdits({ domainRelations }) {
         const targetTitle = targetDoc.properties?.title ?? target.id;
         const existing = await tryReadEdit(graph, reviewRef);
         if (!existing) {
-          const triggerCategory = inferTriggerCategory(effectiveReviewId, target.type);
+          const triggerCategory = explicitTriggerCategory ?? inferTriggerCategory(effectiveReviewId, target.type);
+          const priorityTag = priority ? `[${priority}] ` : '';
+          const stageValue = studyStage ?? (target.type === 'Study' ? targetDoc.properties?.stageKey : undefined);
           const props = {
             reviewId: effectiveReviewId,
-            title: `【${binding.label}】${targetTitle}`,
+            title: `${priorityTag}【${binding.label}】${targetTitle}`,
             targetType: target.type,
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            severity: priority === 'P0' || HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
+            ...(priority ? { priority } : {}),
+            ...(stageValue ? { studyStage: stageValue } : {}),
             status: 'pending_review',
             assessment: reason,
+            ...(impactedDecision ? { impactedDecision } : {}),
+            ...(verificationCondition ? { verificationCondition } : {}),
             ...(recommendations ? { recommendations } : {}),
+            ...(externalRef ? { externalRef } : {}),
             openedBy: actor,
             openedAt: new Date().toISOString(),
           };
@@ -21103,10 +21825,46 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    RequestCexReplay({ study, engineSha256, requestJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayStatus) return; // Exact retry verified under the write lock.
+        const req = JSON.parse(requestJson);
+        const split = await replaySplitForRequest(graph, current.properties, req);
+        if (!split) throw new Error('Replay split is no longer eligible');
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: 'requested',
+          cexReplayRequestedBy: cexReplayActor(context.principal),
+          cexReplayRequestJson: requestJson,
+          cexReplayRequestSha256: sha256HexBoundary(requestJson),
+          cexReplayEngineSha256: engineSha256,
+          cexReplaySplitId: req.splitId,
+          cexReplaySplitRevision: split.revision,
+        });
+      });
+    },
+
+    RecordCexReplayResult({ study, receiptJson }, context) {
+      return context.edit(study, async graph => {
+        const current = await graph.read(study);
+        if (current.properties.cexReplayReceiptJson) return; // The guard rejects conflicting retries.
+        await graph.edit(study, current.revision, {
+          cexReplayStatus: JSON.parse(receiptJson).state,
+          cexReplayReceiptJson: receiptJson,
+          cexReplayReceiptSha256: sha256HexBoundary(receiptJson),
+        });
+      });
+    },
+
     AdvanceStudyState({ study, toState }, context) {
       return context.edit(study, async (graph) => {
         const current = await graph.read(study);
-        await graph.edit(study, current.revision, { state: toState });
+        const patch = { state: toState };
+        if (current.properties.cexReplayStatus === 'requested' && current.properties.state === 'AwaitingPlanApproval'
+            && ['Executing', 'RunningOnCloud'].includes(toState)) {
+          patch.cexReplayApprovedBy = cexReplayActor(context.principal);
+        }
+        await graph.edit(study, current.revision, patch);
       });
     },
 
