@@ -1,4 +1,5 @@
 // Four precommitted research experiments, never a trading authorization or an input to search.
+import { distinctForwardOutcomeAudit, matchesForwardRecipe, readForwardDesign, validForwardReview } from './forward-replication.mjs';
 import { cexReplayActor, replayHash } from './cex-replay.mjs';
 import { canonicalJsonBoundary, sha256HexBoundary } from './protected-window-boundary.mjs';
 import {
@@ -10,7 +11,7 @@ import { queries } from './queries.mjs';
 // Reserve the marker at creation. Malformed values stay quarantined even on older rows.
 export function replicationBudgetMode(budget) {
   if (!budget || !Object.hasOwn(budget, 'replication')) return undefined;
-  return budget.maxTrials === 2 && ['historical', 'synthetic'].includes(budget.replication)
+  return budget.maxTrials === 2 && ['historical', 'synthetic', 'forward'].includes(budget.replication)
     ? budget.replication : 'invalid';
 }
 
@@ -18,27 +19,34 @@ export function replicationMode(study) {
   try { return replicationBudgetMode(JSON.parse(study.budgetCapJson)); } catch { return undefined; }
 }
 
-const replicationHash = value => sha256HexBoundary(canonicalJsonBoundary(value));
-const replicationPrincipal = (ctx, role, action) => Boolean(cexReplayActor(ctx.principal))
+export const replicationHash = value => sha256HexBoundary(canonicalJsonBoundary(value));
+export const replicationPrincipal = (ctx, role, action) => Boolean(cexReplayActor(ctx.principal))
   && !ctx.scenarioEvaluation && !ctx.objects?.model?.scenario
   && isAuthorizedP3ActionGuardPrincipal(ctx.principal, ctx.objects, new Set([role]), action);
 
-async function eligibleLesson(objects, directiveId, datasetFamily, asOf) {
+export const eligibleLesson = async (objects, directiveId, datasetFamily, asOf, forward = false) => {
   // Limit privileged callers to the same unmarked inputs as the research principal.
+  let registration;
   const reader = {
-    query(spec) {
+    async query(spec) {
       if (!['ValidationSplit', 'EvaluationReport', 'LearningDirective'].includes(spec.type)) return objects.query(spec);
-      return objects.query({ ...spec, filter: replicationUnmarkedFilter() });
+      const page = await objects.query({ ...spec, filter: replicationUnmarkedFilter() });
+      if (spec.type === 'LearningDirective') {
+        const row = page.items.find(item => item.properties.directiveId === directiveId);
+        if (row) registration = { registeredBy: row.properties.registeredBy, registeredAt: row.properties.registeredAt };
+      }
+      return page;
     },
   };
   const { eligibleDirectives } = await queries.ListEligibleResearchDirectives({ datasetFamily, asOf }, { objects: reader });
-  return eligibleDirectives.find(d => d.directiveId === directiveId && d.scope === datasetFamily);
-}
+  const match = eligibleDirectives.find(d => d.directiveId === directiveId && d.scope === datasetFamily);
+  return forward && match ? { ...match, ...registration } : match;
+};
 
 async function replicationPair(objects, studyId, splits, directiveId) {
   const study = await objects.read({ type: 'Study', id: studyId });
   const p = study?.properties;
-  if (p?.studyId !== studyId || !['historical', 'synthetic'].includes(replicationMode(p))
+  if (p?.studyId !== studyId || !['historical', 'synthetic', 'forward'].includes(replicationMode(p))
       || p.targetMetric !== 'paired_net_lift_usd' || p.targetThreshold !== 0
       || trialBudget(p) !== 2 || !p.addressedDirectiveRefs?.includes(directiveId)
       || !['Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded'].includes(p.state)
@@ -52,7 +60,7 @@ async function replicationPair(objects, studyId, splits, directiveId) {
     const r = row?.properties;
     if (!r || r.studyRef !== studyId || r.maxTrials !== 2
         || !(Date.parse(p.knownAt) <= Date.parse(r.knownAt) && Date.parse(r.knownAt) <= Date.now())) return null;
-    const view = await inspectTrial(row.ref.id, r, objects, { study, splits, reviewBlocked: false });
+    const view = await inspectTrial(row.ref.id, r, objects, { study, splits, reviewBlocked: false, checkingPair: true });
     if (view.status === 'blocked') return null;
     requests.push(JSON.parse(r.requestJson));
   }
@@ -98,14 +106,23 @@ async function replicationPlan(objects, run, directiveId, replicationStudyId) {
   const lesson = await eligibleLesson(objects, directiveId, first.p.datasetFamily, first.p.knownAt);
   if (!lesson || !(Date.parse(lesson.recordedAt) <= a.fromUs / 1000)
       || !(Date.parse(first.p.knownAt) <= Date.parse(later.p.knownAt))) return null;
+  const mode = replicationMode(first.p);
+  let forward;
+  if (mode === 'forward') {
+    forward = await readForwardDesign(objects, first.p, splits);
+    if (!forward || forward.input.directiveId !== directiveId || forward.input.replicationStudyId !== replicationStudyId
+        || ![...first.requests, ...later.requests].every((req, i) => matchesForwardRecipe(forward, req, trials[i]))) return null;
+  }
   const digest = replicationHash({
+    ...(forward ? { forwardDigest: forward.patch.forwardDigest } : {}),
     protocol: 'monday.net_replay_replication.v1', lesson,
     budget: JSON.parse(first.p.budgetCapJson),
     trials: trials.map(t => [t.runId, t.arm, t.variable, t.requestSha256, t.engineSha256, t.studyRevision, t.splitRevision]),
   });
   const actors = new Set([first.p.owner, later.p.owner, lesson.recordedBy,
     ...trials.flatMap(t => [t.requestedBy, t.approvedBy])]);
-  return { digest, rows, trials, actors, mode: replicationMode(first.p) };
+  if (forward) actors.add(forward.registeredBy);
+  return { digest, rows, trials, actors, mode, forward };
 }
 
 export const canFreezeReplication = async ({ run, directiveId, replicationStudyId }, ctx) => {
@@ -140,16 +157,23 @@ function replicationLift(base, guided) {
   return (delta < 0n ? '-' : '') + digits.slice(0, -28) + '.' + digits.slice(-28);
 }
 
+export const frozenReplication = async (objects, run) => {
+  const anchor = (await objects.read(run))?.properties;
+  if (!anchor?.adoptedDirectiveId || anchor.replicationAnchorId !== run.id) return null;
+  const plan = await replicationPlan(objects, run, anchor.adoptedDirectiveId, anchor.replicationStudyId);
+  if (!plan || !plan.trials.every(t => t.replicationDigest === plan.digest && t.replicationAnchorId === run.id
+      && t.replicationFrozenAt === anchor.replicationFrozenAt && Date.parse(t.knownAt) <= Date.parse(t.replicationFrozenAt)
+      && Date.parse(t.replicationFrozenAt) <= Date.now())) return null;
+  return plan;
+};
+
 async function replicationEvidence(objects, run) {
   const unavailable = {
     adopted: false, consumed: false, feedbackEligible: false, verdict: 'inconclusive', reason: 'unavailable_or_not_frozen',
   };
-  const anchor = (await objects.read(run))?.properties;
-  if (!anchor?.adoptedDirectiveId || anchor.replicationAnchorId !== run.id) return { view: unavailable };
-  const plan = await replicationPlan(objects, run, anchor.adoptedDirectiveId, anchor.replicationStudyId);
-  if (!plan || !plan.trials.every(t => t.replicationDigest === plan.digest && t.replicationAnchorId === run.id
-      && t.replicationFrozenAt === anchor.replicationFrozenAt && Date.parse(t.knownAt) <= Date.parse(t.replicationFrozenAt)
-      && Date.parse(t.replicationFrozenAt) <= Date.now())) return { view: unavailable };
+  const plan = await frozenReplication(objects, run);
+  if (!plan) return { view: unavailable };
+  const anchor = plan.trials[1];
   const { trials, actors } = plan;
   const view = {
     ...unavailable, adopted: true, directiveId: anchor.adoptedDirectiveId,
@@ -157,6 +181,12 @@ async function replicationEvidence(objects, run) {
     arms: trials.map(t => ({ runId: t.runId, arm: t.arm, studyId: t.studyRef, state: t.state })),
   };
   const gap = reason => ({ view: { ...view, reason } });
+  if (plan.forward) {
+    if (!validForwardReview(plan)) return gap('independent_input_review_required');
+
+    view.forwardReviewDigest = anchor.forwardReviewDigest;
+    view.forwardAuditDigest = anchor.forwardAuditDigest;
+  }
   if (!trials.every(t => t.state === 'completed')) return gap(trials.some(t => t.state === 'failed') ? 'failed_arm' : 'pending_arms');
   const results = trials.map(t => JSON.parse(t.receiptJson));
   if (new Set(results.map(r => r.hostReceiptSha256)).size !== 4) return gap('duplicate_receipt');
@@ -175,10 +205,13 @@ async function replicationEvidence(objects, run) {
   view.firstNetLiftUsd = replicationLift(results[0], results[1]);
   view.laterNetLiftUsd = replicationLift(results[2], results[3]);
   if (plan.mode === 'synthetic') return gap('synthetic_only');
-  view.receiptDigest = replicationHash({ protocol: plan.digest, receipts: trials.map(t => t.receiptSha256) });
-  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors };
+  view.receiptDigest = replicationHash({ protocol: plan.digest,
+    ...(plan.forward ? { forwardReviewDigest: anchor.forwardReviewDigest } : {}), receipts: trials.map(t => t.receiptSha256) });
+  const validAudit = digest => replayHash(digest)
+    && (!plan.forward || distinctForwardOutcomeAudit(plan, results, view.receiptDigest, digest));
+  if (!anchor.replicationEvaluator) return { view: { ...view, reason: 'independent_review_required' }, actors, validAudit };
   if (actors.has(anchor.replicationEvaluator) || anchor.replicationReceiptDigest !== view.receiptDigest
-      || !replayHash(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
+      || !validAudit(anchor.replicationAuditDigest)) return gap('attestation_mismatch');
   const positive = [view.firstNetLiftUsd, view.laterNetLiftUsd].every(n => replicationUnits(n) > 0n);
   return { view: { ...view, verdict: positive ? 'supported' : 'refuted',
     reason: 'reviewed_net_lift', auditDigest: anchor.replicationAuditDigest } };
@@ -199,8 +232,9 @@ export const canAttestReplication = async ({ run, receiptDigest, auditDigest }, 
   if (run?.type !== 'ResearchRun' || !replicationPrincipal(ctx, 'independent-evaluator', 'AttestResearchReplication')
       || replicationPrincipal(ctx, 'operator', 'ApproveResearchRun')
       || !replayHash(auditDigest) || !replayHash(receiptDigest) || auditDigest === receiptDigest) return false;
-  const { view, actors } = await replicationEvidence(ctx.objects, run);
+  const { view, actors, validAudit } = await replicationEvidence(ctx.objects, run);
   return view.reason === 'independent_review_required' && receiptDigest === view.receiptDigest
+    && validAudit(auditDigest)
     && !actors.has(cexReplayActor(ctx.principal));
 };
 

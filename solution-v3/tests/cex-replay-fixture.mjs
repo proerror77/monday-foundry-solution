@@ -62,3 +62,62 @@ export function syntheticReplay(venue = 'bybit_linear', change = false, offsetDa
   const result = { ...approval, receiptJson: JSON.stringify(receipt) };
   return { run, approval, studyId, study, studyPayload, split, boundary, payload, request, receipt, failure, result };
 }
+
+// Future metadata for isolated contract tests. Never presented as market evidence.
+export function forwardFixture(start = Math.max(Date.UTC(2027, 0, 2), Date.now() + 86_400_000)) {
+  const f = syntheticReplay('binance_usdm');
+  const directive = {
+    directiveId: 'gov:dir:prospective-latency', scope: f.studyPayload.datasetFamily, title: 'Latency sensitivity',
+    summary: 'Change only the simulated delay.', falsifiedClaim: 'Latency is immaterial.',
+    recordedAt: new Date(Date.now() - 1000).toISOString(), recordedBy: 'usr:author',
+    dataClassification: f.split.dataClassification, markings: [],
+  };
+  const studies = [], splits = [], requests = [];
+  for (const period of [0, 1]) {
+    const from = start + period * (86_400_000 + 3600_000), to = from + 3600_000;
+    const periodFrom = new Date(from).toISOString(), periodTo = new Date(to).toISOString();
+    const studyId = 'gov:study:prospective-' + period, splitId = 'gov:split:prospective-' + period;
+    const tapeSha256 = digestReplay('test tape ' + period);
+    const { knownAt, ...study } = f.studyPayload;
+    studies.push({
+      ...study, studyId, title: 'Latency and net lift', owner: 'usr:owner', periodFrom, periodTo,
+      targetMetric: 'paired_net_lift_usd', targetThreshold: 0, addressedDirectiveRefs: [directive.directiveId],
+      ...(period ? { parentStudyRef: studies[0].studyId } : {}),
+      budgetCapJson: '{"maxTrials":2,"replication":"forward"}',
+    });
+    splits.push({
+      splitId, title: 'Depth slice', studyRef: studyId, datasetFamily: study.datasetFamily, role: 'inner_dev',
+      rangeFrom: periodFrom, rangeTo: periodTo, frozen: true, evidenceDigest: tapeSha256,
+      dataClassification: f.split.dataClassification, markings: [],
+    });
+    for (const guided of [false, true]) {
+      const payload = { ...f.payload, schema: 'monday.cex_replay.forward_request.v1', studyId, splitId,
+        fromUs: from * 1000, toUs: to * 1000, tapeSha256, latencyMs: guided ? 25 : 10 };
+      const requestJson = JSON.stringify(payload);
+      const requestSha256 = digestReplay(requestJson);
+      const run = { type: 'ResearchRun', id: 'gov:run:' + requestSha256 };
+      const approval = { run, requestSha256, engineSha256: f.request.engineSha256 };
+      const forwardPermitSha256 = digestReplay('permit' + requestSha256);
+      const receipt = {
+        ...f.receipt, requestSha256, minEventTsUs: payload.fromUs, maxEventTsUs: payload.fromUs + 2_000_000,
+        bboTraceSha256: digestReplay('inputs' + period), executionEventsSha256: digestReplay('orders' + requestSha256),
+        realizedPnlUsd: guided ? '2' : '1', hostReceiptSha256: digestReplay('host' + requestSha256), forwardPermitSha256,
+      };
+      requests.push({
+        request: { study: { type: 'Study', id: studyId }, requestJson, engineSha256: f.request.engineSha256,
+          arm: guided ? 'guided' : 'unguided_control', variable: guided ? 'latencyMs' : 'baseline' },
+        payload, approval, result: { ...approval, receiptJson: JSON.stringify(receipt) },
+        permit: { runId: run.id, permitSha256: forwardPermitSha256 },
+      });
+    }
+  }
+  const recipe = ({ payload: { tapeSha256, ...r } }) => JSON.stringify(r);
+  const precommit = {
+    study: requests[0].request.study, replicationStudyId: studies[1].studyId, directiveId: directive.directiveId,
+    engineSha256: f.request.engineSha256, selectionDigest: digestReplay('test selection rule'),
+    controlJson: recipe(requests[0]), guidedJson: recipe(requests[1]), replicationSplitId: splits[1].splitId, splitRole: splits[0].role,
+  };
+  const freeze = { run: requests[1].approval.run, directiveId: directive.directiveId, replicationStudyId: studies[1].studyId };
+  const review = { run: freeze.run, auditDigest: digestReplay('test audit'), permits: requests.map(r => r.permit) };
+  return { studies, splits, requests, directive, precommit, freeze, review, boundary: f.boundary };
+}

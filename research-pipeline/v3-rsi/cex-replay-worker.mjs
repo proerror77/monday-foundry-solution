@@ -2,21 +2,77 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync,
-  mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync,
+  chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, fstatSync, lstatSync, mkdirSync,
+  mkdtempSync, openSync, readSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveFoundryClient } from '../../lib/foundry-target.mjs';
-import { parseCexReplayRequest, parseCexReplayResult } from '../../solution-v3/handlers/cex-replay.mjs';
+import {
+  FORWARD_REQUEST_SCHEMA, parseCexReplayRequest, parseCexReplayResult, replayHash,
+} from '../../solution-v3/handlers/cex-replay.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const schema = 'monday.cex_replay.result.v1';
+const permitFile = 'forward-permit.json';
 const writeOnce = (file, bytes) => writeFileSync(file, bytes, { flag: 'wx', mode: 0o400 });
 
 function check(ok, reason) {
   if (!ok) throw new Error(reason);
+}
+
+// Pin the opened inode. A retry must never follow a replacement link or drain a pipe.
+function readEvidence(path, limit) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    check(info.isFile() && info.size > 0 && info.size <= limit, 'invalid replay evidence file');
+    const bytes = Buffer.alloc(info.size + 1);
+    check(readSync(fd, bytes, 0, bytes.length, 0) === info.size, 'replay evidence changed');
+    return bytes.subarray(0, info.size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function matchesReview(view, permit) {
+  if (!permit) return view.forwardPermitSha256 === undefined && view.forwardAuditDigest === undefined;
+  return view.forwardPermitSha256 === permit.digest && view.replicationDigest === permit.replicationDigest
+    && view.forwardAuditDigest === permit.auditDigest;
+}
+
+// The worker checks the reviewer’s byte pin. Only the pinned Rust engine verifies the signature.
+function readPermit(path, request, view) {
+  if (request.schema !== FORWARD_REQUEST_SCHEMA) {
+    check(path === undefined && matchesReview(view, null), 'unexpected forward permit');
+    return null;
+  }
+  check(typeof path === 'string' && path.trim(), 'forward permit required');
+  const bytes = readEvidence(path, 4096);
+  const text = bytes.toString('utf8');
+  let doc;
+  try { doc = JSON.parse(text); } catch { throw new Error('invalid forward permit'); }
+  // None of the six permitted names or string values can contain a colon.
+  // Count separators too because JSON.parse silently collapses duplicate fields.
+  check(doc?.schema === 'monday.cex_replay.forward_permit.v1' && Object.keys(doc).length === 6
+    && text.split(':').length === 7 && doc.requestSha256 === view.requestSha256 && doc.engineSha256 === view.engineSha256
+    && replayHash(doc.replicationDigest) && replayHash(doc.auditDigest)
+    && typeof doc.signatureHex === 'string' && /^[a-f0-9]{128}$/.test(doc.signatureHex), 'invalid forward permit');
+  const permit = { bytes, digest: sha(bytes), replicationDigest: doc.replicationDigest, auditDigest: doc.auditDigest };
+  check(matchesReview(view, permit), 'forward permit does not match input review');
+  return permit;
+}
+
+function writeInputs(dir, requestJson, permit) {
+  writeOnce(join(dir, 'request.json'), requestJson);
+  if (permit) writeOnce(join(dir, permitFile), permit.bytes);
+}
+
+function verifyPermitCopy(dir, binding) {
+  if (binding.forwardPermitSha256) {
+    check(sha(readEvidence(join(dir, permitFile), 4096)) === binding.forwardPermitSha256, 'conflicting local permit');
+  }
 }
 
 async function stageFile(source, dest, hash, maxBytes) {
@@ -29,7 +85,7 @@ async function stageFile(source, dest, hash, maxBytes) {
 }
 
 function validateResult(text, request, binding) {
-  const result = parseCexReplayResult(text, request, binding.requestSha256, binding.engineSha256);
+  const result = parseCexReplayResult(text, request, binding.requestSha256, binding.engineSha256, binding.forwardPermitSha256);
   check(result, 'invalid replay result');
   return result;
 }
@@ -40,7 +96,8 @@ function project(bytes, request, binding) {
   const { summary: s, account: a } = host;
   check(host.schema === 'monday.cex_replay.receipt.v1' && host.engine === 'hft-runtime/ReplayDriver'
     && host.studyId === request.studyId && host.splitId === request.splitId
-    && host.requestSha256 === binding.requestSha256 && s.fixture_sha256 === request.tapeSha256,
+    && host.requestSha256 === binding.requestSha256 && s.fixture_sha256 === request.tapeSha256
+    && host.forwardPermitSha256 === binding.forwardPermitSha256,
   'host identity mismatch');
   check(s.crossed_frames === 0 && s.gapped_frames === 0 && s.stale_frames === 0, 'invalid host feed');
   return validateResult(JSON.stringify({
@@ -55,10 +112,14 @@ function project(bytes, request, binding) {
 }
 
 function execute(binary, tape, dir, request, binding, timeout) {
-  const run = spawnSync(binary, [join(dir, 'request.json'), tape], {
+  const args = [join(dir, 'request.json'), tape];
+  if (binding.forwardPermitSha256) args.push(join(dir, permitFile));
+  verifyPermitCopy(dir, binding);
+  const run = spawnSync(binary, args, {
     cwd: dir, shell: false, env: {}, timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
+  verifyPermitCopy(dir, binding);
   const failed = failureCode => ({ schema, state: 'failed', ...binding, failureCode });
   if (run.error?.code === 'ETIMEDOUT') return failed('timeout');
   if (run.error || run.status !== 0) return failed('host_failed');
@@ -71,24 +132,25 @@ function execute(binary, tape, dir, request, binding, timeout) {
 }
 
 function loadResult(dir, requestJson, request, binding) {
-  check(lstatSync(dir).isDirectory() && readFileSync(join(dir, 'request.json'), 'utf8') === requestJson,
+  check(lstatSync(dir).isDirectory() && readEvidence(join(dir, 'request.json'), 16_384).toString() === requestJson,
     'conflicting local request');
-  const bytes = readFileSync(join(dir, 'result.json'), 'utf8');
+  verifyPermitCopy(dir, binding);
+  const bytes = readEvidence(join(dir, 'result.json'), 4096).toString();
   const result = validateResult(bytes, request, binding);
   if (result.state === 'completed') {
-    const original = project(readFileSync(join(dir, 'host-receipt.json')), request, binding);
+    const original = project(readEvidence(join(dir, 'host-receipt.json'), 1024 * 1024), request, binding);
     check(JSON.stringify(original) === bytes, 'conflicting local evidence');
   }
   return result;
 }
 
-function verified(record, dir, requestJson, request, binding) {
+function verified(record, dir, requestJson, request, binding, permit) {
   const { requestSha256, engineSha256 } = binding;
   const result = validateResult(record.receiptJson, request, binding);
   const receiptSha256 = sha(record.receiptJson);
   check(record.studyId === request.studyId && record.status === result.state
     && record.requestJson === requestJson && record.requestSha256 === requestSha256
-    && record.engineSha256 === engineSha256
+    && record.engineSha256 === engineSha256 && matchesReview(record, permit)
     && record.receiptSha256 === receiptSha256, 'replay readback mismatch');
   check(existsSync(dir), 'missing local replay evidence');
   const local = loadResult(dir, requestJson, request, binding);
@@ -96,7 +158,9 @@ function verified(record, dir, requestJson, request, binding) {
   return { runId: record.runId, studyId: record.studyId, status: record.status, requestSha256, receiptSha256 };
 }
 
-export async function runCexReplay({ client, runId, engine, engineSha256, tape, evidenceDir, timeoutMs = 120000, dryRun = false }) {
+export async function runCexReplay({
+  client, runId, engine, engineSha256, tape, evidenceDir, forwardPermit, timeoutMs = 120000, dryRun = false,
+}) {
   check(typeof dryRun === 'boolean', 'invalid dry-run option');
   check(typeof runId === 'string' && /^gov:run:[a-f0-9]{64}$/.test(runId), 'invalid research run');
   const inspect = async () => {
@@ -109,13 +173,14 @@ export async function runCexReplay({ client, runId, engine, engineSha256, tape, 
   if (status !== 'ready' && status !== 'completed' && status !== 'failed') return { runId, studyId, status };
   if (status === 'ready' && initial.state !== 'Executing') return { runId, studyId, status: 'blocked' };
   const request = parseCexReplayRequest(requestJson);
-  check(runId === 'gov:run:' + requestSha256 && request?.studyId === studyId && requestSha256 === sha(requestJson)
-    && /^[0-9a-f]{64}$/.test(engineSha256) && initial.engineSha256 === engineSha256, 'invalid request or engine identity');
-  const binding = { requestSha256, engineSha256 };
+  check(request && runId === 'gov:run:' + requestSha256 && request.studyId === studyId && requestSha256 === sha(requestJson)
+    && replayHash(engineSha256) && initial.engineSha256 === engineSha256, 'invalid request or engine identity');
+  const permit = readPermit(forwardPermit, request, initial);
+  const binding = { requestSha256, engineSha256, ...(permit && { forwardPermitSha256: permit.digest }) };
   const dir = resolve(evidenceDir, requestSha256);
   if (status !== 'ready') {
     // A submit can succeed even when its response never arrives.
-    return verified(initial, dir, requestJson, request, binding);
+    return verified(initial, dir, requestJson, request, binding, permit);
   }
   check(isAbsolute(engine) && Number.isSafeInteger(timeoutMs) && timeoutMs > 0
     && timeoutMs <= 300000, 'invalid replay worker options');
@@ -133,7 +198,8 @@ export async function runCexReplay({ client, runId, engine, engineSha256, tape, 
       const current = await inspect();
       check(current.studyId === studyId && current.status === 'ready' && current.state === 'Executing'
         && current.requestJson === requestJson && current.requestSha256 === requestSha256
-        && current.engineSha256 === engineSha256, 'replay authorization changed');
+        && current.engineSha256 === engineSha256 && matchesReview(current, permit), 'replay authorization changed');
+      if (permit) check(readEvidence(forwardPermit, 4096).equals(permit.bytes), 'forward permit changed');
     };
     await recheck();
     if (dryRun) {
@@ -141,7 +207,7 @@ export async function runCexReplay({ client, runId, engine, engineSha256, tape, 
       // Only write inside our disposable stage. Never remove an existing reservation.
       mkdirSync(dir, { mode: 0o700 });
       try {
-        writeOnce(join(stage, 'request.json'), requestJson);
+        writeInputs(stage, requestJson, permit);
         const preview = execute(binary, wire, stage, request, binding, timeoutMs);
         await recheck();
         return { runId, studyId, status: 'preview', requestSha256, preview };
@@ -154,7 +220,7 @@ export async function runCexReplay({ client, runId, engine, engineSha256, tape, 
       result = loadResult(dir, requestJson, request, binding);
     } else {
       mkdirSync(dir, { mode: 0o700 });
-      writeOnce(join(dir, 'request.json'), requestJson);
+      writeInputs(dir, requestJson, permit);
       result = execute(binary, wire, dir, request, binding, timeoutMs);
       writeOnce(join(dir, 'result.json'), JSON.stringify(result));
     }
@@ -163,9 +229,9 @@ export async function runCexReplay({ client, runId, engine, engineSha256, tape, 
   }
 
   await client.apply('RecordCexReplayResult', {
-    run: { type: 'ResearchRun', id: runId }, ...binding, receiptJson: JSON.stringify(result),
+    run: { type: 'ResearchRun', id: runId }, requestSha256, engineSha256, receiptJson: JSON.stringify(result),
   }, 'cex-replay-' + requestSha256);
-  return verified(await inspect(), dir, requestJson, request, binding);
+  return verified(await inspect(), dir, requestJson, request, binding, permit);
 }
 
 async function main() {
@@ -173,6 +239,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     ...Object.fromEntries(names.map(k => [k, { type: 'string' }])),
     'dry-run': { type: 'boolean', default: false },
+    'forward-permit': { type: 'string' },
   } });
   check(names.every(k => values[k]?.trim()), 'missing required arguments');
   const url = new URL(values['foundry-url']);
@@ -187,7 +254,7 @@ async function main() {
   });
   const result = await runCexReplay({
     client, runId: values['run-id'], engine: values.engine, engineSha256: values['engine-sha256'],
-    tape: values.tape, evidenceDir: values['evidence-dir'], dryRun: values['dry-run'],
+    tape: values.tape, evidenceDir: values['evidence-dir'], dryRun: values['dry-run'], forwardPermit: values['forward-permit'],
   });
   console.log(JSON.stringify(result));
   if ((result.preview?.state ?? result.status) !== 'completed') process.exitCode = 1;

@@ -1,6 +1,6 @@
 # MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`, package version `3.18.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+`MondayV3` (`solution-v3/`, package version `3.19.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
 Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
 Release `3.13.0` integrates the multi-agent Research Lab workflow natively into `MondayV3` without adding redundant object types: unified `Study` path/branch lineage (`studySlug`, `stageKey`, `branchRole`, `StudyParentStudy`), falsifiable plan/budget gates (`UpdateStudyPlan`, four-eyes `ApplyStudyPlanScenario`), `[P0]/[P1]/[P2]` `OperationalReview` research queues blocking `AdvanceStudyState`, the `ReviewBlockedStudy` Automate convergence rule, and the PIT-safe `QueryResearchLabIndex` read model.
 
@@ -18,6 +18,11 @@ Release `3.16.0` binds [feature production contracts](feature-production.md) to 
 Release `3.17.0` separates [individually approved experiments](cex-replay.md) from the research question. A retry keeps the same experiment identity.
 
 Release `3.18.0` traces a research lesson through [a frozen comparison and independent review](research-replication.md).
+
+Version `3.19.0` adds [prospective replication](research-replication.md) to the existing `Study` and `ResearchRun` lifecycle.
+`PrecommitForwardReplication` fixes both periods before observation.
+`VerifyForwardReplicationInputs` binds independent evidence and four offline permits before the operator can approve each experiment.
+The worker and the signature verifier stay outside the Ontology. Historical replay limits and trading permissions stay unchanged.
 
 ## Model research decisions
 

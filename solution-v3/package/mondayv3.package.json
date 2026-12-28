@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.18.0",
-  "digest": "b09228d7ba4abf8a3bfb750367e0514e5d0e4358c465c7ec0a7584ec933a86a4",
+  "version": "3.19.0",
+  "digest": "6cfa4f9e957e4e55e70d327e9a00e95d0daacb1e43fd06790625db1ba095c6ca",
   "document": {
     "id": "MondayV3",
-    "version": "3.18.0",
+    "version": "3.19.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -2108,6 +2108,7 @@
           "UpdateStudyPlan",
           "AdvanceStudyState",
           "RequestCexReplay",
+          "PrecommitForwardReplication",
           "FreezeResearchReplication",
           "RecordCexReplayResult",
           "RegisterValidationSplit",
@@ -2294,6 +2295,7 @@
           "RegisterValidationSplit",
           "RegisterProtectedWindowBoundary",
           "RecordProgramEvaluationAttestation",
+          "VerifyForwardReplicationInputs",
           "AttestResearchReplication",
           "ConfirmTradingDecisionOutcome",
           "UpdateFactorStatus",
@@ -9276,6 +9278,70 @@
               "group": "关联关系"
             }
           },
+          "forwardDigest": {
+            "description": "前向课题、教训和双期方案摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "前向方案摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardPlanJson": {
+            "description": "首期完整参数和复验期切分约定，不含事后行情",
+            "schema": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "required": false,
+            "renderHints": {
+              "label": "前向方案",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardCommittedAt": {
+            "description": "服务端冻结前向方案时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "前向冻结时间",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardCommittedBy": {
+            "description": "冻结前向方案的研究员",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "前向发起人",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardPlanApprover": {
+            "description": "独立批准前向课题的主体",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "前向课题审批人",
+              "group": "合约离线回测"
+            }
+          },
           "cexReplayStatus": {
             "description": "历史单次回测状态（只读归档）",
             "schema": {
@@ -11047,6 +11113,32 @@
             "required": true,
             "renderHints": {
               "label": "提炼记录人",
+              "group": "审计与密级"
+            }
+          },
+          "registeredBy": {
+            "description": "合约回放教训的认证登记主体",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "认证登记人",
+              "group": "审计与密级"
+            }
+          },
+          "registeredAt": {
+            "description": "服务端登记合约回放教训的时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "服务端登记时间",
               "group": "审计与密级"
             }
           },
@@ -13249,6 +13341,71 @@
             "required": false,
             "renderHints": {
               "label": "市场事件数",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardReviewer": {
+            "description": "前向输入独立复核人",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "前向输入独立复核人",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardReviewedAt": {
+            "description": "前向输入复核时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "输入复核时间",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardAuditDigest": {
+            "description": "前向输入审计凭证摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "前向输入审计凭证摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardPermitSha256": {
+            "description": "本实验的离线签名许可文件摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "本实验的离线签名许可文件摘要",
+              "group": "合约离线回测"
+            }
+          },
+          "forwardReviewDigest": {
+            "description": "四份许可与输入核验记录摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "四份许可与输入核验记录摘要",
               "group": "合约离线回测"
             }
           },
@@ -20865,6 +21022,18 @@
             "receiptSha256": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
+            },
+            "replicationDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "forwardAuditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "forwardPermitSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         },
@@ -20879,7 +21048,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -21197,7 +21370,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -21285,6 +21462,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "forwardReviewDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "forwardAuditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             },
             "arms": {
               "type": "array",
@@ -23616,6 +23801,193 @@
         }
       },
       {
+        "apiName": "CanPrecommitForwardReplication",
+        "description": "校验是否允许行情产生前冻结双期课题、教训、选样规则与单变量对照",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "replicationStudyId",
+            "directiveId",
+            "engineSha256",
+            "selectionDigest",
+            "controlJson",
+            "guidedJson",
+            "replicationSplitId",
+            "splitRole"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "selectionDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "controlJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "guidedJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "replicationSplitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "splitRole": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CanVerifyForwardReplicationInputs",
+        "description": "校验是否允许独立核验两期新样本、配对方案与四份离线签名许可",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "replicationDigest",
+            "auditDigest",
+            "permits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "permits": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "required": [
+                  "runId",
+                  "permitSha256"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "permitSha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
         "apiName": "CanFreezeResearchReplication",
         "description": "校验是否允许审批前冻结教训、唯一变化项、两期对照与预算",
         "parameters": {
@@ -23820,7 +24192,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -23880,7 +24256,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -23946,7 +24326,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -24365,6 +24749,17 @@
             "rangeTo": {
               "type": "string",
               "format": "date-time"
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "frozen": {
+              "type": "boolean"
             },
             "purgeGapSeconds": {
               "type": "integer",
@@ -27581,6 +27976,217 @@
         }
       },
       {
+        "apiName": "PrecommitForwardReplication",
+        "description": "行情产生前冻结双期课题、教训、选样规则与单变量对照",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "replicationStudyId",
+            "directiveId",
+            "engineSha256",
+            "selectionDigest",
+            "controlJson",
+            "guidedJson",
+            "replicationSplitId",
+            "splitRole"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "selectionDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "controlJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "guidedJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "replicationSplitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "splitRole": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Study"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "VerifyForwardReplicationInputs",
+        "description": "独立核验两期新样本、配对方案与四份离线签名许可",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "replicationDigest",
+            "auditDigest",
+            "permits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "permits": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "required": [
+                  "runId",
+                  "permitSha256"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "permitSha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ResearchRun"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ResearchRun",
+            "ValidationSplit",
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
         "apiName": "FreezeResearchReplication",
         "description": "审批前冻结教训、唯一变化项、两期对照与预算",
         "parameters": {
@@ -27821,7 +28427,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -27893,7 +28503,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -27971,7 +28585,11 @@
             "Study",
             "ResearchRun",
             "ValidationSplit",
-            "OperationalReview"
+            "OperationalReview",
+            "LearningDirective",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
           ]
         }
       },
@@ -33545,6 +34163,226 @@
         }
       },
       {
+        "apiName": "PrecommitForwardReplication",
+        "description": "行情产生前冻结双期课题、教训、选样规则与单变量对照",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "study",
+            "replicationStudyId",
+            "directiveId",
+            "engineSha256",
+            "selectionDigest",
+            "controlJson",
+            "guidedJson",
+            "replicationSplitId",
+            "splitRole"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationStudyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "engineSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "selectionDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "controlJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "guidedJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "replicationSplitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "splitRole": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev"
+              ]
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanPrecommitForwardReplication",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "replicationStudyId": {
+                "parameter": "replicationStudyId"
+              },
+              "directiveId": {
+                "parameter": "directiveId"
+              },
+              "engineSha256": {
+                "parameter": "engineSha256"
+              },
+              "selectionDigest": {
+                "parameter": "selectionDigest"
+              },
+              "controlJson": {
+                "parameter": "controlJson"
+              },
+              "guidedJson": {
+                "parameter": "guidedJson"
+              },
+              "replicationSplitId": {
+                "parameter": "replicationSplitId"
+              },
+              "splitRole": {
+                "parameter": "splitRole"
+              }
+            },
+            "message": "行情产生前冻结双期课题、教训、选样规则与单变量对照。请核查审批、身份、预算、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "PrecommitForwardReplication"
+      },
+      {
+        "apiName": "VerifyForwardReplicationInputs",
+        "description": "独立核验两期新样本、配对方案与四份离线签名许可",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run",
+            "replicationDigest",
+            "auditDigest",
+            "permits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "run": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ResearchRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "replicationDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "auditDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "permits": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "required": [
+                  "runId",
+                  "permitSha256"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "runId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "permitSha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "run": "ResearchRun"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanVerifyForwardReplicationInputs",
+            "arguments": {
+              "run": {
+                "parameter": "run"
+              },
+              "replicationDigest": {
+                "parameter": "replicationDigest"
+              },
+              "auditDigest": {
+                "parameter": "auditDigest"
+              },
+              "permits": {
+                "parameter": "permits"
+              }
+            },
+            "message": "独立核验两期新样本、配对方案与四份离线签名许可。请核查审批、身份、预算、冻结切分、有效边界和摘要。"
+          }
+        ],
+        "function": "VerifyForwardReplicationInputs"
+      },
+      {
         "apiName": "FreezeResearchReplication",
         "description": "审批前冻结教训、唯一变化项、两期对照与预算",
         "typeClasses": [
@@ -34915,6 +35753,15 @@
               },
               "purgeGapSeconds": {
                 "parameter": "purgeGapSeconds"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              },
+              "evidenceDigest": {
+                "parameter": "evidenceDigest"
+              },
+              "frozen": {
+                "parameter": "frozen"
               },
               "dataClassification": {
                 "parameter": "dataClassification"

@@ -48,6 +48,7 @@ export function bundleV3Implementation() {
   const factorAssetsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-assets-validator.mjs', import.meta.url), 'utf8'));
   const researcherImprovSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/researcher-improvement-validator.mjs', import.meta.url), 'utf8'));
   const replaySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/cex-replay.mjs', import.meta.url), 'utf8'));
+  const forwardSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/forward-replication.mjs', import.meta.url), 'utf8'));
   const replicationSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/replication.mjs', import.meta.url), 'utf8'));
   const guardsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/guards.mjs', import.meta.url), 'utf8'));
   const queriesSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/queries.mjs', import.meta.url), 'utf8'));
@@ -104,6 +105,9 @@ export function bundleV3Implementation() {
     '',
     '// --- replication.mjs ---',
     replicationSrc,
+    '',
+    '// --- forward-replication.mjs ---',
+    forwardSrc,
     '',
     '// --- edits.mjs ---',
     editsFixed,
