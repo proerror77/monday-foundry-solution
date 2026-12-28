@@ -9975,7 +9975,7 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   const makeSeedRecords = () => ({
     [boundaryKey]: boundaryProps,
     [`ValidationSplit:${SPLIT_ID}`]: {
-      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM,
+      splitId: SPLIT_ID, title: 'PR151 Inner Dev', role: 'inner_dev', datasetFamily: FAM, frozen: true,
       rangeFrom: '2026-08-01T00:00:00.000Z', rangeTo: '2026-08-29T00:00:00.000Z',
       knownAt: T_KNOWN, createdAt: T_KNOWN,
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
