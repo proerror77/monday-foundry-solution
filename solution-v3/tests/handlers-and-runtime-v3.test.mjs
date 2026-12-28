@@ -111,6 +111,9 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
           const v = props?.[f.property];
           return Array.isArray(v) ? v.includes(f.value) : (typeof v === 'string' ? v.includes(f.value) : false);
         }
+        if (f.op === 'in') {
+          return Array.isArray(f.values) && f.values.includes(props?.[f.property]);
+        }
         return true;
       };
       const targetTypes = new Set(model.concreteTypes(type));

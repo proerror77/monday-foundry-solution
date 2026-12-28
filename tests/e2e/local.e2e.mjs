@@ -1,5 +1,6 @@
 // Runs against its own throwaway Compose project, so it can never touch the environment you use.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import { artifacts } from '../../scripts/build.mjs';
 import { evidence, importStudies } from '../../scripts/import-studies.mjs';
 import { document } from '../../src/ontology.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-backups-'));
 const env = environment('monday-foundry-e2e', 3399, { backups });
 const next = new URL('../../solution-next/', import.meta.url);

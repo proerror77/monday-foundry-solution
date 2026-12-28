@@ -1,6 +1,7 @@
 // Unit and packaging tests for MondayV3 MDN-Apollo v0.7.0 packager, Site Rollout Adapter,
 // and unified MDN Foundry SolutionPackage installer (`scripts/install-monday-v3.mjs`).
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -33,6 +34,7 @@ import {
 } from '../../scripts/install-monday-v3.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
+holdTestSlot();
 const SHA_SOURCE = 'a'.repeat(40);
 
 function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {

@@ -2,6 +2,7 @@
 // Foundry `postgres_readonly` Data Connections + Pipelines -> RelateProviderResources.
 // Runs on its own throwaway Compose project and port so it never touches monday-foundry-local or monday-foundry-v2.
 import assert from 'node:assert/strict';
+import { holdTestSlot } from '../../scripts/test-slot.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import { environment } from '../../scripts/environment.mjs';
 import { discoverAndSync } from '../integrations/discover.mjs';
 import { CATALOGUE } from '../resources/catalogue.mjs';
 
+holdTestSlot();
 const backups = mkdtempSync(join(tmpdir(), 'monday-v2-p2-backups-'));
 const env = environment('monday-foundry-v2-p2-e2e', 3397, { backups });
 
