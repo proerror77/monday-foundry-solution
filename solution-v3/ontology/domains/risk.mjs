@@ -1,7 +1,7 @@
 // 域 5：全域硬风控与多态异常复核域（2 个精悍对象）
 // RiskPolicy（覆盖 Greeks、单腿最大裸露毫秒数、隔离保证金最低缓冲率与事件跳变上限） + OperationalReview（承接 Automate 自动拦截与状态机闭环）
 import {
-  domain, entity, field, flag, lifecycle, number, oneOf, ref, sharedField, text, ui, valueField,
+  domain, entity, field, flag, lifecycle, number, oneOf, ref, sharedField, shortText, text, ui, valueField,
 } from '../define.mjs';
 
 export const riskDomain = domain(
@@ -53,14 +53,21 @@ export const riskDomain = domain(
         'hard_blocked',
       ], ui('处置状态', '复核对象与状态', { prominent: true })),
       severity: field('严重等级', oneOf('low', 'medium', 'high', 'critical'), false, ui('严重等级', '复核对象与状态', { prominent: true })),
+      priority: field('投研与治理队列优先级（P0 阻塞课题推进 / P1 重点跟踪 / P2 一般建议）', oneOf('P0', 'P1', 'P2'), false, ui('队列优先级', '复核对象与状态', { prominent: true })),
+      studyStage: field('关联投研课题推进阶段编号（如 02-screening）', shortText, false, ui('关联课题阶段', '复核对象与状态')),
       triggerCategory: field('触发异常分类', oneOf(
         'partial_cost', 'leg_imbalance', 'margin_low', 'negative_markout_toxicity',
         'regime_mismatch', 'ledger_mismatch', 'oracle_rule_dispute', 'activation_failure',
         'heartbeat_lost', 'state_or_digest_drift', 'upstream_invalidation', 'transfer_corridor_paused',
-        'venue_api_change', 'venue_api_surface_drift', 'promotion_velocity_lock', 'manual',
+        'venue_api_change', 'venue_api_surface_drift', 'promotion_velocity_lock',
+        'research_hypothesis_review', 'screening_design_review', 'exploratory_recheck', 'workflow_convergence',
+        'manual',
       ), false, ui('异常触发分类', '复核对象与状态')),
       assessment: field('异常触发原因与核查结论说明', text, true, ui('核查原因与结论', '核查与处置建议')),
+      impactedDecision: field('该开放问题直接影响哪项研究判断或推进决策', text, false, ui('影响哪项判断', '核查与处置建议')),
+      verificationCondition: field('关闭该复核单所需满足的可证伪复查条件或验收标准', text, false, ui('复查与关闭条件', '核查与处置建议')),
       recommendations: field('后续处置与修正建议', text, false, ui('修正与处置建议', '核查与处置建议')),
+      externalRef: field('关联的外部 GitHub Issue / PR 引用（如 #2）', shortText, false, ui('外部 Issue/PR 引用', '时间与审计')),
       openedBy: field('开单主体或 Automate 规则名', text, true, ui('开单主体/规则', '时间与审计')),
       openedAt: sharedField('eventAt', true, ui('开单时间', '时间与审计')),
       apiSurfaceRef: ref('VenueApiSurface', 'reviews', '关联场所接口依赖面漂移复核', 'OperationalReviewVenueApiSurface', ui('关联接口能力面', '关联关系')),

@@ -41,9 +41,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.12.0 compiles cleanly with 32 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.13.0 compiles cleanly with 32 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.12.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.13.0']);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
 
@@ -61,7 +61,9 @@ test('MondayV3 3.12.0 compiles cleanly with 32 orthogonal business objects (+ Sc
 
   // 32 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun) + 1 OntologyScenario + 5 Machinery ProcessLogs = 38 total objectTypes
   assert.equal(model.document.objectTypes.length, 38);
-  assert.equal(model.document.linkTypes.length, 88, 'MondayV3 must have exactly 88 bounded linkTypes (no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
+  assert.equal(model.document.linkTypes.length, 89, 'MondayV3 must have exactly 89 bounded linkTypes (including bounded StudyParentStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, or HistoricalDataSource fan-out)');
+  assert.ok(model.links.has('StudyParentStudy'));
+  assert.equal(model.links.get('StudyParentStudy')?.from.cardinality, 'one', 'StudyParentStudy must stay bounded one-parent per Study');
   assert.ok(model.objects.has('HistoricalDataSource'));
   assert.ok(model.links.has('OperationalReviewHistoricalDataSource'));
   assert.ok(model.objects.has('Factor'));
@@ -259,7 +261,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   const reviewLog = model.object('OperationalReviewStatusLog');
   assert.ok(reviewLog.machinery.states.some((s) => s.name === 'pending_review' && s.dwellSeconds === 3600));
 
-  assert.equal(V3_AUTOMATE_RULES.length, 12);
+  assert.equal(V3_AUTOMATE_RULES.length, 13);
   let hasInterfaceRule = false;
   let hasOnModifiedRule = false;
   for (const entry of V3_AUTOMATE_RULES) {
@@ -1879,4 +1881,455 @@ test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT
     false,
     'CanRegisterHistoricalDataSource must still reject unknown granularities',
   );
+});
+
+test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPlanScenario four-eyes gate, P0 OperationalReview blocker, ReviewBlockedStudy Automate, and QueryResearchLabIndex', async () => {
+  // 1. Schema, RBAC four-eyes separation, and Automate rule verification
+  const studyType = model.object('Study');
+  for (const prop of [
+    'parentStudyRef', 'studySlug', 'stageKey', 'branchRole',
+    'falsifiableHypothesis', 'acceptanceCriteria', 'screeningSpecDigest', 'budgetCapJson',
+    'gitBranch', 'gitCommitSha', 'externalIssueOrPrRef', 'reportArtifactUri', 'reportArtifactDigest',
+  ]) {
+    assert.ok(studyType.properties[prop], `Study must expose ${prop}`);
+  }
+  const reviewType = model.object('OperationalReview');
+  for (const prop of ['priority', 'studyStage', 'impactedDecision', 'verificationCondition', 'externalRef']) {
+    assert.ok(reviewType.properties[prop], `OperationalReview must expose ${prop}`);
+  }
+  for (const cat of ['research_hypothesis_review', 'screening_design_review', 'exploratory_recheck', 'workflow_convergence']) {
+    assert.ok(reviewType.properties.triggerCategory.schema.enum.includes(cat), `OperationalReview.triggerCategory must include ${cat}`);
+  }
+
+  const applyStudyPlanAction = model.document.actionTypes.find((a) => a.apiName === 'ApplyStudyPlanScenario');
+  assert.ok(applyStudyPlanAction, 'ApplyStudyPlanScenario action must exist');
+  assert.equal(applyStudyPlanAction.submissionCriteria[0].function, 'ScenarioIsApprovedForMerge');
+  assert.deepEqual(applyStudyPlanAction.rules[0].objectTypes, ['Study', 'OperationalReview']);
+  assert.deepEqual(applyStudyPlanAction.rules[0].linkTypes, ['StudyParentStudy', 'StudyAddressedDirectives', 'OperationalReviewStudy']);
+
+  const blockedRule = V3_AUTOMATE_RULES.find((r) => r.name === 'ReviewBlockedStudy');
+  assert.ok(blockedRule, 'ReviewBlockedStudy Automate rule must exist');
+  assert.deepEqual(blockedRule.rule.query, { type: 'Study', where: { state: 'Blocked' } });
+
+  // Strict four-eyes RBAC: research-agent drafts/opens reviews but cannot apply merged plans or close reviews;
+  // independent-evaluator approves/merges plans and opens/closes reviews but cannot create/update studies directly.
+  assert.equal(roles.principals['research-agent'].actions.includes('UpdateStudyPlan'), true);
+  assert.equal(roles.principals['research-agent'].actions.includes('ApplyStudyPlanScenario'), false);
+  assert.equal(roles.principals['research-agent'].actions.includes('AdvanceOperationalReview'), false);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('ApplyStudyPlanScenario'), true);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('OpenOperationalReview'), true);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('AdvanceOperationalReview'), true);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('CreateStudy'), false);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('UpdateStudyPlan'), false);
+  assert.equal(roles.principals['independent-evaluator'].submits.includes('Risk'), true);
+
+  // 2. Runtime guard, edit, and QueryResearchLabIndex execution against compiled zero-import bundle
+  const bundled = await import('../package/implementation.mjs');
+  const { guards, edits, queries } = bundled;
+  const store = new Map();
+  const links = [];
+  const recordedQueries = [];
+  const keyOf = (ref) => `${ref.type}:${ref.id}`;
+  const putObj = (type, id, properties) => {
+    const k = `${type}:${id}`;
+    const prev = store.get(k);
+    store.set(k, { ref: { type, id }, revision: (prev?.revision ?? 0) + 1, properties: { ...properties } });
+  };
+  const objects = {
+    async read(ref) {
+      const hit = store.get(keyOf(ref));
+      if (!hit) throw new Error(`Missing ${keyOf(ref)}`);
+      return hit;
+    },
+    async query(q) {
+      recordedQueries.push(q);
+      const { type, where = {}, filter } = q;
+      const items = [];
+      for (const item of store.values()) {
+        if (item.ref.type !== type) continue;
+        let ok = true;
+        for (const [k, v] of Object.entries(where)) {
+          if (item.properties[k] !== v) { ok = false; break; }
+        }
+        if (!ok) continue;
+        if (filter?.op === 'all' && Array.isArray(filter.predicates)) {
+          for (const pred of filter.predicates) {
+            if (pred.op === 'not' && pred.predicate?.op === 'contains') {
+              const arr = item.properties[pred.predicate.property] ?? [];
+              if (Array.isArray(arr) && arr.includes(pred.predicate.value)) { ok = false; break; }
+            }
+          }
+        }
+        if (ok) items.push(item);
+      }
+      return { items };
+    },
+    async follow(fromRef, navName) {
+      const navToLink = { parentStudy: 'StudyParentStudy', addressedDirectives: 'StudyAddressedDirectives' };
+      const linkType = navToLink[navName];
+      return links
+        .filter((l) => l.type === linkType && l.from.type === fromRef.type && l.from.id === fromRef.id)
+        .map((l) => store.get(keyOf(l.to)))
+        .filter(Boolean);
+    },
+  };
+  const makeContext = (actorOwner = 'research-agent') => ({
+    objects,
+    principal: { actorOwner, owner: actorOwner },
+    async edit(targetRef, fn) {
+      const graph = {
+        ...objects,
+        async create(ref, props) { putObj(ref.type, ref.id, props); },
+        async edit(ref, _rev, patch) {
+          const cur = await objects.read(ref);
+          putObj(ref.type, ref.id, { ...cur.properties, ...patch });
+        },
+        async link(edge) { links.push(edge); },
+        async unlink(edge) {
+          for (let i = links.length - 1; i >= 0; i -= 1) {
+            const l = links[i];
+            if (l.type === edge.type && l.from.id === edge.from.id && l.to.id === edge.to.id) links.splice(i, 1);
+          }
+        },
+      };
+      await fn(graph);
+      return targetRef;
+    },
+  });
+
+  // Seed one active unmarked directive + one SEALED_HOLDOUT directive (must NEVER leak into QueryResearchLabIndex)
+  putObj('LearningDirective', 'gov:dir:pm-maker-fee', {
+    directiveId: 'gov:dir:pm-maker-fee',
+    title: 'Polymarket V2 maker fee rule',
+    status: 'active',
+    scope: 'prediction_parity',
+    summary: 'Account for p(1-p) taker fees and adverse selection.',
+    falsifiedClaim: 'Naive taker copy-trading clears fees.',
+    recordedBy: 'operator',
+    recordedAt: '2026-12-20T00:00:00.000Z',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+  putObj('LearningDirective', 'gov:dir:sealed-only', {
+    directiveId: 'gov:dir:sealed-only',
+    title: 'Sealed holdout directive',
+    status: 'active',
+    scope: 'prediction_parity',
+    summary: 'Confidential holdout observation.',
+    falsifiedClaim: 'Hidden.',
+    recordedBy: 'independent-evaluator',
+    recordedAt: '2026-12-20T00:00:00.000Z',
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    markings: ['SEALED_HOLDOUT'],
+  });
+  // Seed historically quarantined unmarked directive (must be excluded by containment checks!)
+  putObj('LearningDirective', 'gov:dir:funding-outerloop-20261223t063011z', {
+    directiveId: 'gov:dir:funding-outerloop-20261223t063011z',
+    title: 'Historical quarantined unmarked directive',
+    status: 'active',
+    scope: 'cross_arb_carry',
+    summary: 'Quarantined unmarked sealed holdout leak.',
+    falsifiedClaim: 'Quarantined.',
+    recordedBy: 'operator',
+    recordedAt: '2026-12-23T06:30:11.000Z',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+  // Seed valid non-expired boundary projection for prediction_parity datasetFamily so StudyTransitionIsValid holdout check passes
+  const { buildProtectedWindowBoundaryPayload } = await import('../handlers/protected-window-boundary.mjs');
+  const boundaryBuilt = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:pm-test',
+    datasetFamily: 'monday.polymarket_onchain.v1',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-12-28T00:00:00.000Z',
+    boundaryExpiresAt: '2027-12-28T00:00:00.000Z',
+    protectedWindows: [],
+    restrictedRefDigests: [],
+  });
+  putObj('ValidationSplit', 'gov:boundary:pm-test', boundaryBuilt.validationSplitProperties);
+
+  // CanCreateStudy guard checks: reject self-parent, missing parent, invalid/negative budgetCapJson
+  assert.equal(await guards.CanCreateStudy({
+    studyId: 'gov:study:r007-root',
+    parentStudyRef: 'gov:study:r007-root',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+  }, { objects }), false, 'CanCreateStudy must reject self-parenting');
+  assert.equal(await guards.CanCreateStudy({
+    studyId: 'gov:study:r007-root',
+    parentStudyRef: 'gov:study:does-not-exist',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+  }, { objects }), false, 'CanCreateStudy must reject dangling parentStudyRef');
+  assert.equal(await guards.CanCreateStudy({
+    studyId: 'gov:study:r007-root',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    budgetCapJson: '{"maxTokens":-500}',
+  }, { objects }), false, 'CanCreateStudy must reject negative budget caps');
+  assert.equal(await guards.CanCreateStudy({
+    studyId: 'gov:study:r007-root',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    budgetCapJson: '{"maxTokens":250000,"maxTrials":20}',
+  }, { objects }), true);
+
+  // Create root study + stage child study with unified studySlug/stageKey & gitBranch
+  await edits.CreateStudy({
+    studyId: 'gov:study:r007-root',
+    title: 'Fed / Warsh Informed Wallets Research',
+    owner: 'research-agent',
+    studySlug: 'r007-fed-warsh-wallets',
+    stageKey: '01-theory',
+    branchRole: 'mainline',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    problem: 'Identify wallets with statistically persistent positive EV on Fed/Warsh markets.',
+    targetMetric: 'net_brier_skill_after_fees',
+    targetThreshold: 0.03,
+    datasetFamily: 'monday.polymarket_onchain.v1',
+    addressedDirectiveRefs: ['gov:dir:pm-maker-fee'],
+    gitBranch: 'r007-fed-warsh-wallets/01-theory',
+    knownAt: '2026-12-28T01:00:00.000Z',
+  }, makeContext('research-agent'));
+
+  await edits.CreateStudy({
+    studyId: 'gov:study:r007-screening',
+    title: 'Fed / Warsh Wallet Screening Design',
+    owner: 'research-agent',
+    parentStudyRef: 'gov:study:r007-root',
+    studySlug: 'r007-fed-warsh-wallets',
+    stageKey: '02-screening',
+    branchRole: 'stage',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'data_readiness',
+    researchAllocationMode: 'manual',
+    problem: 'Screen wallets with >=15 resolved markets and positive post-fee markout.',
+    targetMetric: 'oos_net_ev_bps',
+    targetThreshold: 50,
+    datasetFamily: 'monday.polymarket_onchain.v1',
+    budgetCapJson: '{"maxTokens":150000,"maxCpuMinutes":30}',
+    gitBranch: 'r007-fed-warsh-wallets/02-screening',
+    gitCommitSha: 'abcdef1234567',
+    externalIssueOrPrRef: '#3',
+    knownAt: '2026-12-28T02:00:00.000Z',
+  }, makeContext('research-agent'));
+  assert.ok(
+    links.some((l) => l.type === 'StudyParentStudy' && l.from.id === 'gov:study:r007-screening' && l.to.id === 'gov:study:r007-root'),
+    'CreateStudy must emit StudyParentStudy link',
+  );
+
+  // CanUpdateStudyPlan must reject cycle (setting root parent -> child)
+  assert.equal(await guards.CanUpdateStudyPlan({
+    study: { type: 'Study', id: 'gov:study:r007-root' },
+    parentStudyRef: 'gov:study:r007-screening',
+  }, { objects }), false, 'CanUpdateStudyPlan must reject parent cycle');
+
+  // Move screening study to AwaitingPlanApproval -> MUST be rejected without falsifiableHypothesis + acceptanceCriteria!
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'AwaitingPlanApproval',
+  });
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'independent-evaluator' } },
+    ),
+    false,
+    'Structured lab study must fail closed when falsifiableHypothesis/acceptanceCriteria are missing',
+  );
+
+  // Post-submission immutability (Codex P1): cannot mutate execution-critical fields while in AwaitingPlanApproval / Executing,
+  // but provenance-only updates (reportArtifactUri/Digest, gitCommitSha) remain allowed!
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      {
+        study: { type: 'Study', id: 'gov:study:r007-screening' },
+        budgetCapJson: '{"maxTokens":9999999}',
+      },
+      { objects },
+    ),
+    false,
+    'CanUpdateStudyPlan must reject mutating execution-critical fields while in AwaitingPlanApproval',
+  );
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' } },
+      { objects },
+    ),
+    true,
+    'CanUpdateStudyPlan must still permit provenance-only updates (git/report refs) post-submission',
+  );
+
+  // Return to Planning, populate falsifiableHypothesis + acceptanceCriteria + screeningSpecDigest via UpdateStudyPlan, then re-submit to AwaitingPlanApproval
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'Planning',
+  });
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      {
+        study: { type: 'Study', id: 'gov:study:r007-screening' },
+        falsifiableHypothesis: 'Top-decile historical Fed wallets fail to beat random baseline by >50bps OOS after V2 fees.',
+        acceptanceCriteria: 'Purged OOS net EV > +50bps with t-stat > 2.0 across >=25 unseen markets.',
+        screeningSpecDigest: 'b'.repeat(64),
+      },
+      { objects },
+    ),
+    true,
+  );
+  await edits.UpdateStudyPlan({
+    study: { type: 'Study', id: 'gov:study:r007-screening' },
+    falsifiableHypothesis: 'Top-decile historical Fed wallets fail to beat random baseline by >50bps OOS after V2 fees.',
+    acceptanceCriteria: 'Purged OOS net EV > +50bps with t-stat > 2.0 across >=25 unseen markets.',
+    screeningSpecDigest: 'b'.repeat(64),
+    addressedDirectiveRefs: ['gov:dir:pm-maker-fee'],
+  }, makeContext('research-agent'));
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'AwaitingPlanApproval',
+  });
+
+  // Self-approval by owner still blocked; independent evaluator now passes when no P0 review is open
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'research-agent' } },
+    ),
+    false,
+    'Owner cannot self-approve AwaitingPlanApproval -> Executing',
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'independent-evaluator' } },
+    ),
+    true,
+  );
+
+  // Open a P1 review -> does NOT block Executing; open a P0 review -> MUST hard-block Executing & Concluded!
+  await edits.OpenOperationalReview({
+    reviewId: 'gov:review:r007-p1-exploratory',
+    target: { type: 'Study', id: 'gov:study:r007-screening' },
+    reason: 'Check sensitivity to minimum trade size threshold.',
+    priority: 'P1',
+    triggerCategory: 'exploratory_recheck',
+    impactedDecision: 'Wallet sample size vs noise tradeoff',
+    verificationCondition: 'Sensitivity table across $50/$200/$500 cutoffs attached.',
+    externalRef: '#4',
+  }, makeContext('independent-evaluator'));
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'independent-evaluator' } },
+    ),
+    true,
+    'Open P1 review should track without blocking Executing',
+  );
+
+  await edits.OpenOperationalReview({
+    reviewId: 'gov:review:r007-p0-screening',
+    target: { type: 'Study', id: 'gov:study:r007-screening' },
+    reason: 'Potential survivorship bias in wallet selection window.',
+    priority: 'P0',
+    triggerCategory: 'screening_design_review',
+    impactedDecision: 'Whether 02-screening enters compute execution',
+    verificationCondition: 'Confirm wallet universe is selected strictly before OOS start timestamp.',
+    externalRef: '#2',
+  }, makeContext('independent-evaluator'));
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'independent-evaluator' } },
+    ),
+    false,
+    'Open P0 OperationalReview must fail-closed block Study Executing transition',
+  );
+
+  // QueryResearchLabIndex enforces strict PIT asOf (earlier asOf excludes later reviews),
+  // returns unified canonical paths, parent-child tree, P0-first queue, and excludes SEALED_HOLDOUT directives
+  const earlierIndex = await queries.QueryResearchLabIndex(
+    { asOf: '2026-12-28T02:30:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { objects },
+  );
+  assert.equal(earlierIndex.summary.openP0Reviews, 0, 'Earlier PIT asOf must not leak reviews opened later');
+
+  const labIndex = await queries.QueryResearchLabIndex(
+    { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { objects },
+  );
+  // Temporal query check (Codex P2): explicit asOf must forward `asOf: { validAt }` to Study & OperationalReview queries
+  assert.ok(
+    recordedQueries.some((q) => q.type === 'Study' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
+    'QueryResearchLabIndex must pass asOf.validAt to Study temporal query',
+  );
+  assert.ok(
+    recordedQueries.some((q) => q.type === 'OperationalReview' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
+    'QueryResearchLabIndex must pass asOf.validAt to OperationalReview temporal query',
+  );
+  assert.equal(labIndex.schema, 'monday.v3.research_lab_index.v1');
+  assert.equal(labIndex.summary.totalStudies, 2);
+  assert.equal(labIndex.summary.totalChildBranches, 1);
+  assert.equal(labIndex.summary.openP0Reviews, 1);
+  assert.equal(labIndex.summary.openP1Reviews, 1);
+  assert.equal(labIndex.summary.activeUnmarkedDirectives, 1, 'SEALED_HOLDOUT and quarantined historical directives must never leak into lab index');
+  assert.deepEqual(labIndex.activeDirectives.map((d) => d.directiveId), ['gov:dir:pm-maker-fee']);
+  assert.deepEqual(labIndex.studies[1].missingActiveDirectiveIds, [], 'Quarantined directives must not appear in missingActiveDirectiveIds');
+  assert.deepEqual(
+    labIndex.studies.map((s) => s.canonicalPath),
+    ['r007-fed-warsh-wallets/01-theory', 'r007-fed-warsh-wallets/02-screening'],
+  );
+  assert.deepEqual(labIndex.studies[0].childStudyIds, ['gov:study:r007-screening']);
+  assert.equal(labIndex.studies[0].readyForExecution, false, 'Proposed study must never be marked readyForExecution');
+  assert.equal(labIndex.studies[1].blockedByP0, true);
+  assert.equal(labIndex.studies[1].readyForExecution, false);
+  assert.deepEqual(
+    labIndex.openReviewQueue.map((r) => `${r.priority}:${r.reviewId}`),
+    ['P0:gov:review:r007-p0-screening', 'P1:gov:review:r007-p1-exploratory'],
+  );
+
+  // Close the P0 review -> Study (in AwaitingPlanApproval) is unblocked and readyForExecution becomes true!
+  await edits.AdvanceOperationalReview(
+    { review: { type: 'OperationalReview', id: 'gov:review:r007-p0-screening' }, toStatus: 'resolved' },
+    makeContext('independent-evaluator'),
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, toState: 'Executing' },
+      { objects, principal: { actorOwner: 'independent-evaluator' } },
+    ),
+    true,
+    'Closing P0 OperationalReview must unblock Study transition',
+  );
+  const afterClose = await queries.QueryResearchLabIndex(
+    { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { objects },
+  );
+  assert.equal(afterClose.summary.openP0Reviews, 0);
+  assert.equal(afterClose.studies[1].blockedByP0, false);
+  assert.equal(afterClose.studies[1].readyForExecution, true);
+
+  // Executing study must block direct plan mutation via UpdateStudyPlan and report readyForExecution=false (already executing)
+  putObj('Study', 'gov:study:r007-screening', {
+    ...store.get('Study:gov:study:r007-screening').properties,
+    state: 'Executing',
+  });
+  assert.equal(
+    await guards.CanUpdateStudyPlan(
+      { study: { type: 'Study', id: 'gov:study:r007-screening' }, falsifiableHypothesis: 'tampered post-approval' },
+      { objects },
+    ),
+    false,
+    'CanUpdateStudyPlan must block post-approval plan tampering in Executing state',
+  );
+  const whileExecuting = await queries.QueryResearchLabIndex(
+    { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { objects },
+  );
+  assert.equal(whileExecuting.studies[1].readyForExecution, false, 'Executing study is no longer in AwaitingPlanApproval');
 });

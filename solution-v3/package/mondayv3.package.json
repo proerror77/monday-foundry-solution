@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.12.0",
-  "digest": "39e69bb461dc8bc490c5b6129416f08843310b3dac3e131ff8b570d3353dca0f",
+  "version": "3.13.0",
+  "digest": "9513bba1e09ba259652f78c698b04ff47918ec7f5df998bca9fb90a24b4c6433",
   "document": {
     "id": "MondayV3",
-    "version": "3.12.0",
+    "version": "3.13.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -2090,6 +2090,7 @@
         ],
         "actions": [
           "CreateStudy",
+          "UpdateStudyPlan",
           "AdvanceStudyState",
           "RegisterValidationSplit",
           "RegisterPlaybookProgram",
@@ -2122,9 +2123,18 @@
           "QueryFactorAssets",
           "QueryModelFactorLineage",
           "QueryFactorFactoryStatus",
-          "QueryHistoricalDataSources"
+          "QueryHistoricalDataSources",
+          "QueryResearchLabIndex"
         ],
         "instructions": [
+          {
+            "function": "QueryResearchLabIndex",
+            "text": "每次云端新会话开工前先调用 QueryResearchLabIndex 掌握全实验室课题地图、studySlug/stageKey 分叉树、未闭环 P0/P1 评审队列与缺失历史教训，避免上下文压缩后跑偏或重复试错。"
+          },
+          {
+            "action": "UpdateStudyPlan",
+            "text": "进入算力执行前必须通过 UpdateStudyPlan（或 OntologyScenario 提交独立评审）冻结 falsifiableHypothesis、acceptanceCriteria、screeningSpecDigest 与 budgetCapJson，并按统一 studySlug/stageKey 绑定 gitBranch 与报告 SHA-256。"
+          },
           {
             "function": "QueryActiveLearningDirectives",
             "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单、纯比分中场 Stern 吃单、盲目外推 Intrade 2002-2007 参数、历史社媒回填或盲目跟单钱包。"
@@ -2244,9 +2254,12 @@
           "ReviewFactorCandidateAdmission",
           "CreateLearningDirective",
           "TransitionLearningDirectiveStatus",
+          "OpenOperationalReview",
+          "AdvanceOperationalReview",
           "ApproveScenarioReview",
           "ApproveAndMergeScenarioReview",
           "RejectScenarioReview",
+          "ApplyStudyPlanScenario",
           "RelateV3DomainRecords"
         ],
         "functions": [
@@ -2269,9 +2282,14 @@
           "QueryFactorAssets",
           "QueryModelFactorLineage",
           "QueryFactorFactoryStatus",
-          "QueryHistoricalDataSources"
+          "QueryHistoricalDataSources",
+          "QueryResearchLabIndex"
         ],
         "instructions": [
+          {
+            "function": "QueryResearchLabIndex",
+            "text": "充当独立研究评审官时先调用 QueryResearchLabIndex 巡检待审方案与开放 P0/P1 队列，发现假设不可证伪、筛选设计漏洞或泄漏风险时立即开具 P0 OperationalReview 阻断课题推进；确认达标后再经 ApproveScenarioReview + ApplyStudyPlanScenario 放行。"
+          },
           {
             "function": "EvaluateMultipleTestingGate",
             "text": "签发盲测放行凭证前必须先核验累计试错 luck_bar / DSR 门槛，以及 Challenger 相对现役 Champion 的同口径配对超额 (t>2) 与回撤比 (<=1.2x)。"
@@ -3249,7 +3267,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -4559,7 +4583,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -5027,7 +5057,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -5779,7 +5815,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -6598,7 +6640,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -6925,7 +6973,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -7194,7 +7248,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -7388,7 +7448,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -7608,7 +7674,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -7915,7 +7987,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -8572,6 +8650,36 @@
               "prominent": true
             }
           },
+          "priority": {
+            "description": "投研与治理队列优先级（P0 阻塞课题推进 / P1 重点跟踪 / P2 一般建议）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "P0",
+                "P1",
+                "P2"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "队列优先级",
+              "group": "复核对象与状态",
+              "prominent": true
+            }
+          },
+          "studyStage": {
+            "description": "关联投研课题推进阶段编号（如 02-screening）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "关联课题阶段",
+              "group": "复核对象与状态"
+            }
+          },
           "triggerCategory": {
             "description": "触发异常分类",
             "schema": {
@@ -8592,6 +8700,10 @@
                 "venue_api_change",
                 "venue_api_surface_drift",
                 "promotion_velocity_lock",
+                "research_hypothesis_review",
+                "screening_design_review",
+                "exploratory_recheck",
+                "workflow_convergence",
                 "manual"
               ]
             },
@@ -8614,6 +8726,32 @@
               "group": "核查与处置建议"
             }
           },
+          "impactedDecision": {
+            "description": "该开放问题直接影响哪项研究判断或推进决策",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "影响哪项判断",
+              "group": "核查与处置建议"
+            }
+          },
+          "verificationCondition": {
+            "description": "关闭该复核单所需满足的可证伪复查条件或验收标准",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "复查与关闭条件",
+              "group": "核查与处置建议"
+            }
+          },
           "recommendations": {
             "description": "后续处置与修正建议",
             "schema": {
@@ -8625,6 +8763,19 @@
             "renderHints": {
               "label": "修正与处置建议",
               "group": "核查与处置建议"
+            }
+          },
+          "externalRef": {
+            "description": "关联的外部 GitHub Issue / PR 引用（如 #2）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "外部 Issue/PR 引用",
+              "group": "时间与审计"
             }
           },
           "openedBy": {
@@ -8981,7 +9132,7 @@
       {
         "apiName": "Study",
         "displayName": "投研课题",
-        "description": "围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources）",
+        "description": "围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources，支持统一编号、分阶段推进、思维分叉谱系与事前方案预算门禁）",
         "primaryKey": "studyId",
         "titleProperty": "title",
         "scope": "organization",
@@ -9023,6 +9174,29 @@
               "label": "名称",
               "group": "身份标识",
               "isTitle": true
+            }
+          },
+          "parentStudyRef": {
+            "description": "父级研究课题或思维分叉源课题（按课题树有界收敛）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "parentStudy",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "StudyParentStudy",
+              "label": "父课题/分叉源",
+              "group": "关联关系"
             }
           },
           "addressedDirectiveRefs": {
@@ -9086,6 +9260,50 @@
             "required": true,
             "renderHints": {
               "label": "课题负责人",
+              "group": "课题目标"
+            }
+          },
+          "studySlug": {
+            "description": "规范化课题短代号（如 r007-fed-warsh-wallets，与目录/分支/Issue 命名同轨）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "EntityKey",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "课题短代号",
+              "group": "课题目标",
+              "prominent": true
+            }
+          },
+          "stageKey": {
+            "description": "课题当前推进阶段编号（如 01-theory / 02-screening / 03-in-sample / 04-oos / 05-synthesis）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "阶段编号",
+              "group": "课题目标",
+              "prominent": true
+            }
+          },
+          "branchRole": {
+            "description": "课题分支角色（主干研究 / 阶段子课题 / 假设分叉探索）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "分支角色",
               "group": "课题目标"
             }
           },
@@ -9178,6 +9396,122 @@
             "renderHints": {
               "label": "研究问题与核心假设",
               "group": "课题目标"
+            }
+          },
+          "falsifiableHypothesis": {
+            "description": "事前声明的可证伪假设（明确何种实测结果将推翻本课题）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "可证伪假设",
+              "group": "方案评审与预算"
+            }
+          },
+          "acceptanceCriteria": {
+            "description": "推进下一阶段或结题所需满足的客观量化验收标准",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "客观验收标准",
+              "group": "方案评审与预算"
+            }
+          },
+          "screeningSpecDigest": {
+            "description": "经评审冻结的样本/钱包/市场筛选方案 SHA-256 摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "筛选方案 SHA-256",
+              "group": "方案评审与预算"
+            }
+          },
+          "budgetCapJson": {
+            "description": "算力、Token 与最大试错轮次预算上限契约 JSON（防未评审方案空烧预算）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "required": false,
+            "renderHints": {
+              "label": "预算上限契约 JSON",
+              "group": "方案评审与预算"
+            }
+          },
+          "gitBranch": {
+            "description": "绑定的 Git 研究分支名（如 r007-fed-warsh-wallets/02-screening）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "Git 研究分支",
+              "group": "Git 与报告锚点"
+            }
+          },
+          "gitCommitSha": {
+            "description": "关键决议或筛选方案冻结对应的 Git Commit SHA（7-64 位小写十六进制）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "Git Commit SHA",
+              "group": "Git 与报告锚点"
+            }
+          },
+          "externalIssueOrPrRef": {
+            "description": "关联的外部 GitHub Issue / PR 引用（如 #3 或 proerror77/monday#179）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "外部 Issue/PR 引用",
+              "group": "Git 与报告锚点"
+            }
+          },
+          "reportArtifactUri": {
+            "description": "研究结论 Markdown 报告外部引用 URI/路径（正文以仓库为单一事实源）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "required": false,
+            "renderHints": {
+              "label": "结论报告引用 URI",
+              "group": "Git 与报告锚点"
+            }
+          },
+          "reportArtifactDigest": {
+            "description": "研究结论 Markdown 报告原文字节 SHA-256 摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "结论报告 SHA-256",
+              "group": "Git 与报告锚点"
             }
           },
           "periodFrom": {
@@ -9274,7 +9608,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -9693,7 +10033,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -12875,7 +13221,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -13236,7 +13588,13 @@
                   "reviewId": "reviewId",
                   "target": "target",
                   "reason": "reason",
-                  "recommendations": "recommendations"
+                  "recommendations": "recommendations",
+                  "priority": "priority",
+                  "triggerCategory": "triggerCategory",
+                  "studyStage": "studyStage",
+                  "impactedDecision": "impactedDecision",
+                  "verificationCondition": "verificationCondition",
+                  "externalRef": "externalRef"
                 }
               }
             }
@@ -15473,6 +15831,59 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4000
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "P0",
+                    "P1",
+                    "P2"
+                  ]
+                },
+                "triggerCategory": {
+                  "type": "string",
+                  "enum": [
+                    "partial_cost",
+                    "leg_imbalance",
+                    "margin_low",
+                    "negative_markout_toxicity",
+                    "regime_mismatch",
+                    "ledger_mismatch",
+                    "oracle_rule_dispute",
+                    "activation_failure",
+                    "heartbeat_lost",
+                    "state_or_digest_drift",
+                    "upstream_invalidation",
+                    "transfer_corridor_paused",
+                    "venue_api_change",
+                    "venue_api_surface_drift",
+                    "promotion_velocity_lock",
+                    "research_hypothesis_review",
+                    "screening_design_review",
+                    "exploratory_recheck",
+                    "workflow_convergence",
+                    "manual"
+                  ]
+                },
+                "studyStage": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "impactedDecision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "verificationCondition": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "externalRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
                 }
               }
             },
@@ -16817,6 +17228,20 @@
         "to": {
           "type": "HistoricalDataSource",
           "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyParentStudy",
+        "description": "父级研究课题或思维分叉源课题（按课题树有界收敛）",
+        "from": {
+          "type": "Study",
+          "name": "parentStudy",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "childStudies",
           "cardinality": "many"
         }
       },
@@ -20008,8 +20433,60 @@
         ]
       },
       {
+        "apiName": "QueryResearchLabIndex",
+        "description": "只读投研实验室总索引查询（严格 PIT asOf 与无标记教训隔离）：一次聚合返回活跃/阻塞课题树（含 studySlug/stageKey 分叉谱系、Git/报告摘要锚点、缺失历史教训提示、未闭环 P0/P1/P2 评审队列及就绪度），供云端新会话 Agent 即刻开工",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "includeTerminal": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-lab-index"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "OperationalReview",
+            "LearningDirective",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation"
+          ]
+        }
+      },
+      {
         "apiName": "CanCreateStudy",
-        "description": "校验新建 Study 主键属治理可写命名空间，且强制提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode（兼容历史只读 legacy Study，绝不猜测回填）",
+        "description": "校验新建 Study 主键属治理可写命名空间，提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode，parentStudyRef 存在且不构成自环，且 budgetCapJson 为合法非负预算 JSON",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -20018,6 +20495,10 @@
           ],
           "properties": {
             "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "parentStudyRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
@@ -20030,9 +20511,122 @@
             "researchAllocationMode": {
               "type": "string"
             },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
             "knownAt": {
               "type": "string",
               "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
+        "apiName": "CanUpdateStudyPlan",
+        "description": "校验待更新 Study 存在且非终态（Concluded/Stopped），提交/审批后禁止直接改写执行关键计划字段（仅允许 Git/报告溯源字段），parentStudyRef 存在且不构成自环，budgetCapJson 为合法非负预算 JSON 对象",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "parentStudyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
+            "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           }
         },
@@ -22876,7 +23470,7 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），强校验必填 paradigm/hypothesisAxis/researchAllocationMode 并自动建立 StudyAddressedDirectives 教训关联边",
+        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），支持统一路径编号、分叉父课题、可证伪假设/预算契约及 Git/报告锚定，并自动建立 StudyParentStudy 与 StudyAddressedDirectives 关联边",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -22903,6 +23497,27 @@
               "minLength": 1,
               "maxLength": 4000
             },
+            "parentStudyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
             "paradigm": {
               "type": "string"
             },
@@ -22916,6 +23531,48 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "gitBranch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "gitCommitSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "externalIssueOrPrRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "reportArtifactUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "reportArtifactDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             },
             "targetMetric": {
               "type": "string",
@@ -22964,6 +23621,156 @@
             "knownAt": {
               "type": "string",
               "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Study"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "UpdateStudyPlan",
+        "description": "更新非终态 Study 的阶段编号、分叉父课题、可证伪假设、验收标准、筛选规格 SHA-256、预算契约及 Git/报告锚点，并维护 StudyParentStudy 与 StudyAddressedDirectives 边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "parentStudyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
+            "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "gitBranch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "gitCommitSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "externalIssueOrPrRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "reportArtifactUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "reportArtifactDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           }
         },
@@ -24206,7 +25013,7 @@
       },
       {
         "apiName": "OpenOperationalReview",
-        "description": "在任意 Reviewable 业务对象上幂等创建并关联异常复核工单",
+        "description": "在任意 Reviewable 业务对象上幂等创建并关联异常复核或投研评审队列工单（支持 P0/P1/P2 优先级、阶段编号、判断影响与可证伪复查条件）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -24249,6 +25056,59 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "priority": {
+              "type": "string",
+              "enum": [
+                "P0",
+                "P1",
+                "P2"
+              ]
+            },
+            "triggerCategory": {
+              "type": "string",
+              "enum": [
+                "partial_cost",
+                "leg_imbalance",
+                "margin_low",
+                "negative_markout_toxicity",
+                "regime_mismatch",
+                "ledger_mismatch",
+                "oracle_rule_dispute",
+                "activation_failure",
+                "heartbeat_lost",
+                "state_or_digest_drift",
+                "upstream_invalidation",
+                "transfer_corridor_paused",
+                "venue_api_change",
+                "venue_api_surface_drift",
+                "promotion_velocity_lock",
+                "research_hypothesis_review",
+                "screening_design_review",
+                "exploratory_recheck",
+                "workflow_convergence",
+                "manual"
+              ]
+            },
+            "studyStage": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "impactedDecision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "verificationCondition": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "externalRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             }
           }
         },
@@ -27803,8 +28663,81 @@
         }
       },
       {
+        "apiName": "ApplyStudyPlanScenario",
+        "description": "将经独立评估官四眼审批通过的投研课题方案、筛选规格与预算推演 Scenario 原子合并至治理层（PR 级预算与方案评审闸门）",
+        "typeClasses": [
+          {
+            "kind": "action-kind",
+            "name": "scenario-merge"
+          }
+        ],
+        "renderHints": {
+          "category": "scenario",
+          "confirmRequired": true
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scenario",
+            "expectedRevision"
+          ],
+          "properties": {
+            "scenario": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "ScenarioIsApprovedForMerge",
+            "arguments": {
+              "scenario": {
+                "parameter": "scenario"
+              },
+              "expectedRevision": {
+                "parameter": "expectedRevision"
+              }
+            },
+            "message": "合并前必须先由独立审阅人完成该 Study 推演 Scenario 当前 revision 的四眼审批（reviewStatus=approved）"
+          }
+        ],
+        "rules": [
+          {
+            "op": "applyScenario",
+            "scenario": {
+              "parameter": "scenario"
+            },
+            "expectedRevision": {
+              "parameter": "expectedRevision"
+            },
+            "objectTypes": [
+              "Study",
+              "OperationalReview"
+            ],
+            "linkTypes": [
+              "StudyParentStudy",
+              "StudyAddressedDirectives",
+              "OperationalReviewStudy"
+            ]
+          }
+        ],
+        "result": {
+          "type": "OntologyScenario",
+          "id": {
+            "parameter": "scenario"
+          }
+        }
+      },
+      {
         "apiName": "CreateStudy",
-        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间、必填有效 paradigm / hypothesisAxis / researchAllocationMode 并自动建立历史教训关联边",
+        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），支持统一课题编号（studySlug/stageKey）、分叉父课题绑定、可证伪假设/预算契约及 Git/报告摘要锚定",
         "typeClasses": [
           {
             "kind": "action-kind",
@@ -27837,6 +28770,27 @@
               "minLength": 1,
               "maxLength": 4000
             },
+            "parentStudyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
             "paradigm": {
               "type": "string"
             },
@@ -27850,6 +28804,48 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "gitBranch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "gitCommitSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "externalIssueOrPrRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "reportArtifactUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "reportArtifactDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             },
             "targetMetric": {
               "type": "string",
@@ -27909,6 +28905,9 @@
               "studyId": {
                 "parameter": "studyId"
               },
+              "parentStudyRef": {
+                "parameter": "parentStudyRef"
+              },
               "paradigm": {
                 "parameter": "paradigm"
               },
@@ -27918,14 +28917,199 @@
               "researchAllocationMode": {
                 "parameter": "researchAllocationMode"
               },
+              "budgetCapJson": {
+                "parameter": "budgetCapJson"
+              },
               "knownAt": {
                 "parameter": "knownAt"
               }
             },
-            "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode"
+            "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），提供有效 paradigm/hypothesisAxis/researchAllocationMode，不可自环挂载 parentStudyRef，且 budgetCapJson 须为合法非负预算契约"
           }
         ],
         "function": "CreateStudy"
+      },
+      {
+        "apiName": "UpdateStudyPlan",
+        "description": "更新非终态投研课题的阶段编号、分叉来源、可证伪假设、验收标准、筛选规格 SHA-256、预算契约及 Git/报告锚点（支持在 OntologyScenario 内起草并经 ApplyStudyPlanScenario 四眼合并）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "parentStudyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studySlug": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "stageKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "branchRole": {
+              "type": "string",
+              "enum": [
+                "mainline",
+                "stage",
+                "hypothesis_fork"
+              ]
+            },
+            "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiableHypothesis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "acceptanceCriteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "screeningSpecDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "budgetCapJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "gitBranch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "gitCommitSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "externalIssueOrPrRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "reportArtifactUri": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "reportArtifactDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanUpdateStudyPlan",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "parentStudyRef": {
+                "parameter": "parentStudyRef"
+              },
+              "studySlug": {
+                "parameter": "studySlug"
+              },
+              "stageKey": {
+                "parameter": "stageKey"
+              },
+              "branchRole": {
+                "parameter": "branchRole"
+              },
+              "problem": {
+                "parameter": "problem"
+              },
+              "falsifiableHypothesis": {
+                "parameter": "falsifiableHypothesis"
+              },
+              "acceptanceCriteria": {
+                "parameter": "acceptanceCriteria"
+              },
+              "screeningSpecDigest": {
+                "parameter": "screeningSpecDigest"
+              },
+              "budgetCapJson": {
+                "parameter": "budgetCapJson"
+              },
+              "addressedDirectiveRefs": {
+                "parameter": "addressedDirectiveRefs"
+              },
+              "periodFrom": {
+                "parameter": "periodFrom"
+              },
+              "periodTo": {
+                "parameter": "periodTo"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              }
+            },
+            "message": "更新 Study 方案前课题必须存在且非终态（Concluded/Stopped）；进入 AwaitingPlanApproval/Executing/RunningOnCloud/AwaitingEvidence/Reviewing 后仅允许更新 Git/报告溯源字段，修改执行关键计划字段须先退回 Planning 重新四眼审批；parentStudyRef 不可构成自环且 budgetCapJson 须为合法非负预算 JSON 对象"
+          }
+        ],
+        "function": "UpdateStudyPlan"
       },
       {
         "apiName": "CreateLearningDirective",
@@ -29390,6 +30574,59 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "priority": {
+              "type": "string",
+              "enum": [
+                "P0",
+                "P1",
+                "P2"
+              ]
+            },
+            "triggerCategory": {
+              "type": "string",
+              "enum": [
+                "partial_cost",
+                "leg_imbalance",
+                "margin_low",
+                "negative_markout_toxicity",
+                "regime_mismatch",
+                "ledger_mismatch",
+                "oracle_rule_dispute",
+                "activation_failure",
+                "heartbeat_lost",
+                "state_or_digest_drift",
+                "upstream_invalidation",
+                "transfer_corridor_paused",
+                "venue_api_change",
+                "venue_api_surface_drift",
+                "promotion_velocity_lock",
+                "research_hypothesis_review",
+                "screening_design_review",
+                "exploratory_recheck",
+                "workflow_convergence",
+                "manual"
+              ]
+            },
+            "studyStage": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "impactedDecision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "verificationCondition": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "externalRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             }
           }
         },

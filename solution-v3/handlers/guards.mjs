@@ -846,20 +846,101 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     return true;
   }
 
+  function isValidStudyBudgetCapJsonGuard(raw) {
+    if (raw === undefined || raw === null) return true;
+    if (typeof raw !== 'string' || raw.trim().length < 2) return false;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const entries = Object.entries(parsed);
+    if (entries.length === 0) return false;
+    let hasPositiveNumericCap = false;
+    for (const [, val] of entries) {
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val < 0) return false;
+        if (val > 0) hasPositiveNumericCap = true;
+      } else if (typeof val !== 'string' && typeof val !== 'boolean') {
+        return false;
+      }
+    }
+    return hasPositiveNumericCap;
+  }
+
+  async function hasStudyParentCycleGuard(objects, studyId, parentStudyRef) {
+    if (!parentStudyRef) return false;
+    if (parentStudyRef === studyId) return true;
+    if (!objects) return false;
+    const visited = new Set([studyId]);
+    let curId = parentStudyRef;
+    for (let depth = 0; depth < 32 && curId; depth += 1) {
+      if (visited.has(curId)) return true;
+      visited.add(curId);
+      const doc = await tryRead(objects, { type: 'Study', id: curId });
+      if (!doc) return depth === 0; // immediate parent must exist; missing ancestor terminates chain
+      curId = doc.properties?.parentStudyRef ?? null;
+    }
+    return Boolean(curId);
+  }
+
   const guardHandlers = {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode, knownAt }) {
+    async CanCreateStudy(
+      { studyId, parentStudyRef, paradigm, hypothesisAxis, researchAllocationMode, budgetCapJson, knownAt },
+      { objects } = {},
+    ) {
       if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
       if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
       if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
       if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
         return false;
       }
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim() || parentStudyRef === studyId) return false;
+        if (objects && !(await tryRead(objects, { type: 'Study', id: parentStudyRef }))) return false;
+      }
       if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
+      }
+      return true;
+    },
+
+    async CanUpdateStudyPlan(
+      {
+        study, parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      },
+      { objects } = {},
+    ) {
+      if (!study || study.type !== 'Study' || typeof study.id !== 'string' || !study.id) return false;
+      const doc = await tryRead(objects, study);
+      if (!doc) return false;
+      const currentState = doc.properties?.state;
+      if (['Concluded', 'Stopped'].includes(currentState)) return false;
+
+      // Once submitted for approval or executing, block direct mutation of execution-critical plan fields;
+      // allow only harmless Git/report provenance updates. Revising an approved plan requires returning to Planning.
+      const mutatesExecutionCriticalPlan = [
+        parentStudyRef, studySlug, stageKey, branchRole,
+        problem, falsifiableHypothesis, acceptanceCriteria, screeningSpecDigest, budgetCapJson,
+        addressedDirectiveRefs, periodFrom, periodTo, datasetFamily,
+      ].some((v) => v !== undefined);
+      if (mutatesExecutionCriticalPlan && !['Proposed', 'Planning', 'Blocked'].includes(currentState)) {
+        return false;
+      }
+
+      if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      if (parentStudyRef !== undefined && parentStudyRef !== null) {
+        if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
+        if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
       }
       return true;
     },
@@ -1990,13 +2071,36 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async StudyTransitionIsValid({ study, toState }, { objects, principal }) {
     const doc = await tryRead(objects, study);
     if (!doc) return false;
-    const fromState = doc.properties?.state;
+    const sp = doc.properties ?? {};
+    const fromState = sp.state;
     if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
+
+    // Hard P0 / hard_blocked review gate: never enter Executing, RunningOnCloud, or Concluded while a blocking review is open
+    if (['Executing', 'RunningOnCloud', 'Concluded'].includes(toState)) {
+      const studyReviews = await queryAll(objects, {
+        type: 'OperationalReview',
+        where: { targetType: 'Study', targetId: study.id },
+      });
+      const hasBlockingReview = studyReviews.some((r) => {
+        const rp = r.properties ?? {};
+        if (['resolved', 'dismissed'].includes(rp.status)) return false;
+        return rp.priority === 'P0' || rp.status === 'hard_blocked';
+      });
+      if (hasBlockingReview) return false;
+    }
+
     if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
       const approver = principal?.actorOwner ?? principal?.owner;
-      const owner = doc.properties?.owner;
+      const owner = sp.owner;
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
+      // Structured lab studies (with studySlug, branchRole, or budgetCapJson) must declare falsifiableHypothesis + acceptanceCriteria before compute
+      const usesStructuredLabWorkflow = Boolean(sp.studySlug || sp.branchRole || sp.budgetCapJson);
+      if (usesStructuredLabWorkflow) {
+        if (typeof sp.falsifiableHypothesis !== 'string' || !sp.falsifiableHypothesis.trim()) return false;
+        if (typeof sp.acceptanceCriteria !== 'string' || !sp.acceptanceCriteria.trim()) return false;
+        if (!isValidStudyBudgetCapJsonGuard(sp.budgetCapJson)) return false;
+      }
     }
     if (toState === 'Executing' || toState === 'RunningOnCloud') {
       const [allSplits, allStudies] = await Promise.all([

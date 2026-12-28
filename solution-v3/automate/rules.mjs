@@ -335,4 +335,31 @@ export const V3_AUTOMATE_RULES = [
       enabled: true,
     },
   },
+  {
+    name: 'ReviewBlockedStudy',
+    description: '当投研课题（Study）进入阻塞状态（Blocked）时自动开出 P1 流程收敛复核工单，推动定期清理卡点与更新假设约束',
+    workflow: {
+      name: 'ReviewBlockedStudyWorkflow',
+      description: '在阻塞课题上自动挂载 P1 workflow_convergence 复核工单并纳入研究院开放评审队列',
+      steps: [
+        {
+          name: 'OpenBlockedStudyReview',
+          action: 'OpenOperationalReview',
+          input: {
+            reviewId: { literal: 'auto-review:study-blocked:' },
+            target: { object: true },
+            reason: { literal: '投研课题进入 Blocked 状态，需核查数据缺口、筛选设计缺陷或未解决假设分叉并决定继续、分叉或终止。' },
+            recommendations: { literal: '调用 QueryResearchLabIndex 核对开放 P0/P1 队列与活跃 LearningDirective，补充验收标准或调整分支后回到 Planning 或转 Stopped。' },
+            priority: { literal: 'P1' },
+            triggerCategory: { literal: 'workflow_convergence' },
+          },
+        },
+      ],
+    },
+    rule: {
+      name: 'ReviewBlockedStudy',
+      query: { type: 'Study', where: { state: 'Blocked' } },
+      enabled: true,
+    },
+  },
 ];
