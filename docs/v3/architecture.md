@@ -1,6 +1,6 @@
 # MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`, package version `3.19.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+`MondayV3` (`solution-v3/`, package version `3.20.0`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
 Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
 Release `3.13.0` integrates the multi-agent Research Lab workflow natively into `MondayV3` without adding redundant object types: unified `Study` path/branch lineage (`studySlug`, `stageKey`, `branchRole`, `StudyParentStudy`), falsifiable plan/budget gates (`UpdateStudyPlan`, four-eyes `ApplyStudyPlanScenario`), `[P0]/[P1]/[P2]` `OperationalReview` research queues blocking `AdvanceStudyState`, the `ReviewBlockedStudy` Automate convergence rule, and the PIT-safe `QueryResearchLabIndex` read model.
 
@@ -23,6 +23,9 @@ Version `3.19.0` adds [prospective replication](research-replication.md) to the 
 `PrecommitForwardReplication` fixes both periods before observation.
 `VerifyForwardReplicationInputs` binds independent evidence and four offline permits before the operator can approve each experiment.
 The worker and the signature verifier stay outside the Ontology. Historical replay limits and trading permissions stay unchanged.
+
+Release `3.20.0` adds researcher version selection and rollback under a [frozen equal-budget protocol](../../research-pipeline/v3-rsi/p4-equal-budget-protocol.v1.json).
+`ResearchTrajectory` records each run, `ResearchEfficiency` aggregates the evidence, and `ImprovementDecision` records the independent decision to adopt, reject or roll back a `ResearcherVersion`.
 
 ## Model research decisions
 
