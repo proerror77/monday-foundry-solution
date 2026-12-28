@@ -1094,11 +1094,12 @@ test('MondayV3 freezes the two-period synthetic comparison before per-run approv
   });
   for (const trial of [first, later]) {
     await research.apply('CreateStudy', {
-      ...trial.studyPayload, addressedDirectiveRefs: [directiveId],
+      ...trial.studyPayload, addressedDirectiveRefs: [directiveId], knownAt: new Date().toISOString(),
+      targetMetric: 'paired_net_lift_usd', targetThreshold: 0,
       budgetCapJson: '{"maxTrials":2,"replication":"synthetic"}',
       ...(trial === later ? { parentStudyRef: first.studyId } : {}),
     });
-    await research.apply('RegisterValidationSplit', trial.split);
+    await research.apply('RegisterValidationSplit', { ...trial.split, knownAt: new Date().toISOString() });
     for (const toState of ['Planning', 'AwaitingPlanApproval', 'Executing']) {
       await (toState === 'Executing' ? evaluator : research).apply('AdvanceStudyState', { study: trial.study, toState });
     }

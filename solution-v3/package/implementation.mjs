@@ -4559,7 +4559,9 @@ const replaySplitForRequest = async (objects, p, req, prefetched, requestedAt) =
 const researchRunRef = requestJson => ({ type: 'ResearchRun', id: 'gov:run:' + sha256HexBoundary(requestJson) });
 function trialBudget(study) {
   try {
-    const n = JSON.parse(study.budgetCapJson).maxTrials;
+    const budget = JSON.parse(study.budgetCapJson);
+    if (replicationBudgetMode(budget) === 'invalid') return 0;
+    const n = budget.maxTrials;
     return Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 0;
   } catch {
     return 0;
@@ -4894,6 +4896,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (replicationBudgetMode(parsed) === 'invalid') return false;
     const entries = Object.entries(parsed);
     if (entries.length === 0) return false;
     let hasPositiveNumericCap = false;
@@ -5039,6 +5042,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      // A blocked Study must never become feedback by removing or relabelling its replication mode.
+      if (budgetCapJson !== undefined && replicationMode(doc.properties) !== replicationMode({ budgetCapJson })) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
         if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;
@@ -18221,8 +18226,15 @@ const queries = {
 
 
 
+// Reserve the marker at creation. Malformed values stay quarantined even on older rows.
+function replicationBudgetMode(budget) {
+  if (!budget || !Object.hasOwn(budget, 'replication')) return undefined;
+  return budget.maxTrials === 2 && ['historical', 'synthetic'].includes(budget.replication)
+    ? budget.replication : 'invalid';
+}
+
 function replicationMode(study) {
-  try { return JSON.parse(study.budgetCapJson).replication; } catch { return undefined; }
+  try { return replicationBudgetMode(JSON.parse(study.budgetCapJson)); } catch { return undefined; }
 }
 
 const replicationHash = value => sha256HexBoundary(canonicalJsonBoundary(value));
@@ -18246,6 +18258,7 @@ async function replicationPair(objects, studyId, splits, directiveId) {
   const study = await objects.read({ type: 'Study', id: studyId });
   const p = study?.properties;
   if (p?.studyId !== studyId || !['historical', 'synthetic'].includes(replicationMode(p))
+      || p.targetMetric !== 'paired_net_lift_usd' || p.targetThreshold !== 0
       || trialBudget(p) !== 2 || !p.addressedDirectiveRefs?.includes(directiveId)
       || !['Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded'].includes(p.state)
       || await replicationReviewBlocked(objects, studyId)) return null;
@@ -18283,7 +18296,6 @@ async function replicationPlan(objects, run, directiveId, replicationStudyId) {
   if (!first || !later || first.arms[1].ref.id !== run.id || later.p.parentStudyRef !== first.p.studyId
       || first.p.parentStudyRef || first.p.datasetFamily !== later.p.datasetFamily
       || first.p.hypothesisAxis !== later.p.hypothesisAxis || first.p.paradigm !== later.p.paradigm
-      || first.p.targetMetric !== later.p.targetMetric || first.p.targetThreshold !== later.p.targetThreshold
       || replicationHash(JSON.parse(first.p.budgetCapJson)) !== replicationHash(JSON.parse(later.p.budgetCapJson))
       || replicationHash(first.requests.map(comparableInputs)) !== replicationHash(later.requests.map(comparableInputs))) return null;
   const a = first.requests[0], b = later.requests[0];
@@ -18372,6 +18384,11 @@ async function replicationEvidence(objects, run) {
     if (['frameCount', 'eventCount', 'minEventTsUs', 'maxEventTsUs', 'bboTraceSha256']
       .some(k => pair[0][k] !== pair[1][k])) return gap('input_trace_mismatch');
   }
+  // ReplayDriver hashes frame timestamps and each order/fill timestamp. Final ledger states can coincide.
+  if (results[0].bboTraceSha256 === results[2].bboTraceSha256) return gap('reused_bbo_trace');
+  const traded = r => r.orderCount > 0 || r.fillCount > 0;
+  const firstTraces = new Set(results.slice(0, 2).filter(traded).map(r => r.executionEventsSha256));
+  if (results.slice(2).some(r => traded(r) && firstTraces.has(r.executionEventsSha256))) return gap('reused_execution_trace');
   view.consumed = true;
   if (results.some(r => !r.fillCount || !r.orderCount || replicationUnits(r.positionQty) !== 0n)) return gap('open_or_untraded');
   view.firstNetLiftUsd = replicationLift(results[0], results[1]);

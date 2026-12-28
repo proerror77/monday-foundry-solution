@@ -1,6 +1,6 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
-import { canAttestReplication, canFreezeReplication, replicationMode } from './replication.mjs';
+import { canAttestReplication, canFreezeReplication, replicationBudgetMode, replicationMode } from './replication.mjs';
 import { CEX_REPLAY_FAMILIES, cexReplayActor, parseCexReplayRequest, parseCexReplayResult, replayHash } from './cex-replay.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
@@ -746,7 +746,9 @@ export const replaySplitForRequest = async (objects, p, req, prefetched, request
 export const researchRunRef = requestJson => ({ type: 'ResearchRun', id: 'gov:run:' + sha256HexBoundary(requestJson) });
 export function trialBudget(study) {
   try {
-    const n = JSON.parse(study.budgetCapJson).maxTrials;
+    const budget = JSON.parse(study.budgetCapJson);
+    if (replicationBudgetMode(budget) === 'invalid') return 0;
+    const n = budget.maxTrials;
     return Number.isSafeInteger(n) && n > 0 && n <= 32 ? n : 0;
   } catch {
     return 0;
@@ -1081,6 +1083,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (replicationBudgetMode(parsed) === 'invalid') return false;
     const entries = Object.entries(parsed);
     if (entries.length === 0) return false;
     let hasPositiveNumericCap = false;
@@ -1226,6 +1229,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       if (!isValidStudyBudgetCapJsonGuard(budgetCapJson)) return false;
+      // A blocked Study must never become feedback by removing or relabelling its replication mode.
+      if (budgetCapJson !== undefined && replicationMode(doc.properties) !== replicationMode({ budgetCapJson })) return false;
       if (parentStudyRef !== undefined && parentStudyRef !== null) {
         if (typeof parentStudyRef !== 'string' || !parentStudyRef.trim()) return false;
         if (await hasStudyParentCycleGuard(objects, study.id, parentStudyRef)) return false;

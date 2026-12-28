@@ -6,10 +6,13 @@
 
 ## 事前冻结
 
-1. 从 `ListEligibleResearchDirectives` 选择一条有效教训。其 scope 必须等于数据集家族，记录时间不晚于首期窗口起点。
+1. 从 `ListEligibleResearchDirectives` 选择一条有效教训。其 scope 必须等于数据集家族。教训须在首期课题登记时已知，且记录时间不晚于首期窗口起点。
+   当前回放每期最多 24 小时，结束时间不得晚于 `2026-08-31T00:00:00Z`。找不到教训记录之后的两个合规历史窗口时，不可复验。不得倒填时间。
 2. 创建两个课题。首期为根课题，复验课题用 `parentStudyRef` 指向首期。两者的 `addressedDirectiveRefs` 均须包含这条教训。
-3. 两期固定同一研究范式、假设轴、目标、阈值和预算。设置 `budgetCapJson` 为 `{"maxTrials":2,"replication":"historical"}`。测试时用 `synthetic`。
+3. 两期固定同一研究范式、假设轴和预算。两期均须设置 `targetMetric="paired_net_lift_usd"`、`targetThreshold=0`，合成测试也遵守此规则。
+   创建课题时设置 `budgetCapJson` 为 `{"maxTrials":2,"replication":"historical"}`。测试时用 `synthetic`。创建后不可添加、删除或改换复验模式。
 4. 使用等长、独立冻结的未标记 train 或 inner_dev 切分。复验窗口至少晚于首期结束 24 小时。两期使用不同的行情摘要。沿用现有保护边界。
+   课题和切分的 `knownAt` 使用各自实际登记时间，均不得晚于实验申请。
 5. 按[回放流程](cex-replay.md)取得课题审批。同一发起人在各课题先申请 unguided_control 基线，再申请 guided 变体。两期均只修改同一个参数，保持原值和新值一致。
 6. 四个实验均为 requested 时，发起人执行 `FreezeResearchReplication({run, directiveId, replicationStudyId})`。run 是首期 guided 实验的对象引用。
 7. 复核四份请求、教训和变更理由。独立操作员分别执行 `ApproveResearchRun`。冻结前禁止审批，因此预演也不能抢先计算。
@@ -21,6 +24,7 @@
 
 - `adopted` 表示已冻结并且教训及方案仍通过复核。仅在计划中引用教训不够。
 - `consumed` 要求四份完成回执绑定各自的参数，原始回执摘要互异，每对行情轨迹相同。
+  两期不得复用带时间戳的行情轨迹或订单、成交轨迹。不同期间可以得到相同的期末账本状态。
 - 未成交或期末仍持仓时返回 inconclusive。净增量等于实验组减对照组的 realizedPnlUsd。账本已扣费。
 - 测试数据始终只返回诊断结果。历史数据必须由独立评估员另行核验。评估员不能兼任申请人、审批人、课题负责人或登记的教训作者。
 - 评估员核实真实输入、预算、时间隔离、历史使用记录、请求和原始回执，并验证四个摘要。将独立审计材料存入不可变证据库。
