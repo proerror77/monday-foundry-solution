@@ -4943,7 +4943,7 @@ const REVIEWABLE_TYPES = new Set([
 
 const HTTPS_PUBLIC_URL_RE_GUARD = /^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/i;
 const VENUE_SLUG_RE_GUARD = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const GRANULARITY_RE_GUARD = /^[1-9][0-9]*(?:s|m|h|d|w|mo|y)$/i;
+const GRANULARITY_RE_GUARD = /^(?:[1-9][0-9]*(?:s|m|h|d|w|mo|y)|tick|event|block|fill|trade|l2_delta|l2_snapshot|snapshot)$/i;
 const FORBIDDEN_RAW_DATA_KEYS_GUARD = new Set([
   'rows', 'bars', 'candles', 'ohlcv', 'rawPayload', 'rawBytes', 'parquetBase64',
   'parquetBytes', 'blob', 'klines', 'ticks', 'quotes', 'trades', 'records', 'seriesData',
@@ -15901,6 +15901,68 @@ const queries = {
       if (rejectionReason === 'none') issues.push('rejected_requires_explicit_rejection_reason');
     }
 
+    if (fa && (fa.pitForwardOnly !== undefined || fa.sourceCitationsJson !== undefined || fa.riskCritiqueJson !== undefined)) {
+      if (fa.pitForwardOnly !== true) {
+        issues.push('pit_social_intel_requires_forward_only_flag');
+      }
+      if (typeof fa.sourceCitationsJson !== 'string' || !fa.sourceCitationsJson.trim()) {
+        issues.push('pit_social_intel_missing_or_invalid_citations');
+      } else {
+        let parsedCitations = null;
+        try {
+          parsedCitations = JSON.parse(fa.sourceCitationsJson);
+        } catch {
+          parsedCitations = null;
+        }
+        if (!Array.isArray(parsedCitations) || parsedCitations.length === 0) {
+          issues.push('pit_social_intel_missing_or_invalid_citations');
+        } else {
+          let badCitation = false;
+          let futureLookahead = false;
+          for (const cit of parsedCitations) {
+            if (!cit || typeof cit !== 'object' || Array.isArray(cit)
+              || typeof cit.sourceId !== 'string' || !cit.sourceId.trim()
+              || typeof cit.platform !== 'string' || !cit.platform.trim()
+              || typeof cit.url !== 'string' || !/^https:\/\//i.test(cit.url.trim())) {
+              badCitation = true;
+              continue;
+            }
+            const obsMs = Date.parse(cit.observedAtUtc ?? cit.knownAt ?? '');
+            if (!Number.isFinite(obsMs)) {
+              badCitation = true;
+              continue;
+            }
+            if (obsMs > refMs) futureLookahead = true;
+            if (cit.publishedAtUtc !== undefined && cit.publishedAtUtc !== null) {
+              const pubMs = Date.parse(cit.publishedAtUtc);
+              if (!Number.isFinite(pubMs)) badCitation = true;
+              else if (pubMs > refMs) futureLookahead = true;
+            }
+          }
+          if (badCitation) issues.push('pit_social_intel_missing_or_invalid_citations');
+          if (futureLookahead) issues.push('pit_social_intel_future_citation_lookahead');
+        }
+      }
+      if (typeof fa.riskCritiqueJson !== 'string' || !fa.riskCritiqueJson.trim()) {
+        issues.push('pit_social_intel_missing_or_invalid_risk_critique');
+      } else {
+        let parsedCritique = null;
+        try {
+          parsedCritique = JSON.parse(fa.riskCritiqueJson);
+        } catch {
+          parsedCritique = null;
+        }
+        if (!parsedCritique || typeof parsedCritique !== 'object' || Array.isArray(parsedCritique)
+          || typeof parsedCritique.counterThesis !== 'string' || !parsedCritique.counterThesis.trim()
+          || !Array.isArray(parsedCritique.earlyFalsificationSignals) || parsedCritique.earlyFalsificationSignals.length === 0
+          || typeof parsedCritique.vetoTriggered !== 'boolean') {
+          issues.push('pit_social_intel_missing_or_invalid_risk_critique');
+        } else if (riskState === 'bounded' && parsedCritique.vetoTriggered === true) {
+          issues.push('bounded_blocked_by_red_team_risk_critique_veto');
+        }
+      }
+    }
+
     let recommendedDisposition = 'shadow_candidate';
     if (issues.length > 0) {
       recommendedDisposition = 'reject_validation_gate';
@@ -20887,6 +20949,56 @@ function createEdits({ domainRelations }) {
           costBreakdownDirty = true;
         }
         if (forecastAssessment && typeof forecastAssessment === 'object') {
+          const hasPitIntel = forecastAssessment.pitForwardOnly !== undefined
+            || forecastAssessment.sourceCitationsJson !== undefined
+            || forecastAssessment.riskCritiqueJson !== undefined;
+          if (hasPitIntel) {
+            if (forecastAssessment.pitForwardOnly !== true) {
+              throw new Error('Fail-closed: PIT social intelligence requires pitForwardOnly=true (historical backfill is forbidden)');
+            }
+            if (forecastAssessment.sourceCitationsJson !== undefined) {
+              let parsedCitations;
+              try {
+                parsedCitations = JSON.parse(forecastAssessment.sourceCitationsJson);
+              } catch {
+                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be valid JSON');
+              }
+              if (!Array.isArray(parsedCitations) || parsedCitations.length === 0) {
+                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be a non-empty citation array');
+              }
+              for (const cit of parsedCitations) {
+                if (!cit || typeof cit !== 'object' || Array.isArray(cit)) {
+                  throw new Error('Fail-closed: each source citation must be a plain object');
+                }
+                if (typeof cit.sourceId !== 'string' || !cit.sourceId.trim()
+                  || typeof cit.platform !== 'string' || !cit.platform.trim()
+                  || typeof cit.url !== 'string' || !/^https:\/\//i.test(cit.url.trim())) {
+                  throw new Error('Fail-closed: each source citation requires non-empty sourceId, platform, and https:// url');
+                }
+                const obsIso = cit.observedAtUtc ?? cit.knownAt;
+                if (typeof obsIso !== 'string' || !STRICT_ISO_UTC_RE_EDIT.test(obsIso.trim()) || !Number.isFinite(Date.parse(obsIso.trim()))) {
+                  throw new Error('Fail-closed: each source citation requires valid ISO-8601 UTC observedAtUtc');
+                }
+              }
+            }
+            if (forecastAssessment.riskCritiqueJson !== undefined) {
+              let parsedCritique;
+              try {
+                parsedCritique = JSON.parse(forecastAssessment.riskCritiqueJson);
+              } catch {
+                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson must be valid JSON');
+              }
+              if (!parsedCritique || typeof parsedCritique !== 'object' || Array.isArray(parsedCritique)
+                || typeof parsedCritique.counterThesis !== 'string' || !parsedCritique.counterThesis.trim()
+                || !Array.isArray(parsedCritique.earlyFalsificationSignals) || parsedCritique.earlyFalsificationSignals.length === 0
+                || typeof parsedCritique.vetoTriggered !== 'boolean') {
+                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson requires counterThesis, non-empty earlyFalsificationSignals, and boolean vetoTriggered');
+              }
+              if (parsedCritique.vetoTriggered === true && riskState === 'bounded') {
+                throw new Error('Fail-closed: red-team riskCritique vetoTriggered=true blocks riskState=bounded');
+              }
+            }
+          }
           patch.forecastAssessment = forecastAssessment;
           if (current.properties?.paradigm === 'prediction_parity') {
             if (forecastAssessment.recommendedExecutionTier === 'taker_shock_snipe') {

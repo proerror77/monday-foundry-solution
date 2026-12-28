@@ -1,8 +1,8 @@
 # Monday Architecture: Two-Repo Control/Execution Split & §7.3 Latency-Based Risk Boundary
 
-Monday separates **latency-insensitive research & governance** from **latency-sensitive execution & hard risk** across two independent repositories joined exclusively by four cold, cryptographically verified contracts.
+Monday separates **latency-insensitive research & governance** from **latency-sensitive execution & hard risk** across two independent repositories joined exclusively by five cold, cryptographically verified contracts.
 
-- **`proerror77/monday-foundry-solution`** (this repository): `MondayV2` Ontology `SolutionPackage` installed on unified MDN Foundry (`http://127.0.0.1:4780`, `--org monday --ontology MondayV2`), cold seam contracts (`contracts/`), and the lightweight RSI research pipeline (`research-pipeline/`).
+- **`proerror77/monday-foundry-solution`** (this repository): live **`MondayV3`** Ontology `SolutionPackage` (`solution-v3/`, deployed on GCP `monday-control-plane-gcp` at loopback/Tailscale `:4780`, `--org monday --ontology MondayV3`, per `proerror77/monday` ADR-0008 / ADR-0009; `solution-v2/` retains historical `MondayV2` definitions and tests), cold seam contracts (`contracts/`), and the lightweight RSI research pipeline (`research-pipeline/`).
 - **`proerror77/monday`** (separate repository): pure Rust `rust_hft` execution engine, frozen model inference, in-process millisecond hard risk, and cold seam CLIs (`tools/foundry-seam`).
 
 **Core §7.3 invariant**: Foundry is **never** in the trading hot path. No Ontology action may place or cancel an order, mutate live risk limits, sign transactions or deployment bundles, read raw holdout rows, or directly pause/resume live trading.

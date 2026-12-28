@@ -37,6 +37,8 @@ x-data: &data
   EIGOS_PIPELINE_SNAPSHOT_DIR: /var/lib/monday/snapshots
   EIGOS_COMPONENT_SOURCE_SECRETS_FILE: /run/secrets/source_secrets_bundle
   EIGOS_COMPONENT_SOURCE_SECRETS_KEY_FILE: /run/secrets/source_secrets_key
+  FOUNDRY_DATA_CONNECTION_ALLOW_LOCAL_HTTP: "true"
+  FOUNDRY_DATA_CONNECTION_ALLOWED_PRIVATE_HOSTS: postgres
 
 services:
   postgres:

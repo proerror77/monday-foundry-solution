@@ -396,7 +396,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.11.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.12.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -3150,7 +3150,6 @@ pq.write_table(pa.Table.from_pylist([
 test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated Docker E2E contract proof, hard no-auto-promotion, budget exhaustion, monotonic N_cumulative, PIT asOf, next-step consumer, MAC zero-taint, and official mainline->P3 upgrade restrictedFunctions RBAC enforcement', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
-    MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
     runIsolatedP3FactorFactoryContractProof,
     runOfficialMainlineToP3UpgradeRbacProof,
   } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
@@ -3162,7 +3161,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 mainline (342f5638, MondayV3 3.11.0 with AlphaPilot PR #157) -> P3 in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.12.0) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3170,7 +3169,9 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
       preferGitArchive: false,
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
-    assert.equal(upgradeProof.baselineDefinitionDigest, MAINLINE_PRE_P3_ONTOLOGY_DIGEST);
+    assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.12.0');
+    assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.revokedStalePreUpgradeGrantsCount, 17);
@@ -3244,11 +3245,11 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   }
 });
 
-test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 4f1df458->P4 upgrade', { timeout: 900_000 }, async () => {
+test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official 747af9ed (3.12.0)->P4 upgrade', { timeout: 900_000 }, async () => {
   env.reset({ quiet: true });
   const {
     runIsolatedP4Gate1ContractProof,
-    runOfficialMainline4f1df458ToP4UpgradeProof,
+    runOfficialMainlineToP4UpgradeProof,
   } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
 
   // Solo throwaway Compose stack so at most ONE Compose stack runs at a time inside Docker Desktop's VM.
@@ -3258,17 +3259,21 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     p4Env.reset({ quiet: true });
     await p4Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Official in-place upgrade from origin/main @ 4f1df458 -> P4 HEAD (42/42 restrictedFunctions 403 probes + zero regressions)
-    const upgradeProof = await runOfficialMainline4f1df458ToP4UpgradeProof({
+    // 1. Official in-place upgrade from actual latest origin/main @ 747af9ed (3.12.0) -> P4 HEAD (42/42 restrictedFunctions 403 probes + zero regressions)
+    const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
       env: p4Env,
       project: p4Env.project,
       port: p4Env.port,
       unifiedClient,
     });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_4f1df458_proof.v1');
+    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_747af9ed_312_proof.v1');
+    assert.equal(upgradeProof.baselineCommit, '747af9edc57bfe1b97dd9c373a5473a19992bcf2');
+    assert.equal(upgradeProof.baselineVersion, '3.12.0');
+    assert.equal(upgradeProof.upgradedVersion, '3.12.0');
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
     assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
     assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
+    assert.equal(upgradeProof.polymarket312PreservedVerified, true);
     assert.equal(upgradeProof.zeroRegressionsVerified, true);
 
     // 2. Full synthetic P4 Gate-1 contract proof on isolated live Docker MondayV3

@@ -164,7 +164,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'paradigm', 'opportunityFamily', 'horizonKind', 'legCount',
         'principal', 'estimatedEdgeBps', 'estimatedCostBps', 'netEdgeBps',
-        'costCoverage', 'costBreakdown', 'decayWindow', 'riskProfile',
+        'costCoverage', 'forecastAssessment', 'costBreakdown', 'decayWindow', 'riskProfile',
         'riskState', 'rejectionReason', 'triageNotes', 'atomicRequired', 'isBenchmark',
         'executable', 'detectedAt', 'knownAt', 'sourceSystem', 'evidenceDigest',
       ],
@@ -375,7 +375,8 @@ export function buildV3OperationsSpec() {
       properties: [
         'conclusion', 'evaluatorRole', 'protocolVersion', 'modelArtifactResourceId',
         'restatesReportId', 'restatementBasis', 'reconciliationMethod',
-        'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest', 'knownAt',
+        'metrics', 'costBreakdown', 'predictionMetrics', 'predictionMetricsJson',
+        'sealedEvaluationHash', 'evidenceDigest', 'knownAt',
         'dataClassification', 'markings',
       ],
       links: ['study', 'program', 'promotedPrograms', 'split', 'decisionLogs', 'decisionObservations'],
@@ -888,7 +889,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.11.0',
+    version: '3.12.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

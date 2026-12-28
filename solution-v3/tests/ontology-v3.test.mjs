@@ -42,9 +42,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.11.0 compiles cleanly with 36 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.12.0 compiles cleanly with 36 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.11.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.12.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -96,6 +96,13 @@ test('MondayV3 3.11.0 compiles cleanly with 36 orthogonal business objects (+ Sc
   assert.ok(model.links.has('VenueApiChangeNoticeSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiChangeNotice'));
+  assert.ok(model.objects.has('ResearcherVersion'));
+  assert.ok(model.objects.has('ResearchTrajectory'));
+  assert.ok(model.objects.has('ResearchEfficiency'));
+  assert.ok(model.objects.has('ImprovementDecision'));
+  assert.equal(model.object('ResearcherVersion').bitemporal, true, 'ResearcherVersion must use engine-native bitemporal history');
+  assert.equal(model.object('ResearcherVersion').properties.statusLedgerJson, undefined, 'ResearcherVersion must not embed statusLedgerJson array');
+  assert.equal(model.links.has('ResearcherVersionParent'), false, 'ResearcherVersion.parentVersionRef must stay a scalar history key (zero unbounded fan-out link)');
   assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
 
   // Every typeGroup and objectType has Chinese displayName
@@ -155,7 +162,7 @@ test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in Mon
 
 test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, SharedProperties, Bitemporal, TimeSeries, Derived, Classification)', () => {
   assert.equal(document.valueTypes.length, 12);
-  assert.equal(document.structTypes.length, 18);
+  assert.equal(document.structTypes.length, 19);
   assert.equal(document.sharedProperties.length, 12);
 
   const bitemporal = document.objectTypes.filter((o) => o.bitemporal).map((o) => o.apiName);
@@ -1674,4 +1681,306 @@ test('MondayV3 P4 Canonical Frozen Protocol Spec & Digest: 100% verbatim parity 
   assert.equal(P4_ADOPTION_THRESHOLDS.maxRepeatedFailureRateRatioVsBaseline, 0.5);
   assert.equal(P4_ADOPTION_THRESHOLDS.maxWallClockRatio, 1.1);
   assert.equal(P4_ADOPTION_THRESHOLDS.minValidYieldLiftFallback, undefined, 'Fallback bypass must remain removed');
+});
+
+test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT social intel & Red-Team critique, PredictionMetricsSpec on EvaluationReport, AgentProfile discipline, and event/L2 granularities', async () => {
+  const { queries: queryHandlers, edits: editHandlers, guards: guardHandlers } = await import('../handlers/index.mjs');
+
+  // 1. ForecastAssessmentSpec carries optional backward-compatible PIT social intel & red-team critique fields
+  const faStruct = document.structTypes.find((s) => s.apiName === 'ForecastAssessmentSpec');
+  assert.ok(faStruct, 'ForecastAssessmentSpec must exist');
+  for (const fieldName of ['pitForwardOnly', 'sourceCitationsJson', 'riskCritiqueJson']) {
+    assert.ok(faStruct.fields[fieldName], `ForecastAssessmentSpec must declare ${fieldName}`);
+    assert.equal(faStruct.required.includes(fieldName), false, `${fieldName} must remain optional for backward compatibility`);
+    assert.match(faStruct.renderHints[`label_${fieldName}`], /[\u4e00-\u9fff]/);
+  }
+
+  // 2. PredictionMetricsSpec & EvaluationReport optional predictionMetrics / predictionMetricsJson
+  const pmStruct = document.structTypes.find((s) => s.apiName === 'PredictionMetricsSpec');
+  assert.ok(pmStruct, 'PredictionMetricsSpec must exist');
+  for (const fieldName of [
+    'brierScore', 'marketBrierScore', 'cumulativeBrierAdvantage',
+    'logLoss', 'logLossAdvantage', 'ece',
+    'annualizedExcessReturnBps', 'riskFreeRatePct',
+    'negRiskSimplexDrift', 'makerQueueSensitivityBps', 'sampleCount',
+  ]) {
+    assert.ok(pmStruct.fields[fieldName], `PredictionMetricsSpec must declare ${fieldName}`);
+    assert.match(pmStruct.renderHints[`label_${fieldName}`], /[\u4e00-\u9fff]/);
+  }
+  const evalObj = model.object('EvaluationReport');
+  assert.ok(evalObj.properties.predictionMetrics, 'EvaluationReport must expose optional predictionMetrics struct');
+  assert.equal(evalObj.properties.predictionMetrics.required, false);
+  assert.ok(evalObj.properties.predictionMetricsJson, 'EvaluationReport must expose optional predictionMetricsJson');
+  assert.equal(evalObj.properties.predictionMetricsJson.required, false);
+
+  // 3. AgentProfile instructions cover Polymarket data sources, calibration/NegRisk/Maker discipline, and PIT social intel rules
+  const mktAgent = document.agentProfiles.find((p) => p.apiName === 'MarketIntelligenceAgent');
+  const resAgent = document.agentProfiles.find((p) => p.apiName === 'ResearchAgent');
+  const evalAgent = document.agentProfiles.find((p) => p.apiName === 'IndependentEvaluatorAgent');
+  const mktInstrText = mktAgent.instructions.map((i) => i.text).join('\n');
+  const resInstrText = resAgent.instructions.map((i) => i.text).join('\n');
+  const evalInstrText = evalAgent.instructions.map((i) => i.text).join('\n');
+  assert.match(mktInstrText, /pitForwardOnly=true/);
+  assert.match(mktInstrText, /sourceCitationsJson/);
+  assert.match(mktInstrText, /riskCritiqueJson/);
+  assert.match(mktInstrText, /Intrade/);
+  assert.match(mktInstrText, /NegRisk/);
+  assert.match(resInstrText, /sii-polymarket-data/);
+  assert.match(resInstrText, /pmxt-telonex-l2/);
+  assert.match(resInstrText, /Brier Advantage/);
+  assert.match(resInstrText, /NegRisk/);
+  assert.match(resInstrText, /Intrade/);
+  assert.match(resInstrText, /pitForwardOnly=true/);
+  assert.match(evalInstrText, /sii-polymarket-data/);
+  assert.match(evalInstrText, /pmxt-telonex-l2/);
+  assert.match(evalInstrText, /EvaluationReport\.predictionMetrics/);
+  assert.match(evalInstrText, /Intrade/);
+
+  // 4. RecordOpportunityTriage & ValidatePredictionOpportunityTriage enforce PIT forward-only social intel & Red-Team veto fail-closed
+  const asOf = '2026-12-27T12:00:00.000Z';
+  const validCitationsJson = JSON.stringify([
+    {
+      sourceId: 'src:social:reddit:1',
+      platform: 'reddit',
+      url: 'https://www.reddit.com/r/polymarket/comments/abc123',
+      publishedAtUtc: '2026-12-27T11:30:00.000Z',
+      observedAtUtc: '2026-12-27T11:55:00.000Z',
+      engagementMetric: 142,
+      excerptDigest: 'a'.repeat(64),
+    },
+  ]);
+  const cleanCritiqueJson = JSON.stringify({
+    counterThesis: 'Late ballot batch could swing undecided counties against consensus',
+    earlyFalsificationSignals: ['Kalshi anchor drops below 0.55', 'Spread widens above 400bps'],
+    adverseSelectionRisk: 'medium',
+    liquidityTrapRisk: 'low',
+    vetoTriggered: false,
+  });
+  const vetoCritiqueJson = JSON.stringify({
+    counterThesis: 'Unverified single-source rumor contradicts official docket schedule',
+    earlyFalsificationSignals: ['Primary court docket remains unscheduled'],
+    adverseSelectionRisk: 'high',
+    liquidityTrapRisk: 'high',
+    vetoTriggered: true,
+  });
+
+  const makePitStore = () => {
+    const store = new Map([
+      ['ExecutionVenue:src:market:polymarket', { ref: { type: 'ExecutionVenue', id: 'src:market:polymarket' }, revision: 1, properties: { venueId: 'src:market:polymarket', venueCode: 'polymarket', status: 'active' } }],
+      ['Underlying:src:underlying:pm:event1', { ref: { type: 'Underlying', id: 'src:underlying:pm:event1' }, revision: 1, properties: { underlyingId: 'src:underlying:pm:event1', symbol: 'PM-EVENT1', kind: 'world_event', assetClass: 'prediction_market' } }],
+      ['Instrument:src:inst:pm:event1:yes', { ref: { type: 'Instrument', id: 'src:inst:pm:event1:yes' }, revision: 1, properties: { instrumentId: 'src:inst:pm:event1:yes', underlyingRef: 'src:underlying:pm:event1', productKind: 'prediction_outcome', status: 'trading', predictionSpec: { eventId: 'event1', marketId: 'm1', outcomeId: 'YES', ruleBasisRiskLevel: 'low', resolutionState: 'open' } } }],
+      ['Market:src:mkt:poly:event1:yes', { ref: { type: 'Market', id: 'src:mkt:poly:event1:yes' }, revision: 1, properties: { marketId: 'src:mkt:poly:event1:yes', venueRef: 'src:market:polymarket', instrumentRef: 'src:inst:pm:event1:yes', status: 'trading' } }],
+      ['MarketRegime:src:reg:poly:event1', { ref: { type: 'MarketRegime', id: 'src:reg:poly:event1' }, revision: 1, properties: { regimeId: 'src:reg:poly:event1', marketRef: 'src:mkt:poly:event1:yes', regimeState: 'normal', eventAt: '2026-12-27T11:59:00.000Z', knownAt: '2026-12-27T11:59:05.000Z' } }],
+      ['Opportunity:src:opp:pm:pit1', {
+        ref: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+        revision: 1,
+        properties: {
+          opportunityId: 'src:opp:pm:pit1',
+          paradigm: 'prediction_parity',
+          opportunityFamily: 'market_making',
+          horizonKind: 'multi_day',
+          estimatedEdgeBps: 240,
+          estimatedCostBps: 20,
+          costCoverage: 'complete',
+          costBreakdown: { totalCostBps: 20, coverage: 'complete' },
+          riskState: 'rejected',
+          rejectionReason: 'no_gross_edge',
+          executable: false,
+        },
+      }],
+      ['OpportunityLeg:src:leg:pm:pit1:0', { ref: { type: 'OpportunityLeg', id: 'src:leg:pm:pit1:0' }, revision: 1, properties: { legId: 'src:leg:pm:pit1:0', opportunityRef: 'src:opp:pm:pit1', marketRef: 'src:mkt:poly:event1:yes', legIndex: 0, side: 'buy' } }],
+    ]);
+    const objects = {
+      async read(ref) {
+        const hit = store.get(`${ref.type}:${ref.id}`);
+        if (!hit) throw new Error(`Not found: ${ref.type}:${ref.id}`);
+        return hit;
+      },
+      async query({ type }) {
+        return { items: [...store.entries()].filter(([k]) => k.startsWith(`${type}:`)).map(([, v]) => v) };
+      },
+      async follow(ref, linkName) {
+        if (ref.type === 'Opportunity' && linkName === 'legs') return [store.get('OpportunityLeg:src:leg:pm:pit1:0')];
+        return [];
+      },
+      async edit(ref, _rev, patch) {
+        const cur = store.get(`${ref.type}:${ref.id}`);
+        cur.revision += 1;
+        cur.properties = { ...cur.properties, ...patch };
+      },
+    };
+    return { store, objects };
+  };
+
+  const baseFa = {
+    domainArchetype: 'catalyst_actor',
+    modelId: 'monday.polymarket_pit_social_intel.v1',
+    marketAnchorProb: 0.58,
+    posteriorProb: 0.64,
+    uncertaintyProb: 0.05,
+    posteriorShiftBps: 600,
+    windowRegime: 'quiescent_safe',
+    invalidationShockVeto: false,
+    recommendedExecutionTier: 'maker_zero_fee_bid',
+    causalSummary: 'Multi-source active-market PIT social shift aligned with zero-fee maker bid',
+    pitForwardOnly: true,
+    sourceCitationsJson: validCitationsJson,
+    riskCritiqueJson: cleanCritiqueJson,
+    assessedAt: '2026-12-27T11:58:00.000Z',
+  };
+
+  // Valid forward-only PIT social intel passes RecordOpportunityTriage + ValidatePredictionOpportunityTriage with executable=false
+  const gOk = makePitStore();
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: baseFa,
+  }, { edit: (_ref, fn) => fn(gOk.objects) });
+  assert.equal(gOk.store.get('Opportunity:src:opp:pm:pit1').properties.executable, false);
+  const vOk = await queryHandlers.ValidatePredictionOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+    asOf,
+  }, { objects: gOk.objects });
+  assert.equal(vOk.valid, true, JSON.stringify(vOk.issues));
+  assert.equal(vOk.executable, false);
+
+  // Reject pitForwardOnly=false (historical backfill attempt) in RecordOpportunityTriage
+  const gBackfill = makePitStore();
+  await assert.rejects(
+    editHandlers.RecordOpportunityTriage({
+      opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+      riskState: 'bounded',
+      rejectionReason: 'none',
+      forecastAssessment: { ...baseFa, pitForwardOnly: false },
+    }, { edit: (_ref, fn) => fn(gBackfill.objects) }),
+    /pitForwardOnly=true/,
+  );
+
+  // Reject vetoTriggered=true with riskState=bounded in RecordOpportunityTriage, but allow recording as rejected
+  const gVeto = makePitStore();
+  await assert.rejects(
+    editHandlers.RecordOpportunityTriage({
+      opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+      riskState: 'bounded',
+      rejectionReason: 'none',
+      forecastAssessment: { ...baseFa, riskCritiqueJson: vetoCritiqueJson },
+    }, { edit: (_ref, fn) => fn(gVeto.objects) }),
+    /vetoTriggered=true blocks riskState=bounded/,
+  );
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+    riskState: 'rejected',
+    rejectionReason: 'rule_basis_mismatch',
+    forecastAssessment: { ...baseFa, invalidationShockVeto: true, recommendedExecutionTier: 'blocked_by_gate', riskCritiqueJson: vetoCritiqueJson },
+  }, { edit: (_ref, fn) => fn(gVeto.objects) });
+  const vVetoRejected = await queryHandlers.ValidatePredictionOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+    asOf,
+  }, { objects: gVeto.objects });
+  assert.equal(vVetoRejected.valid, true, JSON.stringify(vVetoRejected.issues));
+
+  // ValidatePredictionOpportunityTriage blocks future citation lookahead and missing critique
+  const gFuture = makePitStore();
+  gFuture.store.get('Opportunity:src:opp:pm:pit1').properties.riskState = 'bounded';
+  gFuture.store.get('Opportunity:src:opp:pm:pit1').properties.rejectionReason = 'none';
+  gFuture.store.get('Opportunity:src:opp:pm:pit1').properties.forecastAssessment = {
+    ...baseFa,
+    sourceCitationsJson: JSON.stringify([
+      {
+        sourceId: 'src:social:future:1',
+        platform: 'x',
+        url: 'https://x.com/status/123',
+        publishedAtUtc: '2026-12-27T12:15:00.000Z',
+        observedAtUtc: '2026-12-27T12:16:00.000Z',
+        excerptDigest: 'b'.repeat(64),
+      },
+    ]),
+  };
+  const vFuture = await queryHandlers.ValidatePredictionOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' },
+    asOf,
+  }, { objects: gFuture.objects });
+  assert.equal(vFuture.valid, false);
+  assert.ok(vFuture.issues.includes('pit_social_intel_future_citation_lookahead'));
+
+  // 5. CanRegisterHistoricalDataSource accepts canonical event/L2 granularities (tick, event, l2_delta) and rejects bogus ones
+  const baseHistInput = {
+    sourceId: 'gov:hist-src:pm-gran-test',
+    title: 'Polymarket L2 Test Source',
+    sourceSlug: 'pmxt-telonex-l2',
+    providerName: 'PMXT / Telonex',
+    status: 'active',
+    indexUrl: 'https://data.pmxt.dev/index.json',
+    indexSha256: 'c'.repeat(64),
+    changelogRevision: '2026-12-27',
+    datasetFamily: 'monday.polymarket_l2_book.v1',
+    supportedVenues: ['polymarket'],
+    excludedVenues: ['bybit'],
+    supportedGranularities: ['l2_delta', 'tick', 'event'],
+    supportedSeriesJson: JSON.stringify([
+      {
+        seriesPath: 'l2/polymarket/book_deltas',
+        seriesKind: 'l2_book',
+        venue: 'polymarket',
+        marketKind: 'PREDICTION_CLOB',
+        quote: 'USDC',
+        granularity: 'l2_delta',
+        partitionUnit: 'month',
+        periods: ['2026-07'],
+        urlTemplate: 'https://data.pmxt.dev/l2/polymarket/book_deltas/{period}.parquet',
+        columns: ['ts_ms', 'market_id', 'side', 'price', 'size'],
+        physicalUnits: {
+          ts_ms: 'utc_epoch_ms',
+          market_id: 'polymarket_condition_id',
+          side: 'bid_or_ask',
+          price: 'probability_0_to_1',
+          size: 'shares_usdc_notional',
+        },
+        coverageStartUtc: '2025-01-01T00:00:00.000Z',
+        coverageEndUtc: '2026-12-20T00:00:00.000Z',
+        syncedUntilUtc: '2026-12-20T00:00:00.000Z',
+      },
+    ]),
+    partitioningSpecJson: JSON.stringify({
+      partitionedUrlTemplate: 'https://data.pmxt.dev/{seriesPath}/{period}.parquet',
+      forbidMixedProtectedBundle: true,
+      crossMarketSubstitutionAllowed: false,
+      minPurgeGapSeconds: 86400,
+    }),
+    coverageStartUtc: '2025-01-01T00:00:00.000Z',
+    coverageEndUtc: '2026-12-20T00:00:00.000Z',
+    upstreamUpdatedAt: '2026-12-24T00:00:00.000Z',
+    licenseSpdx: 'MIT',
+    attributionTerms: 'Vendor catalog schema only; zero LGPL code imported.',
+    knownIssuesJson: JSON.stringify([
+      {
+        issueId: 'UPSTREAM-LGPL-CODE-EXCLUDED',
+        scope: 'global',
+        severity: 'high',
+        summary: 'Data schema catalog only; zero LGPL-3.0 runtime code imported.',
+        caveatRule: 'Consume Parquet layouts via clean-room Python/Rust readers only.',
+      },
+    ]),
+    createdAt: '2026-12-27T00:00:00.000Z',
+    knownAt: '2026-12-27T00:00:00.000Z',
+    sourceSystem: 'monday-polymarket-catalog-sync',
+  };
+  const emptyObjects = {
+    async read() { throw new Error('not found'); },
+    async query() { return { items: [] }; },
+  };
+  assert.equal(
+    await guardHandlers.CanRegisterHistoricalDataSource(baseHistInput, { objects: emptyObjects, principal: { role: 'operator' } }),
+    true,
+    'CanRegisterHistoricalDataSource must accept canonical Polymarket event/L2 granularities',
+  );
+  assert.equal(
+    await guardHandlers.CanRegisterHistoricalDataSource(
+      { ...baseHistInput, supportedGranularities: ['invalid_granularity_xyz'] },
+      { objects: emptyObjects, principal: { role: 'operator' } },
+    ),
+    false,
+    'CanRegisterHistoricalDataSource must still reject unknown granularities',
+  );
 });
