@@ -2563,7 +2563,173 @@ export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRe
   return null;
 }
 
+// --- r28-factor-ast.mjs ---
+// The R28 producer and FactorVersion guard must use the same executable formulas.
+function clipFactorAst(expr, loStr, hiStr) {
+  const hiConst = { Terminal: { Constant: String(hiStr) } };
+  const loConst = { Terminal: { Constant: String(loStr) } };
+  const upperClipped = {
+    Call: {
+      operator: 'IfElse',
+      args: [
+        { Call: { operator: 'GreaterThan', args: [expr, hiConst] } },
+        hiConst,
+        expr,
+      ],
+    },
+  };
+  return {
+    Call: {
+      operator: 'IfElse',
+      args: [
+        { Call: { operator: 'LessThan', args: [upperClipped, loConst] } },
+        loConst,
+        upperClipped,
+      ],
+    },
+  };
+}
+
+const R28_RET_CLIP_BPS = {
+  1: 1000,
+  4: 1500,
+  12: 2000,
+  24: 2500,
+  72: 3500,
+  168: 5000,
+};
+
+const R28_OI_CLIP_BPS = {
+  4: 1500,
+  24: 2500,
+  72: 3500,
+};
+
+/**
+ * Builds canonical Rust `FactorAst` (`Terminal`/`Call`) for ALL 15 Rust-DSL-compatible R28 raw factors,
+ * including exact clipping via `IfElse`/`GreaterThan`/`LessThan`.
+ */
+function buildRustFactorAstForR28Slug(canonicalSlug) {
+  const logRetMatch = /^r28_ret_(\d+)h$/.exec(canonicalSlug);
+  if (logRetMatch) {
+    const lag = Number(logRetMatch[1]);
+    const clip = R28_RET_CLIP_BPS[lag];
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Constant: '10000' } },
+          {
+            Call: {
+              operator: 'Delta',
+              args: [
+                { Call: { operator: 'Log', args: [{ Terminal: { Field: 'close' } }] } },
+                { Terminal: { Constant: String(lag) } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    return clip ? clipFactorAst(rawExpr, -clip, clip) : rawExpr;
+  }
+  const oiRetMatch = /^r28_oi_ret_(\d+)h$/.exec(canonicalSlug);
+  if (oiRetMatch) {
+    const lag = Number(oiRetMatch[1]);
+    const clip = R28_OI_CLIP_BPS[lag];
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Constant: '10000' } },
+          {
+            Call: {
+              operator: 'Delta',
+              args: [
+                { Call: { operator: 'Log', args: [{ Terminal: { Field: 'open_interest' } }] } },
+                { Terminal: { Constant: String(lag) } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    return clip ? clipFactorAst(rawExpr, -clip, clip) : rawExpr;
+  }
+  if (canonicalSlug === 'r28_fund_last_bps') {
+    const rawExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'funding_last' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    };
+    return clipFactorAst(rawExpr, -50, 50);
+  }
+  if (canonicalSlug === 'r28_fund_cum_24h' || canonicalSlug === 'r28_fund_cum_72h') {
+    const win = canonicalSlug === 'r28_fund_cum_24h' ? 24 : 72;
+    const clip = win === 24 ? 150 : 400;
+    const fbBps = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'funding_bar' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    };
+    const sumExpr = {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Call: { operator: 'Mean', args: [fbBps, { Terminal: { Constant: String(win) } }] } },
+          { Terminal: { Constant: String(win) } },
+        ],
+      },
+    };
+    return clipFactorAst(sumExpr, -clip, clip);
+  }
+  const premBpsClipped = clipFactorAst(
+    {
+      Call: {
+        operator: 'Mul',
+        args: [
+          { Terminal: { Field: 'premium' } },
+          { Terminal: { Constant: '10000' } },
+        ],
+      },
+    },
+    -150,
+    150,
+  );
+  if (canonicalSlug === 'r28_prem_bps') {
+    return premBpsClipped;
+  }
+  if (canonicalSlug === 'r28_prem_ma_24h') {
+    return {
+      Call: {
+        operator: 'Mean',
+        args: [premBpsClipped, { Terminal: { Constant: '24' } }],
+      },
+    };
+  }
+  if (canonicalSlug === 'r28_prem_diff_24h') {
+    return {
+      Call: {
+        operator: 'Sub',
+        args: [
+          premBpsClipped,
+          { Call: { operator: 'Mean', args: [premBpsClipped, { Terminal: { Constant: '24' } }] } },
+        ],
+      },
+    };
+  }
+  return null;
+}
 // --- factor-assets-validator.mjs ---
+const r28ProductionProfile = {"columns":{"close":"quote_per_base","close[BTCUSDT]":"quote_per_base","high":"quote_per_base","low":"quote_per_base","turnover":"quote","open_interest":"base","funding_bar":"ratio","funding_last":"ratio","premium":"ratio"},"contract":{"schema":"monday.feature_production.v1","eventClock":"bar_open_utc","nullPolicy":"zero_nonfinite_raw_before_normalization","outputPrecision":"float32","outputUnit":"z_score","label":{"inputs":["close","funding_bar"],"method":"cross_sectional_demean_clipped_total_return_2000bps","execution":"close_to_close","costBasis":"funding_only_before_fees_and_slippage","unit":"bps"}}};
 // Pure, zero-import JavaScript validators and deterministic RFC-4634 SHA-256 digest helpers
 // for MondayV3 P2 Factor Assets & Lineage (`Factor`, `FactorVersion`, cross-model consumption).
 //
@@ -2573,6 +2739,8 @@ export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRe
 //   - Reference-digest-only storage (`矩阵和模型仅存引用摘要`): rejects raw numeric matrices, serialized
 //     model weights, base64 tensors, or oversized inline blobs.
 //   - Deterministic canonical JSON SHA-256 digests (`canonicalDefinitionDigest`, `immutabilityDigest`).
+
+
 
 
 const FACTOR_CATEGORIES = new Set([
@@ -3076,6 +3244,117 @@ function validateFactorHorizonMappingJson(raw) {
     }
   }
   return { ok: true, code: 'ok', error: null, value: obj };
+}
+
+// Keep the declaration inside the canonical horizon mapping so formula, implementation,
+// label, input columns and clocks share the same immutable, cross-language identity.
+function r28ProductionContract(names, transform) {
+  return {
+    ...r28ProductionProfile.contract,
+    inputs: names.map(name => ({ name, dtype: 'float64', unit: r28ProductionProfile.columns[name] })),
+    availability: transform.sourceShardMaxAvailableAtUtc ? 'bar_close' : 'unknown',
+  };
+}
+
+function validProductionContract(mapping, transform, definition, datasetFamily, knownAt) {
+  const c = mapping.productionContract;
+  const exact = (o, keys) => isPlainObjectFactor(o) && Object.keys(o).length === keys.length
+    && keys.every(k => Object.hasOwn(o, k));
+  const equal = (a, b) => canonicalJsonBoundary(a) === canonicalJsonBoundary(b);
+  const token = s => typeof s === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(s);
+  const column = s => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}(?:\[[A-Z0-9]{1,32}\])?$/.test(s);
+  const precision = s => ['float32', 'float64'].includes(s);
+  const keys = ['schema', 'inputs', 'eventClock', 'availability', 'nullPolicy', 'outputPrecision', 'outputUnit', 'label'];
+  if (c?.parityEvidence !== undefined) keys.push('parityEvidence');
+  if (!exact(c, keys) || c.schema !== 'monday.feature_production.v1'
+      || c.eventClock !== 'bar_open_utc' || !['unknown', 'bar_close'].includes(c.availability)
+      || !token(c.nullPolicy) || !precision(c.outputPrecision) || !token(c.outputUnit)
+      || !Array.isArray(c.inputs) || !c.inputs.length || c.inputs.length > 32
+      || !c.inputs.every(i => exact(i, ['name', 'dtype', 'unit']) && column(i.name) && precision(i.dtype) && token(i.unit))
+      || new Set(c.inputs.map(i => i.name)).size !== c.inputs.length
+      || !Array.isArray(definition.inputs) || !equal(c.inputs.map(i => i.name), definition.inputs)
+      || !exact(c.label, ['inputs', 'method', 'execution', 'costBasis', 'unit'])
+      || ![c.label.method, c.label.execution, c.label.costBasis, c.label.unit].every(token)
+      || !Array.isArray(c.label.inputs) || !c.label.inputs.length || c.label.inputs.length > 32
+      || !c.label.inputs.every(column) || !Number.isFinite(mapping.purgeGapHours)
+      || new Set(mapping.targetHorizons).size !== mapping.targetHorizons.length
+      || ![mapping.lookbackHours].flat().includes(definition.lookbackHours)
+      || !Number.isFinite(definition.lookbackHours)) return false;
+  // An attached comparison is a reference only. The producer cannot certify parity.
+  if (Object.hasOwn(c, 'parityEvidence') && (!exact(c.parityEvidence, ['rustBuildSha256', 'comparisonSha256'])
+      || !Object.values(c.parityEvidence).every(v => typeof v === 'string' && FACTOR_SHA256_RE.test(v)))) return false;
+  if (datasetFamily === R28_DATASET_FAMILY_CONTRACT) {
+    const { parityEvidence, ...profile } = c;
+    if (mapping.barInterval !== '1h' || !equal(mapping.targetHorizons, ['4h', '12h', '24h'])
+        || !equal(profile, r28ProductionContract(definition.inputs, transform))) return false;
+  }
+  const { sourceShardMaxOpenUtc: opened, sourceShardMaxAvailableAtUtc: available } = transform;
+  if (c.availability === 'unknown') return opened === undefined && available === undefined;
+  const utc = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(s)
+    && Number.isFinite(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === (s.includes('.') ? s : s.replace('Z', '.000Z'));
+  return utc(opened) && utc(available) && Date.parse(available) <= Date.parse(knownAt)
+    && Date.parse(available) - Date.parse(opened) === parseHorizonHoursToken(mapping.barInterval) * 3600000
+    && typeof transform.sourceShardSha256 === 'string' && FACTOR_SHA256_RE.test(transform.sourceShardSha256);
+}
+
+function factorProductionFields(mapping) {
+  const c = mapping.productionContract;
+  return {
+    productionSchema: c.schema,
+    eventClock: c.eventClock,
+    nullPolicy: c.nullPolicy,
+    inputColumns: c.inputs.map(i => i.name),
+    availabilityBasis: c.availability,
+    outputPrecision: c.outputPrecision,
+    labelHorizons: mapping.targetHorizons,
+    labelCostBasis: c.label.costBasis,
+    labelExecution: c.label.execution,
+    purgeGapHours: mapping.purgeGapHours,
+    ...(c.parityEvidence ? { parityEvidenceDigest: c.parityEvidence.comparisonSha256 } : {}),
+  };
+}
+
+function factorExpressionMatches(definition, mapping, family, slug, kind, expression) {
+  if (!expression) return false;
+  const expected = family === R28_DATASET_FAMILY_CONTRACT ? buildRustFactorAstForR28Slug(slug) : null;
+  if (expected && (kind !== 'rust_factor_ast'
+      || canonicalJsonBoundary(expression) !== canonicalJsonBoundary(expected))) return false;
+  if (kind === 'python_panel_transform') {
+    if (JSON.stringify(expression.inputs) !== JSON.stringify(definition.inputs)) return false;
+    if (expression.lookbackHours !== undefined) {
+      const windows = [expression.lookbackHours].flat();
+      return expression.descriptorKind === kind && typeof expression.operator === 'string'
+        && windows.every(w => Number.isFinite(w) && w > 0) && Math.max(...windows) === definition.lookbackHours;
+    }
+    return expression.kind === kind && expression.variable === definition.variable
+      && expression.formula === definition.formula;
+  }
+  // Syntax, arity and depth have already passed validateFactorAst. Derive the
+  // source set and longest rolling dependency path from the actual expression.
+  const fields = new Set();
+  function history(node) {
+    if (node.Terminal) {
+      if (node.Terminal.Field) fields.add(node.Terminal.Field);
+      return 0;
+    }
+    const { operator, args } = node.Call;
+    if (['Delta', 'Mean', 'ZScore', 'Std'].includes(operator)) {
+      const raw = args[1]?.Terminal?.Constant;
+      if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || Number(raw) > 10000) return NaN;
+      return history(args[0]) + Number(raw);
+    }
+    return Math.max(...args.map(history));
+  }
+  const hours = Math.max(1, history(expression)) * parseHorizonHoursToken(mapping.barInterval);
+  return hours === definition.lookbackHours && fields.size === definition.inputs.length
+    && definition.inputs.every(name => fields.has(name));
+}
+
+function validateFactorProduction(mapping, transform, factor, family, knownAt, paramsDigest, kind, expression) {
+  const definition = validateFactorDefinitionSpecJson(factor.definitionSpecJson);
+  return definition.ok && validProductionContract(mapping, transform, definition.value, family, knownAt)
+    && factorExpressionMatches(definition.value, mapping, family, factor.canonicalSlug, kind, expression)
+    && paramsDigest === sha256HexBoundary(canonicalJsonBoundary({ transformConfig: transform, horizonMapping: mapping }));
 }
 
 function computeCanonicalFactorDefinitionDigest({ family, factorCategory, definitionSpec }) {
@@ -3889,6 +4168,32 @@ function hasRestrictedMarkingGuard(props) {
   const marks = Array.isArray(props?.markings) ? props.markings : [];
   const comps = Array.isArray(props?.dataClassification?.compartments) ? props.dataClassification.compartments : [];
   return marks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m)) || comps.some((c) => RESTRICTED_MARKINGS_GUARD.has(c));
+}
+
+// Recheck the version's source even when evaluation uses a different permitted split.
+// New protected windows apply equally to reads and all subsequent claims.
+function factorWindowsAllowed(version, splits, studies, boundary, reportSplitId) {
+  if (!boundary?.ok || !version.splitRef || !version.datasetFamily) return false;
+  let hours = version.purgeGapHours;
+  if (version.horizonMappingJson) {
+    const mapping = validateFactorHorizonMappingJson(version.horizonMappingJson);
+    if (!mapping.ok || (version.productionSchema && hours !== mapping.value.purgeGapHours)) return false;
+    hours = mapping.value.purgeGapHours ?? 0;
+  }
+  if (!Number.isFinite(hours) || hours < 0 || (version.productionSchema && !hours)) return false;
+  for (const id of new Set([version.splitRef, reportSplitId ?? version.splitRef])) {
+    const p = splits.find(row => (row.ref?.id ?? row.properties?.splitId) === id)?.properties;
+    if (!p || p.datasetFamily !== version.datasetFamily || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role)
+        || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(id)
+        || boundary.restrictedRefDigests.has(sha256HexBoundary(id))
+        || (version.studyRef && p.studyRef && version.studyRef !== p.studyRef)
+        || splitWindowViolatesHoldoutGuard(p.rangeFrom, p.rangeTo, version.datasetFamily, splits, studies, {
+          purgeGapSeconds: Math.max(DEFAULT_PURGE_GAP_SECONDS_GUARD, hours * 3600),
+          excludeSplitId: id,
+          dynamicProtectedWindows: boundary.windows,
+        })) return false;
+  }
+  return true;
 }
 
 function splitWindowViolatesHoldoutGuard(
@@ -6257,6 +6562,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
+    if (!validateFactorProduction(horizonVerdict.value, transformVerdict.value,
+      factorDoc.properties, effFamily, knownAt, paramsDigest.trim().toLowerCase(), expressionKind, exprVerdict.value)) return false;
 
     const knownMs = Date.parse(knownAt.trim());
     const normKnownAt = new Date(knownMs).toISOString();
@@ -6282,6 +6589,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
 
     const splitEndMs = Date.parse(spProps.rangeTo ?? '');
     if (!Number.isFinite(splitEndMs) || knownMs < splitEndMs) return false;
+    if (Date.parse(transformVerdict.value.sourceShardMaxAvailableAtUtc) > splitEndMs) return false;
 
     const studyById = new Map();
     const studyFamilyById = new Map();
@@ -6314,14 +6622,9 @@ function createGuards({ machineryTransitions = {} } = {}) {
       || textReferencesRestrictedDigest(fvLeakBlob, boundaryRestrictedDigests))) {
       return false;
     }
-    if (splitWindowViolatesHoldoutGuard(spProps.rangeFrom, spProps.rangeTo, effFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-      excludeSplitId: splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed({
+      splitRef: splitRef.trim(), studyRef: effStudyRef, datasetFamily: effFamily, purgeGapHours: horizonVerdict.value.purgeGapHours,
+    }, allSplits, studyFamilyById, boundaryRes)) return false;
 
     const normExprJson = exprVerdict.value === null ? null : canonicalizeJsonStringFactor(exprVerdict.value);
     const normTransformJson = canonicalizeJsonStringFactor(transformVerdict.value);
@@ -6428,9 +6731,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!consumedFeatureNames.every((f) => typeof f === 'string' && f.trim().length > 0 && f.length <= 200)) return false;
     }
 
-    const [fvDoc, allSplits] = await Promise.all([
+    const [fvDoc, allSplits, allStudies] = await Promise.all([
       tryReadGuard(objects, factorVersion),
       queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+      queryAllGuard(objects, { type: 'Study' }),
     ]);
     if (!fvDoc) return false;
     const vp = fvDoc.properties ?? {};
@@ -6442,7 +6746,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
       hasCorruptedProjection: hasCorruptedBoundaryProjection,
     } = collectVerifiedBoundaryRestrictedDigests(allSplits);
     if (hasCorruptedBoundaryProjection) return false;
-    if (!resolveDatasetBoundaryProjection(effFamily, allSplits).ok) return false;
+    const studyFamilyById = new Map(allStudies.map(st => [st.ref?.id ?? st.properties?.studyId, st.properties?.datasetFamily]));
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, resolveDatasetBoundaryProjection(effFamily, allSplits))) return false;
 
     const consumeLeakBlob = [consumerId, modelFamily, armName, artifactUri]
       .filter((s) => typeof s === 'string' && s.trim().length > 0)
@@ -6621,14 +6926,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const sid = st.ref?.id ?? st.properties?.studyId;
       if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
     }
-    if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, allSplits, studyFamilyById, {
-      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-      excludeSplitId: ep.splitRef.trim(),
-      checkContaminated: true,
-      dynamicProtectedWindows: boundaryRes.windows,
-    })) {
-      return false;
-    }
+    if (!factorWindowsAllowed(vp, allSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
 
     if (failureDirective) {
       const unmarkedDirs = await queryAllGuard(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
@@ -7193,14 +7491,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, vp.datasetFamily, unmarkedSplits, studyFamilyById, {
-        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-        excludeSplitId: ep.splitRef.trim(),
-        checkContaminated: true,
-        dynamicProtectedWindows: boundaryRes.windows,
-      })) {
-        return false;
-      }
+      if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, boundaryRes, ep.splitRef.trim())) return false;
     }
 
     if (failureDirective?.id) {
@@ -10061,7 +10352,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedSplitCount += 1;
       continue;
     }
-    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo });
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo, boundary: famBoundary });
   }
 
   const permittedDirectiveById = new Map();
@@ -10205,6 +10496,10 @@ async function collectPitPermittedFactorLineagePoolQuery(
       containmentAudit.excludedVersionCount += 1;
       continue;
     }
+    if (!factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary)) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
     if (vp.studyRef && !permittedStudyById.has(vp.studyRef)) {
       containmentAudit.excludedVersionCount += 1;
       continue;
@@ -10234,7 +10529,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
           continue;
         }
         const repDoc = permittedReportById.get(ev.reportId);
-        if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
+        if (!repDoc || !permittedSplitById.has(ev.splitRef)
+            || !factorWindowsAllowed(vp, unmarkedSplits, studyFamilyById, splitMeta.boundary, ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
         }
@@ -10409,6 +10705,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
       || String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
       || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
 
+    const horizonMapping = safeParseJsonFactorQuery(vp.horizonMappingJson, null);
+    const productionContract = vp.productionSchema ? horizonMapping?.productionContract : null;
     parent.versions.push({
       factorVersionId: vid,
       factorRef: vp.factorRef,
@@ -10419,7 +10717,9 @@ async function collectPitPermittedFactorLineagePoolQuery(
       expressionKind: vp.expressionKind,
       expressionAst: vp.expressionAstJson ? safeParseJsonFactorQuery(vp.expressionAstJson, null) : null,
       transformConfig: safeParseJsonFactorQuery(vp.transformConfigJson, null),
-      horizonMapping: safeParseJsonFactorQuery(vp.horizonMappingJson, null),
+      horizonMapping,
+      productionContractStatus: productionContract ? 'declared' : 'unknown',
+      rustParity: productionContract?.parityEvidence ? 'evidence_attached' : 'unknown',
       datasetFamily: vp.datasetFamily,
       splitRef: vp.splitRef,
       splitRole: splitMeta.role,
@@ -16678,6 +16978,8 @@ const queries = {
             expressionKind: v.expressionKind,
             transformConfig: v.transformConfig,
             horizonMapping: v.horizonMapping,
+            productionContractStatus: v.productionContractStatus,
+            rustParity: v.rustParity,
             codeRepo: v.codeRepo,
             codeCommitSha: v.codeCommitSha,
             codePath: v.codePath,
@@ -19807,6 +20109,7 @@ function createEdits({ domainRelations }) {
           ...(canonicalExprJson !== null ? { expressionAstJson: canonicalExprJson } : {}),
           transformConfigJson: canonicalTransformJson,
           horizonMappingJson: canonicalHorizonJson,
+          ...factorProductionFields(JSON.parse(canonicalHorizonJson)),
           datasetFamily: datasetFamily.trim(),
           splitRef: splitRef.trim(),
           ...(studyRef ? { studyRef: studyRef.trim() } : {}),
