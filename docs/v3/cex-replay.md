@@ -7,7 +7,9 @@
 离线工作进程单独运行已固定摘要的 Rust 二进制程序，负责验证行情文件和程序原始字节。
 本体不接收可执行路径、命令、URL 或原始行情。
 
-## 操作顺序
+## 历史回测操作顺序
+
+前向复验需在观察前冻结两期方案。请先按[前向复验](research-replication.md#前向复验)的顺序操作。
 
 1. 用 `CreateStudy` 建立课题。选择 Bybit 线性合约的 `monday.bybit_l2_ofp.v1`，
    或 Binance USD-M 的 `monday.binance_usdm_l2.v1`。后者不能沿用 OI 数据边界。
@@ -77,6 +79,7 @@ node research-pipeline/v3-rsi/cex-replay-worker.mjs \
 独立评估员核对四个实验的请求、程序、行情和审计证据。每个实验各有一份离线许可。
 用 `VerifyForwardReplicationInputs` 登记四份许可的原始文件摘要，再由独立操作员逐项审批。
 
+前向请求使用可读取 `/proc/self/exe` 的 Linux 离线主机，确保核对正在运行的程序。历史回测不受此限制。
 构建离线程序前，受信任的构建方须通过 `MONDAY_CEX_FORWARD_PUBLIC_KEY_HEX` 固定独立签发方的 Ed25519 公钥。
 编译后再核对程序摘要。未配置可信公钥的程序不能处理前向请求。运行时参数不能替换公钥。
 签发私钥保留在独立签发方。不要向工作进程或本体提供私钥。
