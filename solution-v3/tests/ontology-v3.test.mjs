@@ -1996,7 +1996,10 @@ test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT
   );
 });
 
-test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPlanScenario four-eyes gate, P0 OperationalReview blocker, ReviewBlockedStudy Automate, and QueryResearchLabIndex', async () => {
+test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPlanScenario four-eyes gate, P0 OperationalReview blocker, ReviewBlockedStudy Automate, and QueryResearchLabIndex', async (t) => {
+  // OpenOperationalReview stamps openedAt from the clock. Keep both reviews between the two asOf snapshots.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-28T12:00:00.000Z') });
+
   // 1. Schema, RBAC four-eyes separation, and Automate rule verification
   const studyType = model.object('Study');
   for (const prop of [
