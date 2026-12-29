@@ -41,9 +41,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.19.0 compiles cleanly with 37 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.20.0 compiles cleanly with 37 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.19.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.20.0']);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
 
@@ -1996,7 +1996,10 @@ test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT
   );
 });
 
-test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPlanScenario four-eyes gate, P0 OperationalReview blocker, ReviewBlockedStudy Automate, and QueryResearchLabIndex', async () => {
+test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPlanScenario four-eyes gate, P0 OperationalReview blocker, ReviewBlockedStudy Automate, and QueryResearchLabIndex', async (t) => {
+  // OpenOperationalReview stamps openedAt from the clock. Keep both reviews between the two asOf snapshots.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-28T12:00:00.000Z') });
+
   // 1. Schema, RBAC four-eyes separation, and Automate rule verification
   const studyType = model.object('Study');
   for (const prop of [
