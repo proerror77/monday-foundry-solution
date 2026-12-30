@@ -606,12 +606,16 @@ export async function runIsolatedP0FeedbackLoopProof({
   await operator.apply('RelateV3DomainRecords', { domain: 'Research', objectTypes: ['EvaluationReport'] });
 
   // 6. Snapshot Axis Statistics BEFORE verified permitted feedback (`轴统计前`)
-  const axisStatsBeforeVerification = await research.call('RecommendNextResearchAxis', {
+  // Fix the policy before observing outcomes. Use it for all comparisons and the actual plan.
+  const policy = {
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    seed: 'p0-isolated-thompson',
     paradigm: 'cross_arb_carry',
     asOf,
     explorationWeight: 1.0,
     controlArmRatio: 0.25,
-  });
+  };
+  const axisStatsBeforeVerification = await research.call('RecommendNextResearchAxis', policy);
 
   // 7. Explicit Rejection Case: real unlinked Strategy B Paper record (`无关联的 Paper 记录作为拒绝例`)
   const unlinkedPaperObsId = 'src:obs:p0-strategy-b-unlinked-paper';
@@ -884,12 +888,7 @@ export async function runIsolatedP0FeedbackLoopProof({
   });
 
   // 9. Snapshot Axis Statistics AFTER verified permitted feedback (`轴统计后`) + read back graph links
-  const axisStatsAfterVerification = await research.call('RecommendNextResearchAxis', {
-    paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-  });
+  const axisStatsAfterVerification = await research.call('RecommendNextResearchAxis', policy);
   const feedbackAfterVerification = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry', asOf });
   const directivesAfterVerification = await research.call('ListEligibleResearchDirectives', { asOf });
 
@@ -1116,22 +1115,15 @@ export async function runIsolatedP0FeedbackLoopProof({
   guardRejections.unmarkedSealedDirectiveLeak = 'rejected_409';
 
   // Re-evaluate BOTH research-agent and privileged operator (who CAN see SEALED_HOLDOUT!) -> bit-for-bit ZERO change!
-  const axisStatsAfterRestrictedInjection = await research.call('RecommendNextResearchAxis', {
-    paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-  });
+  const axisStatsAfterRestrictedInjection = await research.call('RecommendNextResearchAxis', policy);
   const operatorAxisStatsAfterRestricted = await operator.call('RecommendNextResearchAxis', {
-    paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
+    ...policy,
     includeContainmentAudit: true,
   });
   const feedbackAfterRestricted = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry', asOf });
   const directivesAfterRestricted = await research.call('ListEligibleResearchDirectives', { asOf });
 
+  assert.deepEqual(axisStatsAfterRestrictedInjection, axisStatsAfterVerification);
   const postRestrictedSliceResearch = extractInvariantSlice(
     axisStatsAfterRestrictedInjection,
     feedbackAfterRestricted,
@@ -1173,12 +1165,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     lesson: 'Replay check',
     appliesWhen: 'Replay check',
   });
-  const axisStatsAfterReplay = await research.call('RecommendNextResearchAxis', {
-    paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-  });
+  const axisStatsAfterReplay = await research.call('RecommendNextResearchAxis', policy);
   assert.equal(replayR1.status, 'already_verified_idempotent_noop');
   assert.equal(replayR2.status, 'already_verified_idempotent_noop');
   assert.deepEqual(
@@ -1186,8 +1173,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     axisStatsAfterVerification.axes,
     'Replay must produce bit-for-bit identical axis statistics with zero double-counting',
   );
-  assert.equal(axisStatsAfterReplay.recommendedAxis, axisStatsAfterVerification.recommendedAxis);
-  assert.equal(axisStatsAfterReplay.rationale, axisStatsAfterVerification.rationale);
+  assert.deepEqual(axisStatsAfterReplay, axisStatsAfterVerification);
 
   // 12. Research Agent ACTUALLY calls & consumes RecommendNextResearchAxis -> constructs & creates next Study!
   //     Uses the canonical PRE_FIXED_UNGUIDED_FUNDING_CONFIG (NO artificially forced axis difference!)
@@ -1195,10 +1181,7 @@ export async function runIsolatedP0FeedbackLoopProof({
   const nextStudyId = 'gov:study:p0-funding-next-round-guided';
   const planned = await selectNextFundingStudyInput({
     foundryClient: research,
-    paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
+    ...policy,
     studyId: nextStudyId,
     cycleStamp: '20261225T120000Z',
     splits: nextSplits,
@@ -1206,6 +1189,9 @@ export async function runIsolatedP0FeedbackLoopProof({
     baselineProgramRef: fundingR1ProgId,
     targetThreshold: 5.0,
   });
+  assert.deepEqual(planned.recommendation, axisStatsAfterVerification);
+  assert.equal(planned.recommendation.policyMode, 'deterministic_thompson_beta');
+  assert.ok(planned.nextInput, planned.recommendation.reason);
   assert.equal(
     planned.nextInput.unguidedComparison.unguided.hypothesisAxis,
     PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
@@ -1214,6 +1200,7 @@ export async function runIsolatedP0FeedbackLoopProof({
 
   await research.apply('CreateStudy', planned.nextInput.studyPayload);
   const createdNextStudy = (await research.query({ type: 'Study', where: { studyId: nextStudyId }, limit: 5 })).items[0];
+  assert.equal(createdNextStudy.properties.datasetFamily, policy.datasetFamily);
   assert.equal(createdNextStudy.properties.hypothesisAxis, planned.recommendation.recommendedAxis);
   assert.equal(createdNextStudy.properties.researchAllocationMode, planned.recommendation.recommendedAllocationMode);
 
@@ -1373,9 +1360,7 @@ export async function runIsolatedP0FeedbackLoopProof({
       r1ReplayStatus: replayR1.status,
       r2ReplayStatus: replayR2.status,
       axesBitForBitIdentical: JSON.stringify(axisStatsAfterReplay.axes) === JSON.stringify(axisStatsAfterVerification.axes),
-      recommendationBitForBitIdentical:
-        axisStatsAfterReplay.recommendedAxis === axisStatsAfterVerification.recommendedAxis
-        && axisStatsAfterReplay.rationale === axisStatsAfterVerification.rationale,
+      recommendationBitForBitIdentical: JSON.stringify(axisStatsAfterReplay) === JSON.stringify(planned.recommendation),
     },
     nextRoundExecutionInput: planned.nextInput,
     guardRejections,

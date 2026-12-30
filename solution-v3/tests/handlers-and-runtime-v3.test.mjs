@@ -3286,6 +3286,52 @@ test('3.9.0 OAG Coach Lock (Promotion Velocity Guard) blocks rapid promotions vi
   assert.equal(velUnlocked.remainingBudget, 1);
 });
 
+test('Research axis abstains without a boundary or scored outcomes, even with a seed', async () => {
+  const datasetFamily = 'monday.bybit_l2_ofp.v1';
+  const g = mockGraph(Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1')]));
+  const input = { datasetFamily, paradigm: 'trend_alpha' };
+  const blocked = await queries.RecommendNextResearchAxis(input, g);
+  assert.equal(blocked.reason, 'boundary_unavailable');
+  assert.equal(blocked.recommendedAxis, null);
+  assert.equal(blocked.recommendedAllocationMode, null);
+  assert.deepEqual(blocked.ranking, []);
+
+  const ready = mockGraph(Object.fromEntries([makeBoundaryEntry(datasetFamily)]));
+  for (const seed of [undefined, 'arbitrary-draw']) {
+    const rec = await queries.RecommendNextResearchAxis({ ...input, seed }, ready);
+    assert.equal(rec.reason, 'no_scored_feedback');
+    assert.equal(rec.recommendedAxis, null);
+    assert.equal(rec.recommendedAllocationMode, null);
+    assert.deepEqual(rec.ranking, []);
+    assert.equal(rec.axes.length, 6);
+  }
+
+  const runner = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
+  for (const plan of [runner.selectNextFundingStudyInput, runner.selectNextFundingStudyInputWithKnowledgeRecall]) {
+    const calls = [];
+    const foundryClient = { async call(name, args) {
+      calls.push(name);
+      return queries[name](args, g);
+    } };
+    const result = await plan({ ...input, foundryClient, baselineProgramRef: 'gov:prog:anchor' });
+    assert.equal(result.recommendation.reason, 'boundary_unavailable');
+    assert.equal(result.nextInput, null);
+    assert.equal(result.withKnowledgeRecall, undefined);
+    assert.ok(!calls.includes('QueryResearchKnowledgeNetwork'));
+    calls.length = 0;
+    const splits = { datasetFamily };
+    await assert.rejects(
+      plan({ foundryClient, splits, datasetFamily: 'monday.funding_lake.v1' }),
+      /datasetFamily/,
+    );
+    assert.deepEqual(calls, []);
+    const inferred = await plan({ foundryClient, splits });
+    assert.equal(inferred.recommendation.datasetFamily, datasetFamily);
+    assert.equal(inferred.recommendation.reason, 'boundary_unavailable');
+    assert.equal(inferred.nextInput, null);
+  }
+});
+
 test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enforces zero holdout/validation leakage and unguided control arm', async () => {
   const g = mockGraph({
     ...Object.fromEntries([makeBoundaryEntry('monday.trend_alpha_clean.v1', [], {
@@ -3348,6 +3394,24 @@ test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enf
   const recCtrl = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', controlArmRatio: 0.4 }, { objects: g.objects });
   assert.equal(recCtrl.recommendedAllocationMode, 'unguided_control');
   assert.equal(recCtrl.recommendedAxis, 'calibration', 'Least-explored axis with 0 studies selected deterministically');
+
+  // Only a negative outcome remains. Other axes have identical prior scores.
+  g.records.delete('EvaluationReport:gov:ev:1');
+  g.records.delete('EvaluationReport:gov:ev:2');
+  const tied = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf }, opCtx);
+  assert.equal(tied.axes.find(a => a.axis === 'model_family').losses, 1);
+  assert.equal(tied.reason, 'tied_scores');
+  assert.equal(tied.recommendedAxis, null);
+  assert.equal(tied.recommendedAllocationMode, null);
+  assert.deepEqual(tied.ranking, []);
+  const quota = { paradigm: 'trend_alpha', asOf, controlArmRatio: 0.4, seed: 'week-2026-52' };
+  const control = await queries.RecommendNextResearchAxis(quota, opCtx);
+  assert.equal(control.recommendedAllocationMode, 'unguided_control');
+  assert.equal(control.recommendedAxis, recCtrl.recommendedAxis);
+  g.records.delete('EvaluationReport:gov:ev:3');
+  const empty = await queries.RecommendNextResearchAxis(quota, opCtx);
+  assert.equal(empty.reason, 'no_scored_feedback');
+  assert.equal(empty.recommendedAllocationMode, null);
 });
 
 test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMandateCapacityImpact)', async () => {
@@ -5540,17 +5604,18 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
 
   // Separate explicitly labeled synthetic_isolated_test: when losses accumulate on default axis (cost_decision_rule),
   // RecommendNextResearchAxis genuinely switches away to a higher-UCB axis!
+  const knownAt = '2026-12-20T00:00:00Z';
   const gSynth = mockGraph({
     ...Object.fromEntries([makeBoundaryEntry('monday.synthetic_test.v1', [])]),
-    'Study:synthetic_isolated_test:s1': { studyId: 'synthetic_isolated_test:s1', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
-    'Study:synthetic_isolated_test:s2': { studyId: 'synthetic_isolated_test:s2', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
-    'Study:synthetic_isolated_test:s3': { studyId: 'synthetic_isolated_test:s3', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.synthetic_test.v1' },
-    'ValidationSplit:synthetic_isolated_test:sp1': { splitId: 'synthetic_isolated_test:sp1', studyRef: 'synthetic_isolated_test:s1', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-06-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'ValidationSplit:synthetic_isolated_test:sp2': { splitId: 'synthetic_isolated_test:sp2', studyRef: 'synthetic_isolated_test:s2', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-20T00:00:00Z', rangeTo: '2026-07-05T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'ValidationSplit:synthetic_isolated_test:sp3': { splitId: 'synthetic_isolated_test:sp3', studyRef: 'synthetic_isolated_test:s3', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-10T00:00:00Z', rangeTo: '2026-07-25T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev1': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev2': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'EvaluationReport:synthetic_isolated_test:ev3': { evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'Study:synthetic_isolated_test:s1': { knownAt, studyId: 'synthetic_isolated_test:s1', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
+    'Study:synthetic_isolated_test:s2': { knownAt, studyId: 'synthetic_isolated_test:s2', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
+    'Study:synthetic_isolated_test:s3': { knownAt, studyId: 'synthetic_isolated_test:s3', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.synthetic_test.v1' },
+    'ValidationSplit:synthetic_isolated_test:sp1': { knownAt, splitId: 'synthetic_isolated_test:sp1', studyRef: 'synthetic_isolated_test:s1', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-06-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:synthetic_isolated_test:sp2': { knownAt, splitId: 'synthetic_isolated_test:sp2', studyRef: 'synthetic_isolated_test:s2', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-20T00:00:00Z', rangeTo: '2026-07-05T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:synthetic_isolated_test:sp3': { knownAt, splitId: 'synthetic_isolated_test:sp3', studyRef: 'synthetic_isolated_test:s3', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-10T00:00:00Z', rangeTo: '2026-07-25T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev1': { knownAt, evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev2': { knownAt, evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev3': { knownAt, evaluatorRole: 'research-agent', reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
   });
   const synthClient = { async call(fnName, args) { return queries[fnName](args, { objects: gSynth.objects }); } };
   const synthPlanned = await selectNextFundingStudyInput({
@@ -5559,11 +5624,12 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
     asOf: '2026-12-25T12:00:00Z',
     studyId: 'synthetic_isolated_test:next',
     cycleStamp: '20261225T120000Z',
-    splits: planNonSlidingFundingSplits(),
+    splits: { ...planNonSlidingFundingSplits(), datasetFamily: 'monday.synthetic_test.v1' },
     snapshotRefId: 'synthetic-snap',
     baselineProgramRef: 'gov:prog:synth-anchor',
   });
-  assert.notEqual(synthPlanned.recommendation.recommendedAxis, 'cost_decision_rule', 'Synthetic sensitivity: losses on default axis must shift Bandit away from cost_decision_rule');
+  assert.equal(synthPlanned.recommendation.recommendedAxis, 'model_family');
+  assert.equal(synthPlanned.recommendation.recalledFeedbackIds.length, 3);
   assert.equal(synthPlanned.nextInput.unguidedComparison.unguided.hypothesisAxis, 'cost_decision_rule');
   assert.equal(synthPlanned.nextInput.unguidedComparison.axisDiffersFromUnguided, true);
 });
@@ -8141,6 +8207,8 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
 
   // Verify monotonic time-travel at `asOfLater`: future clean directive, horizon win, AND future restatement ALL activate once asOf >= futureAfterAsOf2!
   const r2LaterResearch = await runFullPlannerForRole(gAll6Future, 'research-agent', asOfLater);
+  assert.equal(r2LaterResearch.directRec.reason, 'tied_scores');
+  assert.equal(r2LaterResearch.plannedRes.nextInput, null);
   assert.ok(r2LaterResearch.directDirs.eligibleDirectives.some((d) => d.directiveId === 'gov:dir:r2-future-clean'), 'R2 monotonic: future directive admitted after asOf advances');
   assert.equal(r2LaterResearch.directRec.axes.find((a) => a.axis === 'horizon').wins, 1, 'R2 monotonic: future horizon win admitted after asOf advances');
   assert.ok(r2LaterResearch.directRec.recalledFeedbackIds.includes('EvaluationReport:src:eval:p1-unit-r1-arm0-fail:future-restate'), 'R2 monotonic: future valid restatement supersedes original once asOf advances');
@@ -14500,7 +14568,7 @@ test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=
     const headImplSha = createHash('sha256').update(headImplBytes).digest('hex');
     const headDefDigest = '2'.repeat(64);
     writeFileSync(join(originRepo, 'solution-v3', 'package', 'implementation.mjs'), headImplBytes);
-    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.20.0', digest: headDefDigest }) + '\n');
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.20.1', digest: headDefDigest }) + '\n');
     writeFileSync(join(originRepo, 'solution-v3', 'package', 'manifest.json'), JSON.stringify({
       format: 'ontology-installation-v1',
       definition: 'mondayv3.package.json',

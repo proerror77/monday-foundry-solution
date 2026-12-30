@@ -313,6 +313,7 @@ export function buildNextStudyExecutionInputFromRecommendation({
   unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
   knownAt = null,
 }) {
+  if (recommendation?.reason) throw new Error(`No study planned: ${recommendation.reason}`);
   if (!recommendation || typeof recommendation.recommendedAxis !== 'string' || typeof recommendation.recommendedAllocationMode !== 'string') {
     throw new Error('RecommendNextResearchAxis response must provide recommendedAxis and recommendedAllocationMode');
   }
@@ -431,6 +432,35 @@ function filterDirectivesByPitAsOfRunner(directives = [], asOfIso = null) {
   });
 }
 
+async function readPlanningEvidence({
+  foundryClient, paradigm, datasetFamily, splits, normalizedAsOf, explorationWeight, controlArmRatio, seed,
+}) {
+  if (datasetFamily != null && splits != null && splits.datasetFamily !== datasetFamily) {
+    throw new Error('Planner datasetFamily must match splits.datasetFamily');
+  }
+  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
+  const [recommendation, directivesRes] = await Promise.all([
+    foundryClient.call('RecommendNextResearchAxis', {
+      paradigm,
+      datasetFamily: effDatasetFamily,
+      asOf: normalizedAsOf,
+      explorationWeight,
+      controlArmRatio,
+      ...(seed ? { seed } : {}),
+      includeContainmentAudit: false,
+    }),
+    foundryClient.call('ListEligibleResearchDirectives', {
+      asOf: normalizedAsOf,
+      datasetFamily: effDatasetFamily,
+      includeContainmentAudit: false,
+    }),
+  ]);
+  if (recommendation.datasetFamily !== effDatasetFamily) {
+    throw new Error('Recommendation datasetFamily does not match the planning request');
+  }
+  return { recommendation, directivesRes, effDatasetFamily };
+}
+
 export async function selectNextFundingStudyInput({
   foundryClient,
   paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
@@ -451,23 +481,10 @@ export async function selectNextFundingStudyInput({
     throw new Error('selectNextFundingStudyInput requires a Foundry client with .call()');
   }
   const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInput');
-  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
-  const [recommendation, directivesRes] = await Promise.all([
-    foundryClient.call('RecommendNextResearchAxis', {
-      paradigm,
-      datasetFamily: effDatasetFamily,
-      asOf: normalizedAsOf,
-      explorationWeight,
-      controlArmRatio,
-      ...(seed ? { seed } : {}),
-      includeContainmentAudit: false,
-    }),
-    foundryClient.call('ListEligibleResearchDirectives', {
-      asOf: normalizedAsOf,
-      datasetFamily: effDatasetFamily,
-      includeContainmentAudit: false,
-    }),
-  ]);
+  const { recommendation, directivesRes } = await readPlanningEvidence({
+    foundryClient, paradigm, datasetFamily, splits, normalizedAsOf, explorationWeight, controlArmRatio, seed,
+  });
+  if (recommendation.reason) return { recommendation, directivesRes, nextInput: null };
   const pitFilteredDirectives = filterDirectivesByPitAsOfRunner(directivesRes?.eligibleDirectives ?? [], normalizedAsOf);
   const nextInput = buildNextStudyExecutionInputFromRecommendation({
     recommendation,
@@ -698,7 +715,7 @@ export async function selectNextFundingStudyInputWithKnowledgeRecall({
   asOf = new Date().toISOString(),
   queryText = 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
   hypothesisAxis = null,
-  datasetFamily = FUNDING_DATASET_FAMILY,
+  datasetFamily = null,
   explorationWeight = 1.0,
   controlArmRatio = 0.25,
   seed = null,
@@ -717,23 +734,10 @@ export async function selectNextFundingStudyInputWithKnowledgeRecall({
     throw new Error('selectNextFundingStudyInputWithKnowledgeRecall requires a Foundry client with .call()');
   }
   const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInputWithKnowledgeRecall');
-  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
-  const [recommendation, directivesRes] = await Promise.all([
-    foundryClient.call('RecommendNextResearchAxis', {
-      paradigm,
-      datasetFamily: effDatasetFamily,
-      asOf: normalizedAsOf,
-      explorationWeight,
-      controlArmRatio,
-      ...(seed ? { seed } : {}),
-      includeContainmentAudit: false,
-    }),
-    foundryClient.call('ListEligibleResearchDirectives', {
-      asOf: normalizedAsOf,
-      datasetFamily: effDatasetFamily,
-      includeContainmentAudit: false,
-    }),
-  ]);
+  const { recommendation, directivesRes, effDatasetFamily } = await readPlanningEvidence({
+    foundryClient, paradigm, datasetFamily, splits, normalizedAsOf, explorationWeight, controlArmRatio, seed,
+  });
+  if (recommendation.reason) return { recommendation, directivesRes, nextInput: null };
   const targetAxis = hypothesisAxis ?? recommendation.recommendedAxis;
   const knowledgeNetwork = await foundryClient.call('QueryResearchKnowledgeNetwork', {
     asOf: normalizedAsOf,

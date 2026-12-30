@@ -596,7 +596,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'RecommendNextResearchAxis',
-    description: 'OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁与统一 PIT asOf 过滤，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录',
+    description: '按合规的 train/inner_dev 反馈建议研究方向。边界不可用、无评分反馈或引导得分并列时返回 reason、空排名和 null 推荐。建议不授权实验。',
     parameters: {
       type: 'object',
       additionalProperties: false,

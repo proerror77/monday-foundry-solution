@@ -84,6 +84,8 @@ def validate_run(proof, summary, rules):
 
 
 def validate_plan(proof, summary, rules, readback, plan):
+    if plan.get("reason"):
+        raise ValueError(f"No research plan: {plan['reason']}")
     trial = summary["multipleTestingLedger"]
     tight = proof["tightBudgetExhaustionRun"]
     status = readback["finalMultiRunFactoryStatusSummary"]

@@ -848,7 +848,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   assert.equal(knBaseResearchReqAudit.lineageVerification.containmentAudit, undefined, 'research-agent must NEVER receive containmentAudit even when includeContainmentAudit=true');
   assert.equal(JSON.stringify(knBaseResearchReqAudit), knBaseResearchRaw, 'research-agent with includeContainmentAudit=true must return identical RAW JSON');
 
-  const recBaseParams = { paradigm: 'cross_arb_carry', datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent, explorationWeight: 1.0, controlArmRatio: 0.25 };
+  const recBaseParams = { seed: 'p1-isolated-thompson', paradigm: 'cross_arb_carry', datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent, explorationWeight: 1.0, controlArmRatio: 0.25 };
   const dirBaseParams = { datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent };
   const recBaseResearch = await research.call('RecommendNextResearchAxis', recBaseParams);
   const recBaseOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
@@ -927,14 +927,11 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     'Observation replay must produce bit-for-bit identical RAW JSON P1 knowledge recall',
   );
 
-  const planFirst = await selectNextFundingStudyInputWithKnowledgeRecall({
-    foundryClient: research,
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
+  // Use one predeclared Thompson seed across principals, replays and PIT checks.
+  const planWithRecall = (foundryClient) => selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient,
+    ...recBaseParams,
     queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
     studyId: nextStudyId,
     cycleStamp: '20261225T120000Z',
     splits: nextSplits,
@@ -943,43 +940,16 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     targetThreshold: 5.0,
     knownAt: asOfCurrent,
   });
-  const planSecond = await selectNextFundingStudyInputWithKnowledgeRecall({
-    foundryClient: research,
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
-    queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-    studyId: nextStudyId,
-    cycleStamp: '20261225T120000Z',
-    splits: nextSplits,
-    snapshotRefId: 'funding-lake-f499cc17caa77b53',
-    baselineProgramRef: progR1H5Id,
-    targetThreshold: 5.0,
-    knownAt: asOfCurrent,
-  });
+  const planFirst = await planWithRecall(research);
+  assert.deepEqual(planFirst.recommendation, recBaseResearch);
+  assert.ok(planFirst.withKnowledgeRecall, planFirst.recommendation.reason);
+  const planSecond = await planWithRecall(research);
   assert.equal(
     JSON.stringify(planSecond.withKnowledgeRecall),
     JSON.stringify(planFirst.withKnowledgeRecall),
     'Research Agent P1+P0 planner must be bit-for-bit idempotent across repeated invocations',
   );
-  const planOperatorBase = await selectNextFundingStudyInputWithKnowledgeRecall({
-    foundryClient: operator,
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
-    queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-    studyId: nextStudyId,
-    cycleStamp: '20261225T120000Z',
-    splits: nextSplits,
-    snapshotRefId: 'funding-lake-f499cc17caa77b53',
-    baselineProgramRef: progR1H5Id,
-    targetThreshold: 5.0,
-    knownAt: asOfCurrent,
-  });
+  const planOperatorBase = await planWithRecall(operator);
   assert.equal(
     JSON.stringify(planOperatorBase),
     JSON.stringify(planFirst),
@@ -1294,6 +1264,19 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     periodTo: '2026-12-20T20:00:00.000Z',
     knownAt: histR1KnownAt,
   });
+  // Keep only rangeTo in the future, even at the later positive-control cutoff.
+  const halfDayMs = 12 * 3_600_000;
+  const futureRange = {
+    rangeFrom: new Date(asOfCurrentMs - halfDayMs).toISOString(),
+    rangeTo: new Date(asOfCurrentMs + halfDayMs).toISOString(),
+    knownAt: histR1KnownAt,
+  };
+  assert.ok(
+    Date.parse(futureRange.knownAt) <= asOfCurrentMs
+      && Date.parse(futureRange.rangeFrom) <= asOfCurrentMs
+      && Date.parse(futureRange.rangeTo) > Date.parse(asOfAfterFutureClean),
+    'PIT split must be known and started, but unfinished at both cutoffs',
+  );
   await submitBatchAndWait(operator, {
     source: 'ValidationSplitSource',
     stream: 'p1-pit-neg-splits',
@@ -1309,9 +1292,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           datasetFamily: FUNDING_DATASET_FAMILY,
           role: 'inner_dev',
           frozen: true,
-          rangeFrom: '2026-12-29T00:00:00.000Z',
-          rangeTo: '2026-12-30T00:00:00.000Z',
-          knownAt: histR1KnownAt,
+          ...futureRange,
           dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
           markings: [],
         },
@@ -1500,6 +1481,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   const recAfterPitOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
   const dirAfterPitResearch = await research.call('ListEligibleResearchDirectives', dirBaseParams);
   const dirAfterPitOperator = await operator.call('ListEligibleResearchDirectives', dirBaseParams);
+  assert.deepEqual(knAfterPitResearch, knBaseResearch, 'Future facts must not change the historical network');
   assert.equal(JSON.stringify(knAfterPitResearch), knBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (research-agent)');
   assert.equal(JSON.stringify(knAfterPitOperator), knBaseOperatorRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (operator)');
   assert.equal(JSON.stringify(recAfterPitResearch), recBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in RecommendNextResearchAxis (research-agent)');
@@ -1507,38 +1489,8 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   assert.equal(JSON.stringify(dirAfterPitResearch), dirBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in ListEligibleResearchDirectives (research-agent)');
   assert.equal(JSON.stringify(dirAfterPitOperator), dirBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in ListEligibleResearchDirectives (operator)');
 
-  const planAfterPitResearch = await selectNextFundingStudyInputWithKnowledgeRecall({
-    foundryClient: research,
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
-    queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-    studyId: nextStudyId,
-    cycleStamp: '20261225T120000Z',
-    splits: nextSplits,
-    snapshotRefId: 'funding-lake-f499cc17caa77b53',
-    baselineProgramRef: progR1H5Id,
-    targetThreshold: 5.0,
-    knownAt: asOfCurrent,
-  });
-  const planAfterPitOperator = await selectNextFundingStudyInputWithKnowledgeRecall({
-    foundryClient: operator,
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
-    queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-    studyId: nextStudyId,
-    cycleStamp: '20261225T120000Z',
-    splits: nextSplits,
-    snapshotRefId: 'funding-lake-f499cc17caa77b53',
-    baselineProgramRef: progR1H5Id,
-    targetThreshold: 5.0,
-    knownAt: asOfCurrent,
-  });
+  const planAfterPitResearch = await planWithRecall(research);
+  const planAfterPitOperator = await planWithRecall(operator);
   assert.equal(JSON.stringify(planAfterPitResearch.withKnowledgeRecall.studyPayload), planFirstStudyPayloadRaw, 'End-to-end CreateStudy payload must be bit-for-bit identical after all 6 future clean injections (research-agent)');
   assert.equal(JSON.stringify(planAfterPitOperator.withKnowledgeRecall.studyPayload), planFirstStudyPayloadRaw, 'End-to-end CreateStudy payload must be bit-for-bit identical after all 6 future clean injections (operator)');
   assert.equal(JSON.stringify(planAfterPitResearch), planFirstRaw, 'End-to-end planner output must be bit-for-bit identical across all 6 future clean injections (research-agent)');
