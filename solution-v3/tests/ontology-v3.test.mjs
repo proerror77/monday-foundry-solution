@@ -839,7 +839,7 @@ test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/stru
   );
 });
 
-test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayReversal dead-ball reasoning, shock veto, and ValidatePredictionOpportunityTriage gate', async () => {
+test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayReversal dead-ball reasoning, shock veto, and ValidatePredictionOpportunityTriage gate', async (t) => {
   const { queries: queryHandlers, edits: editHandlers } = await import('../handlers/index.mjs');
 
   assert.ok(model.object('Underlying').properties.eventCheckpoint);
@@ -983,6 +983,80 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
     };
     return { store, objects };
   };
+
+  await t.test('NBA reads keep only the legs observed in the parent frame', async (t) => {
+    t.mock.method(Date, 'now', () => Date.parse(asOf));
+    const { store, objects } = makeGraph();
+    const opportunity = { type: 'Opportunity', id: 'src:opp:bos' };
+    const parent = store.get('Opportunity:src:opp:bos').properties;
+    const frame = '2026-12-23T02:04:41.000Z';
+    const previous = '2026-12-23T02:03:41.000Z';
+    const future = '2026-12-23T02:05:01.000Z';
+    Object.assign(parent, {
+      sourceSystem: 'monday:rust-nba-cross-market', detectedAt: frame, knownAt: frame,
+      riskState: 'bounded', rejectionReason: 'none',
+    });
+    const buy = { ...store.get('OpportunityLeg:src:leg:bos:0').properties, entryAt: frame };
+    const anchor = {
+      ...buy, legId: 'src:leg:bos:1', legIndex: 1, side: 'sell', marketRef: 'src:mkt:kalshi:bos',
+    };
+    let links;
+    objects.follow = async (_, link) => link === 'legs' ? links.map(properties => ({ properties })) : [];
+    const query = objects.query;
+    objects.query = async (spec) => {
+      const { items } = await query(spec);
+      const filter = spec.filter;
+      return { items: filter ? items.filter(row => filter.values.includes(row.properties[filter.property])) : items };
+    };
+    const sensitivity = () => queryHandlers.SimulateOpportunitySensitivity({ opportunity, costMultiplier: 1 }, { objects });
+    const evaluate = () => queryHandlers.EvaluateSportsInPlayReversal({ opportunity, asOf }, { objects });
+    const validate = () => queryHandlers.ValidatePredictionOpportunityTriage({ opportunity, asOf }, { objects });
+
+    links = [buy, anchor];
+    assert.equal((await sensitivity()).legCount, 2);
+    assert.equal((await evaluate()).evaluatedCount, 1);
+    assert.equal((await validate()).valid, true);
+
+    // The old anchor still points at a market with fresh prices for the same instrument.
+    links = [buy, { ...anchor, entryAt: previous }];
+    assert.equal((await sensitivity()).legCount, 1);
+    assert.equal((await evaluate()).actionableCount, 0);
+    const mixed = await validate();
+    assert.equal(mixed.legCount, 1);
+    assert.equal(mixed.valid, false);
+    assert.equal(mixed.recommendedDisposition, 'reject_validation_gate');
+
+    links = [buy];
+    const single = await evaluate();
+    assert.equal(single.assessments[0].forecastAssessment.marketAnchorProb, 0.355);
+    assert.equal((await validate()).valid, true);
+
+    links = [{ ...anchor, legIndex: 0 }];
+    assert.equal((await sensitivity()).legCount, 1);
+    assert.equal((await evaluate()).evaluatedCount, 0);
+    assert.equal((await validate()).valid, false);
+
+    for (const invalid of [[], ...[previous, future, undefined, 'bad'].map(entryAt => [{ ...buy, entryAt }])]) {
+      links = invalid;
+      assert.equal((await sensitivity()).legCount, 0);
+      assert.equal((await evaluate()).evaluatedCount, 0);
+      assert.equal((await validate()).valid, false);
+    }
+
+    for (const [detectedAt, knownAt] of [[frame, undefined], [frame, previous], [future, future]]) {
+      Object.assign(parent, { detectedAt, knownAt });
+      links = [{ ...buy, entryAt: detectedAt }];
+      assert.equal((await sensitivity()).legCount, 0);
+      assert.equal((await evaluate()).evaluatedCount, 0);
+      assert.equal((await validate()).valid, false);
+    }
+
+    Object.assign(parent, { sourceSystem: 'other', detectedAt: frame, knownAt: frame });
+    links = [{ ...buy, entryAt: previous }];
+    assert.equal((await sensitivity()).legCount, 1);
+    assert.equal((await evaluate()).evaluatedCount, 1);
+    assert.equal((await validate()).valid, true);
+  });
 
   // 1. Quiescent END_Q3 dead-ball with positive Q4 team margin + B2B + tactical rest + opponent 4+ fouls -> maker_zero_fee_bid
   const g1 = makeGraph();
