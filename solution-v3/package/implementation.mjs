@@ -13720,6 +13720,26 @@ async function evaluateReportPurpose(reportId, objects, collected) {
   };
 }
 
+// Rust reuses NBA opportunity and leg IDs. A smaller frame can leave older links in the graph.
+function opportunityLegFrameQuery(doc, linked, refMs) {
+  const p = doc.properties ?? {};
+  if (p.sourceSystem !== 'monday:rust-nba-cross-market') {
+    return { legs: linked, scoped: false, complete: true };
+  }
+
+  const frameMs = parseStrictIsoMsKnowledgeQuery(p.detectedAt);
+  const id = doc.ref?.id ?? p.opportunityId;
+  const validFrame = id && frameMs <= refMs && parseStrictIsoMsKnowledgeQuery(p.knownAt) === frameMs;
+  const legs = validFrame ? linked.filter(({ properties: leg }) =>
+    leg?.opportunityRef === id && leg.marketRef && parseStrictIsoMsKnowledgeQuery(leg.entryAt) === frameMs
+  ) : [];
+
+  // Without a quoted execution leg, the collector can emit just a pricing anchor at index zero.
+  const complete = legs.length === linked.length
+    && legs.some(({ properties: leg }) => leg.legIndex === 0 && leg.side === 'buy');
+  return { legs, scoped: true, complete };
+}
+
 const queries = {
   InspectResearchDecision: inspectResearchDecision,
   InspectEvaluationReport: inspectEvaluationReport,
@@ -15197,7 +15217,7 @@ const queries = {
   SimulateOpportunitySensitivity: scenarioSafe(async ({ opportunity, costMultiplier, extraSlippageBps = 0 }, { objects }) => {
     const opp = await objects.read(opportunity);
     const p = opp.properties;
-    const legs = await objects.follow(opportunity, 'legs');
+    const { legs } = opportunityLegFrameQuery(opp, await objects.follow(opportunity, 'legs'), Date.now());
     const baseCostBps = typeof p.costBreakdown?.totalCostBps === 'number' ? p.costBreakdown.totalCostBps : p.estimatedCostBps;
     const costCoverage = p.costBreakdown?.coverage ?? p.costCoverage;
     const baselineNetBps = p.estimatedEdgeBps - baseCostBps;
@@ -16422,13 +16442,14 @@ const queries = {
     let targetInstrumentIds = null;
 
     if (input.opportunity) {
-      const [oppDoc, legs, allVenues] = await Promise.all([
+      const [oppDoc, linked, allVenues] = await Promise.all([
         objects.read(input.opportunity),
         objects.follow(input.opportunity, 'legs'),
         queryAllQuery(objects, { type: 'ExecutionVenue' }),
       ]);
       venues = allVenues;
-      const legMarketIds = legs.map((leg) => leg.properties?.marketRef).filter(Boolean);
+      const frame = opportunityLegFrameQuery(oppDoc, linked, refMs);
+      const legMarketIds = frame.complete ? frame.legs.map((leg) => leg.properties?.marketRef).filter(Boolean) : [];
       const legMarkets = await queryAllByIn(objects, 'Market', 'marketId', legMarketIds);
       const legInstIds = legMarkets.map((m) => m.properties?.instrumentRef).filter(Boolean);
       const legInsts = await queryAllByIn(objects, 'Instrument', 'instrumentId', legInstIds);
@@ -16457,7 +16478,8 @@ const queries = {
         const instMap = new Map([...legInsts, ...uInsts].map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
         instruments = [...instMap.values()];
         const instIds = [...instMap.keys()].filter(Boolean);
-        markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
+        // Expanding a standing NBA instrument to all markets would bring back stale anchors.
+        markets = frame.scoped ? legMarkets : await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
         const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
         regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
       }
@@ -16816,7 +16838,7 @@ const queries = {
 
     const doc = await objects.read(opportunity);
     const p = doc.properties ?? {};
-    const legs = await objects.follow(opportunity, 'legs');
+    const { legs, complete } = opportunityLegFrameQuery(doc, await objects.follow(opportunity, 'legs'), refMs);
     const reviews = await objects.follow(opportunity, 'reviews');
     const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
 
@@ -17009,6 +17031,7 @@ const queries = {
     } else if (riskState === 'bounded') {
       if (!costComplete) issues.push('bounded_requires_complete_cost_coverage');
       if (legs.length < 1) issues.push('bounded_requires_at_least_one_leg');
+      else if (!complete) issues.push('bounded_blocked_by_incomplete_nba_leg_frame');
       if (!(netEdgeBps > 0)) issues.push('bounded_requires_positive_net_edge');
       if (rejectionReason !== 'none') issues.push(`bounded_conflicts_with_rejection_reason:${rejectionReason}`);
       const effectiveTakerTier = fa?.recommendedExecutionTier
