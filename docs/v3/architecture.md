@@ -1,6 +1,6 @@
 # MondayV3 — Ontology-Driven Quantitative Trading Architecture
 
-`MondayV3` (`solution-v3/`, package version `3.20.1`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
+`MondayV3` (`solution-v3/`, package version `3.20.2`) is Monday's sole active Ontology on `@mdn-foundry/engine`.
 Legacy `Monday` V1 (`src/`, `solution/`) and `MondayV2` (`solution-v2/`) definitions have been retired from this repository; shared client, redaction, and unified-installer helpers live in `lib/`.
 Release `3.13.0` integrates the multi-agent Research Lab workflow natively into `MondayV3` without adding redundant object types: unified `Study` path/branch lineage (`studySlug`, `stageKey`, `branchRole`, `StudyParentStudy`), falsifiable plan/budget gates (`UpdateStudyPlan`, four-eyes `ApplyStudyPlanScenario`), `[P0]/[P1]/[P2]` `OperationalReview` research queues blocking `AdvanceStudyState`, the `ReviewBlockedStudy` Automate convergence rule, and the PIT-safe `QueryResearchLabIndex` read model.
 
@@ -31,6 +31,10 @@ Release `3.20.1` pins the Foundry health history and workflow adoption query fix
 It preserves the 3.20.0 business types, handlers and trading permissions.
 A site must verify both the installed engine digest and the signed solution archive.
 The package version alone does not establish which engine is running.
+
+Release `3.20.2` supports scoped Function reads on the Foundry Agent profile.
+The [research index](research-evidence.md) reconstructs past revisions and separates plan review from execution.
+Automatic planning stops if protection or scoring evidence cannot distinguish a direction.
 
 ## Model research decisions
 

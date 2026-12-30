@@ -2839,7 +2839,7 @@ export function extractUnmodifiedBaselinePackage({
 /**
  * Genuine same-Postgres in-place runtime upgrade proof from UNMODIFIED 6-file `c0fc9db5`
  * (`MondayV3 3.19.0`, `implementation.sha256 = 201c18e9...`) -> UNMODIFIED 6-file P4 HEAD
- * (`MondayV3 3.20.1`, `implementation.sha256 != 201c18e9...`) on `@mdn-foundry/engine 0.20.2 @ 896a92f`.
+ * (`MondayV3 3.20.2`, `implementation.sha256 != 201c18e9...`) on `@mdn-foundry/engine 0.20.2 @ 82bdc32`.
  *
  * ZERO hybrid packages, ZERO manifest rewrites:
  * 1. Boots the isolated Docker Compose stack (`postgres` + `bootstrap` + `gateway`/`worker`/`indexer`/`edge`)
@@ -3170,7 +3170,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
 
     // Verify upgraded live definition retains 3.19.0 Research Lab (#180), Evidence/Decision (#185), ResearchRun (#187), Replication (#188), Forward Replication (#191), 3.12.0 Polymarket structs + P4 types!
     const upgradedDef = await opClient.service('raw_definition', {});
-    assert.equal(upgradedDef.version, '3.20.1');
+    assert.equal(upgradedDef.version, '3.20.2');
     const pmStruct = (upgradedDef.structTypes ?? []).find((s) => s.apiName === 'PredictionMetricsSpec');
     assert.ok(pmStruct, 'Upgraded ontology must preserve 3.12.0 PredictionMetricsSpec');
     const faStruct = (upgradedDef.structTypes ?? []).find((s) => s.apiName === 'ForecastAssessmentSpec');
