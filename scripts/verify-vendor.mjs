@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 export const PINNED = Object.freeze({
   version: '0.20.2',
-  source: '82bdc32b0ec7f9f766919f19f5a5230050752a7f',
+  source: 'f3bfa695617ee620a7887fa935ce66dcdcd92d96',
   file: 'mdn-foundry-engine-0.20.2.tgz',
-  sha256: '2831b7f888306cc2c0ba2d668ecde5bb3d802ffad163d5522b538682e8019322',
+  sha256: 'b00be6c06efde24e8944c151a72fbfadf040e8d01481c9ff407e878bea148d5c',
 });
 
 export function verifyVendor(root = new URL('../vendor/mdn-foundry/', import.meta.url)) {

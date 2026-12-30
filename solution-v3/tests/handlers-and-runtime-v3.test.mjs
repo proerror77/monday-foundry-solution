@@ -14568,7 +14568,7 @@ test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=
     const headImplSha = createHash('sha256').update(headImplBytes).digest('hex');
     const headDefDigest = '2'.repeat(64);
     writeFileSync(join(originRepo, 'solution-v3', 'package', 'implementation.mjs'), headImplBytes);
-    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.20.2', digest: headDefDigest }) + '\n');
+    writeFileSync(join(originRepo, 'solution-v3', 'package', 'mondayv3.package.json'), JSON.stringify({ version: '3.20.3', digest: headDefDigest }) + '\n');
     writeFileSync(join(originRepo, 'solution-v3', 'package', 'manifest.json'), JSON.stringify({
       format: 'ontology-installation-v1',
       definition: 'mondayv3.package.json',
