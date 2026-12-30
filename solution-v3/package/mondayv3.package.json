@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.0",
-  "digest": "ba368cc1242486c08f86dc325b8eb79d49eabe4dc13a8dbaf3ac5101836d08c6",
+  "digest": "7c9a53ca8666caf074d6c732581054f3418b84ff96ba44e3fa1a5112a3547c3b",
   "document": {
     "id": "MondayV3",
     "version": "3.20.0",
@@ -2184,7 +2184,7 @@
           },
           {
             "function": "RecommendNextResearchAxis",
-            "text": "立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。"
+            "text": "只用合规反馈建议研究方向，保留无引导对照。没有推荐时说明原因，停止自动立项。不得换数据家族或种子重试以取得推荐。"
           },
           {
             "function": "EvaluateMultipleTestingGate",
@@ -22658,7 +22658,7 @@
       },
       {
         "apiName": "RecommendNextResearchAxis",
-        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁与统一 PIT asOf 过滤，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录",
+        "description": "按合规的 train/inner_dev 反馈建议研究方向。边界不可用、无评分反馈或引导得分并列时返回 reason、空排名和 null 推荐。建议不授权实验。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,

@@ -313,6 +313,7 @@ export function buildNextStudyExecutionInputFromRecommendation({
   unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
   knownAt = null,
 }) {
+  if (recommendation?.reason) throw new Error(`No study planned: ${recommendation.reason}`);
   if (!recommendation || typeof recommendation.recommendedAxis !== 'string' || typeof recommendation.recommendedAllocationMode !== 'string') {
     throw new Error('RecommendNextResearchAxis response must provide recommendedAxis and recommendedAllocationMode');
   }
@@ -468,6 +469,7 @@ export async function selectNextFundingStudyInput({
       includeContainmentAudit: false,
     }),
   ]);
+  if (recommendation.reason) return { recommendation, directivesRes, nextInput: null };
   const pitFilteredDirectives = filterDirectivesByPitAsOfRunner(directivesRes?.eligibleDirectives ?? [], normalizedAsOf);
   const nextInput = buildNextStudyExecutionInputFromRecommendation({
     recommendation,
@@ -734,6 +736,7 @@ export async function selectNextFundingStudyInputWithKnowledgeRecall({
       includeContainmentAudit: false,
     }),
   ]);
+  if (recommendation.reason) return { recommendation, directivesRes, nextInput: null };
   const targetAxis = hypothesisAxis ?? recommendation.recommendedAxis;
   const knowledgeNetwork = await foundryClient.call('QueryResearchKnowledgeNetwork', {
     asOf: normalizedAsOf,

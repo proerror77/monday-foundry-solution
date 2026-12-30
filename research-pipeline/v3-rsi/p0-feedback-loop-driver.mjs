@@ -1193,7 +1193,7 @@ export async function runIsolatedP0FeedbackLoopProof({
   //     Uses the canonical PRE_FIXED_UNGUIDED_FUNDING_CONFIG (NO artificially forced axis difference!)
   const nextSplits = planNonSlidingFundingSplits();
   const nextStudyId = 'gov:study:p0-funding-next-round-guided';
-  const planned = await selectNextFundingStudyInput({
+  const planInput = {
     foundryClient: research,
     paradigm: 'cross_arb_carry',
     asOf,
@@ -1205,7 +1205,14 @@ export async function runIsolatedP0FeedbackLoopProof({
     snapshotRefId: 'funding-lake-f499cc17caa77b53',
     baselineProgramRef: fundingR1ProgId,
     targetThreshold: 5.0,
-  });
+  };
+  const tied = await selectNextFundingStudyInput(planInput);
+  assert.equal(tied.recommendation.reason, 'tied_scores');
+  assert.equal(tied.nextInput, null);
+  // Independently exercise the seeded policy with the same verified feedback.
+  const planned = await selectNextFundingStudyInput({ ...planInput, seed: 'p0-isolated-thompson' });
+  assert.equal(planned.recommendation.policyMode, 'deterministic_thompson_beta');
+  assert.ok(planned.nextInput, planned.recommendation.reason);
   assert.equal(
     planned.nextInput.unguidedComparison.unguided.hypothesisAxis,
     PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,

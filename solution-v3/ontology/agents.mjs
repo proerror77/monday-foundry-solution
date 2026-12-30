@@ -60,7 +60,7 @@ export const V3_AGENT_PROFILES = [
       { function: 'QueryResearchKnowledgeNetwork', text: '立项 CreateStudy 前以显式 PIT asOf 调用投研知识网络，在严格先权限/分区/as-of过滤 -> 再语义排序 -> 再逐跳图扩展下召回相似假设、历史失败、支持证据、反例、适用市场条件与不确定度，并写入下一轮假设约束。' },
       { function: 'QueryFactorAssets', text: '登记或复用因子资产前先以显式 PIT asOf 检索既有 Factor / FactorVersion 及其证伪留痕，避免重复注册等价因子定义。' },
       { function: 'QueryFactorFactoryStatus', text: '启动新一轮自动化因子挖掘前先以显式 PIT asOf 查询既有工厂批次的累计多重检验分母（N_cumulative）、已淘汰表达式与高相关碰撞轴及负向模型基线，杜绝分母重置与重复试错。' },
-      { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
+      { function: 'RecommendNextResearchAxis', text: '只用合规反馈建议研究方向，保留无引导对照。没有推荐时说明原因，停止自动立项。不得换数据家族或种子重试以取得推荐。' },
       { function: 'EvaluateMultipleTestingGate', text: '评估候选改进前先核查同数据集血缘累计试错次数与 Bailey/DSR luck_bar 门槛，拒绝仅靠高频试错碰出的噪声。' },
       { function: 'InspectPredictionResearchDirectives', text: '针对预测市场与 Polymarket/NBA 课题，先校验 Study 与 PlaybookProgram 已覆盖所有生效教训指令；校准与 FLB 研究必须以 Brier Advantage、Log-Loss、ECE、扣除 V2 f*p*(1-p) 费率与无风险利率 r_f 后的年化超额收益、NegRisk 单纯形一致性与 Maker 排队逆向选择敏感度为口径，严禁直接套用 2002-2007 Intrade 参数；链上钱包逆向分析仅用于假设发现而非盲目跟单。' },
       { action: 'CreateStudy', text: '立项事件驱动预测课题若引入社会舆情/新闻信号，必须坚持严格前向 PIT（pitForwardOnly=true、仅限活跃未决事件、不可变 knownAt + SHA-256 evidenceDigest + 内联信源引证与红队风险批评），严禁将历史社媒数据回填进回测样本。' },

@@ -1221,6 +1221,7 @@ async function collectPermittedResearchFeedbackQuery(
   eligibleDirectives.sort((a, b) => a.directiveId.localeCompare(b.directiveId, 'en'));
 
   return {
+    globalBoundaryUnavailable,
     eligibleStudies,
     eligibleStudyById,
     rejectedStudies,
@@ -7090,28 +7091,21 @@ export const queries = {
     const actualControlRatio = totalScheduled > 0 ? Number((totalControl / totalScheduled).toFixed(4)) : 0;
     const needsControlArm = controlArmRatio > 0 && totalScheduled >= 1 && actualControlRatio < controlArmRatio;
 
-    let recommendedAxis;
-    let recommendedAllocationMode;
-    let orderedAxes;
-    if (needsControlArm) {
-      recommendedAllocationMode = 'unguided_control';
-      orderedAxes = [...axes].sort(
-        (a, b) => (a.studyCount - b.studyCount) || ((a.wins + a.losses) - (b.wins + b.losses)) || a.axis.localeCompare(b.axis, 'en'),
-      );
-      recommendedAxis = orderedAxes[0].axis;
-    } else {
-      recommendedAllocationMode = 'bandit_guided';
-      orderedAxes = [...axes].sort(
-        (a, b) => (b.selectionScore - a.selectionScore) || a.axis.localeCompare(b.axis, 'en'),
-      );
-      recommendedAxis = orderedAxes[0].axis;
-    }
-
-    const ranking = orderedAxes.map((a) => a.axis);
+    // Control allocation restores a predeclared quota. It does not rank guided hypotheses.
+    const orderedAxes = [...axes].sort(needsControlArm
+      ? (a, b) => (a.studyCount - b.studyCount) || ((a.wins + a.losses) - (b.wins + b.losses)) || a.axis.localeCompare(b.axis, 'en')
+      : (a, b) => b.selectionScore - a.selectionScore || a.axis.localeCompare(b.axis, 'en'));
     const topAxis = orderedAxes[0];
-    // Rationale depends STRICTLY on permitted recalled train/inner_dev feedback & axis stats (bit-for-bit invariant to restricted inputs!)
-    const rationale = needsControlArm
-      ? `Selected axis '${recommendedAxis}' under unguided_control to restore control ratio (${actualControlRatio} < target ${controlArmRatio}); axis has studyCount=${topAxis.studyCount}, wins=${topAxis.wins}, losses=${topAxis.losses}, posteriorMean=${topAxis.posteriorMean}, score=${topAxis.selectionScore} from ${recalledFeedbackIds.length} permitted train/inner_dev feedback record(s) and ${recalledDirectiveIds.length} clean directive(s).`
+    let reason;
+    if (collected.globalBoundaryUnavailable) reason = 'boundary_unavailable';
+    else if (!totalOutcomes) reason = 'no_scored_feedback';
+    else if (!needsControlArm && topAxis.selectionScore === orderedAxes[1].selectionScore) reason = 'tied_scores';
+
+    const recommendedAxis = reason ? null : topAxis.axis;
+    const recommendedAllocationMode = reason ? null : needsControlArm ? 'unguided_control' : 'bandit_guided';
+    const ranking = reason ? [] : orderedAxes.map(a => a.axis);
+    const rationale = reason ? `No research axis selected (${reason}).` : needsControlArm
+      ? `Selected axis '${recommendedAxis}' under unguided_control to restore control ratio (${actualControlRatio} < target ${controlArmRatio}).`
       : `Selected axis '${recommendedAxis}' under bandit_guided (${seed ? 'deterministic_thompson_beta' : 'deterministic_beta_ucb'}) with top score=${topAxis.selectionScore} (posteriorMean=${topAxis.posteriorMean}, alpha=${topAxis.alpha}, beta=${topAxis.beta}, wins=${topAxis.wins}, losses=${topAxis.losses}) from ${recalledFeedbackIds.length} permitted train/inner_dev feedback record(s) and ${recalledDirectiveIds.length} clean directive(s).`;
 
     return {
@@ -7120,6 +7114,7 @@ export const queries = {
       asOf: hasAsOf ? asOfNormalized : null,
       policyMode: seed ? 'deterministic_thompson_beta' : 'deterministic_beta_ucb',
       allowedSplitRoles: ['train', 'inner_dev'],
+      ...(reason ? { reason } : {}),
       recommendedAxis,
       recommendedAllocationMode,
       ranking,
