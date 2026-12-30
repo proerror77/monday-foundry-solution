@@ -1279,8 +1279,9 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           datasetFamily: FUNDING_DATASET_FAMILY,
           role: 'inner_dev',
           frozen: true,
-          rangeFrom: '2026-12-29T00:00:00.000Z',
-          rangeTo: '2026-12-30T00:00:00.000Z',
+          // Keep the interval open at both cutoffs, even after the original fixture date.
+          rangeFrom: new Date(asOfCurrentMs - 3600_000).toISOString(),
+          rangeTo: new Date(asOfCurrentMs + 23 * 3600_000).toISOString(),
           knownAt: histR1KnownAt,
           dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
           markings: [],
@@ -1470,6 +1471,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   const recAfterPitOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
   const dirAfterPitResearch = await research.call('ListEligibleResearchDirectives', dirBaseParams);
   const dirAfterPitOperator = await operator.call('ListEligibleResearchDirectives', dirBaseParams);
+  assert.deepEqual(knAfterPitResearch, knBaseResearch, 'Future facts must not change the historical network');
   assert.equal(JSON.stringify(knAfterPitResearch), knBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (research-agent)');
   assert.equal(JSON.stringify(knAfterPitOperator), knBaseOperatorRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (operator)');
   assert.equal(JSON.stringify(recAfterPitResearch), recBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in RecommendNextResearchAxis (research-agent)');
