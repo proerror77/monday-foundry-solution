@@ -21,6 +21,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { environment, ISSUER, TENANT } from '../../scripts/environment.mjs';
 import {
@@ -159,6 +160,30 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   assert.equal(maker(current).state, 'Planning');
   assert.ok(maker(current).revision > maker(historical).revision);
   assert.deepEqual(maker(current).openReviews.map(row => row.reviewId), [reviewId]);
+
+  // Send exactly the two reads allowed by the dual-pinned MDN-Agents connection.
+  const mcp = new McpClient({ name: 'research-read-parity', version: '1.0.0' });
+  const call = async (name, args) => {
+    const reply = await mcp.callTool({ name, arguments: { organization: 'monday', ontology: 'MondayV3', ...args } });
+    assert.ok(!reply.isError, reply.content[0]?.text);
+    return JSON.parse(reply.content[0].text);
+  };
+  try {
+    await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp/agent-core', env.base), {
+      requestInit: { headers: { Authorization: 'Bearer ' + await env.token('research-agent') } },
+    }));
+    const studies = await call('query_ontology', {
+      query: { type: 'Study', where: { studyId: maker(current).studyId }, limit: 1 },
+    });
+    const [study] = studies.items;
+    assert.equal(study.ref.id, maker(current).studyId);
+    assert.equal(study.revision, maker(current).revision);
+    assert.equal(study.properties.state, maker(current).state);
+    const index = await call('evaluate_ontology', { function: 'QueryResearchLabIndex', input: { asOf: beforeChange } });
+    assert.deepEqual(maker(index), maker(historical));
+  } finally {
+    await mcp.close();
+  }
 
   // 3. RegisterPlaybookProgram FAILS CLOSED (409) when omitting active directive; SUCCEEDS when addressing it.
   await assert.rejects(
@@ -417,7 +442,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.20.1');
+    assert.equal(applied.installation.components['monday-v3'], '3.20.2');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -3356,7 +3381,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
 
-    // 1. Execute official pre-P3 baseline -> current P3+ (3.20.1) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
+    // 1. Execute official pre-P3 baseline -> current P3+ (3.20.2) in-place Apollo upgrade + stale grant revocation + HTTP 403/200 RBAC & immutable-audit quarantine proofs
     const upgradeProof = await runOfficialMainlineToP3UpgradeRbacProof({
       env: p3Env,
       project: p3Env.project,
@@ -3365,7 +3390,7 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     });
     assert.equal(upgradeProof.schema, 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1');
     assert.equal(upgradeProof.preUpgradeQueryFactorFactoryStatusAbsentVerified, true);
-    assert.equal(upgradeProof.upgradedOntologyVersion, '3.20.1');
+    assert.equal(upgradeProof.upgradedOntologyVersion, '3.20.2');
     assert.notEqual(upgradeProof.baselineDefinitionDigest, upgradeProof.upgradedDefinitionDigest);
     assert.equal(upgradeProof.dbWipedDuringUpgrade, false);
     assert.equal(upgradeProof.upgradeAction, 'upgrade-activated');
@@ -3469,7 +3494,7 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     assert.notEqual(upgradeProof.postUpgradeRuntimeId, upgradeProof.preUpgradeRuntimeId);
     assert.equal(upgradeProof.samePostgresContainerVerified, true);
     assert.ok(upgradeProof.immutableReleaseLedgerCount >= 2);
-    assert.equal(upgradeProof.upgradedVersion, '3.20.1');
+    assert.equal(upgradeProof.upgradedVersion, '3.20.2');
     assert.equal(upgradeProof.upgradeAction, 'in-place-runtime-switch-same-postgres');
     assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
     assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
