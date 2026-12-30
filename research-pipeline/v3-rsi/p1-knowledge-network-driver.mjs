@@ -1264,6 +1264,19 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     periodTo: '2026-12-20T20:00:00.000Z',
     knownAt: histR1KnownAt,
   });
+  // Keep only rangeTo in the future, even at the later positive-control cutoff.
+  const halfDayMs = 12 * 3_600_000;
+  const futureRange = {
+    rangeFrom: new Date(asOfCurrentMs - halfDayMs).toISOString(),
+    rangeTo: new Date(asOfCurrentMs + halfDayMs).toISOString(),
+    knownAt: histR1KnownAt,
+  };
+  assert.ok(
+    Date.parse(futureRange.knownAt) <= asOfCurrentMs
+      && Date.parse(futureRange.rangeFrom) <= asOfCurrentMs
+      && Date.parse(futureRange.rangeTo) > Date.parse(asOfAfterFutureClean),
+    'PIT split must be known and started, but unfinished at both cutoffs',
+  );
   await submitBatchAndWait(operator, {
     source: 'ValidationSplitSource',
     stream: 'p1-pit-neg-splits',
@@ -1279,10 +1292,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           datasetFamily: FUNDING_DATASET_FAMILY,
           role: 'inner_dev',
           frozen: true,
-          // Keep the interval open at both cutoffs, even after the original fixture date.
-          rangeFrom: new Date(asOfCurrentMs - 3600_000).toISOString(),
-          rangeTo: new Date(asOfCurrentMs + 23 * 3600_000).toISOString(),
-          knownAt: histR1KnownAt,
+          ...futureRange,
           dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
           markings: [],
         },
