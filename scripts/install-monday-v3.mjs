@@ -6,7 +6,7 @@
 // 2. Seals an immutable `mdn-solution-package-v1` via `@mdn-foundry/engine`'s `packageSolution` and resolves
 //    an RLS-isolated `mdn-solution-overlay-v1` (`org: monday`, `ontology: MondayV3`) via `resolveSolutionForCustomer`.
 // 3. Packs a deterministic, content-addressed MDN-Apollo v0.7.0 `.tar.gz` release archive containing `release.json`
-//    (`kind: "solution"`, `migration: { mode: "online", reversible: true, minFromVersion: "2.5.0" }`),
+//    (`kind: "solution"`, `migration: { mode: "online", reversible: false, minFromVersion: "2.5.0" }`),
 //    `solution-package.json`, `solution-overlay.json`, `apollo-release-manifest.json`, and `package/*`.
 // 4. Installs, prepares an upgrade for, or read-only verifies `MondayV3` on a unified MDN Foundry endpoint
 //    (and supports MDN-Apollo Site Rollout Adapter invocation: `--apollo-adapter <apply|verify> <target> <sha256> <tar.gz>`).
@@ -55,9 +55,10 @@ export const REQUIRED_V3_PACKAGE_FILES = Object.freeze([
   'automate.json',
   'operations.json',
 ]);
+// A 3.19.0 site gains four research types. An online downgrade cannot remove them.
 export const V3_APOLLO_MIGRATION = Object.freeze({
   mode: 'online',
-  reversible: true,
+  reversible: false,
   minFromVersion: '2.5.0',
 });
 export const V3_APOLLO_COMPATIBILITY = Object.freeze({

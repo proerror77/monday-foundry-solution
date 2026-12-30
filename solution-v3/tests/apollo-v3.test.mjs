@@ -728,7 +728,7 @@ test('MondayV3 SolutionPackage & Overlay seal deterministically and dry-run succ
   assert.equal(first.action, 'dry-run');
   assert.equal(first.manifestSha256, second.manifestSha256);
   assert.equal(first.verification.ok, true);
-  assert.deepEqual(first.migration, { mode: 'online', reversible: true, minFromVersion: '2.5.0' });
+  assert.deepEqual(first.migration, { mode: 'online', reversible: false, minFromVersion: '2.5.0' });
 });
 
 test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive conforming to contracts.md', () => {
@@ -758,7 +758,10 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     assert.match(release.foundry.version, /^\d+\.\d+\.\d+/);
     assert.equal(release.ontology.id, 'MondayV3');
     assert.equal(release.ontology.version, '3.20.3');
-    assert.deepEqual(release.migration, { mode: 'online', reversible: true, minFromVersion: '2.5.0' });
+    assert.deepEqual(release.migration, { mode: 'online', reversible: false, minFromVersion: '2.5.0' });
+    const manifest = JSON.parse(readFileSync(join(extractDir, 'apollo-release-manifest.json'), 'utf8'));
+    assert.deepEqual(manifest.migration, release.migration);
+    assert.deepEqual(receipt.migration, release.migration);
     assert.deepEqual(release.namespace.coexistsWith, ['Monday', 'MondayV2']);
     assert.equal(release.dependencies['mdn-foundry'], '>=0.20.2 <1.0.0');
     assert.equal(release.compatibility.foundry, '>=0.20.2 <1.0.0');

@@ -39,6 +39,8 @@ Automatic planning stops if protection or scoring evidence cannot distinguish a 
 Release `3.20.3` pins Foundry [`f3bfa69`](https://github.com/proerror77/MDN-Foundry/commit/f3bfa695617ee620a7887fa935ce66dcdcd92d96).
 The engine shares async storage across access measurements and rechecks transient freshness warnings during active builds.
 The business types, handlers, permissions and automation rules match 3.20.2.
+An online upgrade from 3.19.0 adds four research types.
+Apollo must not downgrade in place. Restoring 3.19.0 requires a maintenance window and a validated projection.
 
 ## Model research decisions
 
