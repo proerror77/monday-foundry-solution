@@ -3,6 +3,18 @@
 研究员和 ResearchAgent 可以从单个业务编号开始复核。以下查询都使用当前调用者的权限。
 它们不改写历史记录，不生成评估凭证，也不授权交易。
 
+## 受管会话如何复盘？
+
+[单步配置](../../research-pipeline/configs/study-review.mjs)只生成 MDN-Agents 草稿。优先复用站点已有的同范围配置。
+使用站点核准的研究员连接、团队、环境、模型和 `/mcp/agent-core` 地址。不得借用巡检或管理员身份。
+用 `studyReviewDrafts({ teamId, environmentId, provider, model, endpoint, server })` 检查连接回读。
+`agent` 是 Agent 草稿。独立发布后，将其实际记录传给 `workflow(current)` 生成手动工作流草稿。
+启用前核对实际 AgentVersion、只读角色、工具和 TaskGrant。配置不授予权限。
+
+问题放在 `input_payload.question`。按标题定位后重读原课题，直接核查其保护边界。避免用全量索引回答单个课题的问题。
+等待时保留原 WorkflowRun 和会话。由受管 Worker 消费已有的 `tool.result`，不得重建任务。
+核查模型输入中的原始引用和版本，再回读原会话的最终回答。模拟模型只能验证传递过程。
+
 ## 当时的课题进展到哪一步？
 
 用 `QueryResearchLabIndex({ asOf, includeTerminal: true })` 读取指定时刻已知的课题版本、复核记录和研究证据。
