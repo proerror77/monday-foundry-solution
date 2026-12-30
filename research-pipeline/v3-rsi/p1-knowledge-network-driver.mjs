@@ -848,7 +848,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   assert.equal(knBaseResearchReqAudit.lineageVerification.containmentAudit, undefined, 'research-agent must NEVER receive containmentAudit even when includeContainmentAudit=true');
   assert.equal(JSON.stringify(knBaseResearchReqAudit), knBaseResearchRaw, 'research-agent with includeContainmentAudit=true must return identical RAW JSON');
 
-  const recBaseParams = { paradigm: 'cross_arb_carry', datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent, explorationWeight: 1.0, controlArmRatio: 0.25 };
+  const recBaseParams = { seed: 'p1-isolated-thompson', paradigm: 'cross_arb_carry', datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent, explorationWeight: 1.0, controlArmRatio: 0.25 };
   const dirBaseParams = { datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent };
   const recBaseResearch = await research.call('RecommendNextResearchAxis', recBaseParams);
   const recBaseOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
@@ -930,13 +930,8 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   // Use one predeclared Thompson seed across principals, replays and PIT checks.
   const planWithRecall = (foundryClient) => selectNextFundingStudyInputWithKnowledgeRecall({
     foundryClient,
-    seed: 'p1-isolated-thompson',
-    paradigm: 'cross_arb_carry',
-    asOf: asOfCurrent,
+    ...recBaseParams,
     queryText: queryParams.queryText,
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
     studyId: nextStudyId,
     cycleStamp: '20261225T120000Z',
     splits: nextSplits,
@@ -946,6 +941,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     knownAt: asOfCurrent,
   });
   const planFirst = await planWithRecall(research);
+  assert.deepEqual(planFirst.recommendation, recBaseResearch);
   assert.ok(planFirst.withKnowledgeRecall, planFirst.recommendation.reason);
   const planSecond = await planWithRecall(research);
   assert.equal(

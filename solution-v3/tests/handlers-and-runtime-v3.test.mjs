@@ -3318,6 +3318,17 @@ test('Research axis abstains without a boundary or scored outcomes, even with a 
     assert.equal(result.nextInput, null);
     assert.equal(result.withKnowledgeRecall, undefined);
     assert.ok(!calls.includes('QueryResearchKnowledgeNetwork'));
+    calls.length = 0;
+    const splits = { datasetFamily };
+    await assert.rejects(
+      plan({ foundryClient, splits, datasetFamily: 'monday.funding_lake.v1' }),
+      /datasetFamily/,
+    );
+    assert.deepEqual(calls, []);
+    const inferred = await plan({ foundryClient, splits });
+    assert.equal(inferred.recommendation.datasetFamily, datasetFamily);
+    assert.equal(inferred.recommendation.reason, 'boundary_unavailable');
+    assert.equal(inferred.nextInput, null);
   }
 });
 
@@ -3393,6 +3404,14 @@ test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enf
   assert.equal(tied.recommendedAxis, null);
   assert.equal(tied.recommendedAllocationMode, null);
   assert.deepEqual(tied.ranking, []);
+  const quota = { paradigm: 'trend_alpha', asOf, controlArmRatio: 0.4, seed: 'week-2026-52' };
+  const control = await queries.RecommendNextResearchAxis(quota, opCtx);
+  assert.equal(control.recommendedAllocationMode, 'unguided_control');
+  assert.equal(control.recommendedAxis, recCtrl.recommendedAxis);
+  g.records.delete('EvaluationReport:gov:ev:3');
+  const empty = await queries.RecommendNextResearchAxis(quota, opCtx);
+  assert.equal(empty.reason, 'no_scored_feedback');
+  assert.equal(empty.recommendedAllocationMode, null);
 });
 
 test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMandateCapacityImpact)', async () => {
