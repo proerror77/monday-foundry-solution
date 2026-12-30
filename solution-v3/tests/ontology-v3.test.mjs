@@ -2379,15 +2379,16 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
     { objects },
   );
-  // Temporal query check (Codex P2): explicit asOf must forward `asOf: { validAt }` to Study & OperationalReview queries
-  assert.ok(
-    recordedQueries.some((q) => q.type === 'Study' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
-    'QueryResearchLabIndex must pass asOf.validAt to Study temporal query',
-  );
-  assert.ok(
-    recordedQueries.some((q) => q.type === 'OperationalReview' && q.asOf?.validAt === '2026-12-29T00:00:00.000Z'),
-    'QueryResearchLabIndex must pass asOf.validAt to OperationalReview temporal query',
-  );
+  // Reconstruct every mutable input at the same knowledge cutoff under current permissions.
+  for (const type of ['Study', 'OperationalReview', 'ValidationSplit', 'EvaluationReport',
+    'DecisionLog', 'DecisionObservation', 'LearningDirective']) {
+    const reads = recordedQueries.filter(q => q.type === type && q.asOf?.knowledgeAt === labIndex.asOf);
+    assert.equal(reads.length, 1, type);
+    assert.equal(reads[0].asOf.validAt, undefined);
+  }
+  await assert.rejects(queries.QueryResearchLabIndex({ asOf: labIndex.asOf }, {
+    objects: { ...objects, model: { scenario: {} } },
+  }), /historical.*unavailable/i);
   assert.equal(labIndex.schema, 'monday.v3.research_lab_index.v1');
   assert.equal(labIndex.summary.totalStudies, 2);
   assert.equal(labIndex.summary.totalChildBranches, 1);
@@ -2409,7 +2410,7 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     ['P0:gov:review:r007-p0-screening', 'P1:gov:review:r007-p1-exploratory'],
   );
 
-  // Close the P0 review -> Study (in AwaitingPlanApproval) is unblocked and readyForExecution becomes true!
+  // Closing a review can unblock plan review. It cannot grant execution.
   await edits.AdvanceOperationalReview(
     { review: { type: 'OperationalReview', id: 'gov:review:r007-p0-screening' }, toStatus: 'resolved' },
     makeContext('independent-evaluator'),
@@ -2423,12 +2424,42 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
     'Closing P0 OperationalReview must unblock Study transition',
   );
   const afterClose = await queries.QueryResearchLabIndex(
-    { asOf: '2026-12-29T00:00:00.000Z', studySlug: 'r007-fed-warsh-wallets' },
+    { studySlug: 'r007-fed-warsh-wallets' },
     { objects },
   );
   assert.equal(afterClose.summary.openP0Reviews, 0);
   assert.equal(afterClose.studies[1].blockedByP0, false);
-  assert.equal(afterClose.studies[1].readyForExecution, true);
+  assert.equal(afterClose.studies[1].readyForPlanReview, true);
+  assert.equal(afterClose.studies[1].readyForExecution, false);
+  assert.equal(afterClose.studies[1].boundaryProtectionVerified, true);
+  const studyKey = 'Study:gov:study:r007-screening';
+  const original = store.get(studyKey);
+  assert.equal(afterClose.studies[1].revision, original.revision);
+  putObj('Study', original.ref.id, { ...original.properties, datasetFamily: 'monday.bybit_l2_ofp.v1' });
+  const otherFamily = await queries.QueryResearchLabIndex({ studySlug: 'r007-fed-warsh-wallets' }, { objects });
+  assert.equal(otherFamily.studies[1].boundaryProtectionVerified, false);
+  assert.equal(otherFamily.studies[1].readyForPlanReview, false);
+  store.set(studyKey, original);
+  const boundaryKey = 'ValidationSplit:gov:boundary:pm-test';
+  const currentBoundary = store.get(boundaryKey);
+  store.delete(boundaryKey);
+  const noBoundary = await queries.QueryResearchLabIndex({ studySlug: 'r007-fed-warsh-wallets' }, { objects });
+  assert.equal(noBoundary.studies[1].boundaryProtectionVerified, false);
+  assert.equal(noBoundary.studies[1].readyForPlanReview, false);
+  store.set(boundaryKey, currentBoundary);
+
+  const reference = store.get('LearningDirective:gov:dir:pm-maker-fee').properties;
+  for (const scope of ['monday.bybit_l2_ofp.v1', 'trend_alpha', 'prediction_parity_notes', 'unknown']) {
+    const directiveId = 'gov:dir:' + scope;
+    putObj('LearningDirective', directiveId, { ...reference, directiveId, scope });
+  }
+  const familyId = 'gov:dir:family';
+  putObj('LearningDirective', familyId, { ...reference, directiveId: familyId, scope: 'monday.polymarket_onchain.v1' });
+  const scoped = await queries.QueryResearchLabIndex({ studySlug: 'r007-fed-warsh-wallets' }, { objects });
+  assert.deepEqual(scoped.studies[1].missingActiveDirectiveIds, [familyId]);
+  assert.equal(scoped.studies[1].readyForPlanReview, false);
+  assert.ok(scoped.activeDirectives.some(d => d.scope === 'unknown'));
+  assert.equal(scoped.studies[1].datasetFamily, 'monday.polymarket_onchain.v1');
 
   // Executing study must block direct plan mutation via UpdateStudyPlan and report readyForExecution=false (already executing)
   putObj('Study', 'gov:study:r007-screening', {

@@ -10829,19 +10829,25 @@ function quarantineDisputedEvidence(reports, decisions, rejectedReports, rejecte
 
 async function collectPermittedResearchFeedbackQuery(
   objects,
-  { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, wallNowMs = Date.now() } = {},
+  { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, knowledgeAt = null, wallNowMs = Date.now() } = {},
 ) {
   // Capture the same cutoff as the boundary check, before any asynchronous read.
   asOfMs ??= wallNowMs;
   if (!Number.isFinite(asOfMs)) throw new Error('Invalid research feedback cutoff');
-  const [allStudies, allSplits, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
-    queryAllQuery(objects, { type: 'Study' }),
-    queryAllQuery(objects, { type: 'ValidationSplit' }),
-    queryAllQuery(objects, { type: 'EvaluationReport' }),
-    queryAllQuery(objects, { type: 'DecisionLog' }),
-    queryAllQuery(objects, { type: 'DecisionObservation' }),
-    queryAllQuery(objects, { type: 'LearningDirective' }),
+  // Historical evidence uses commit time. Protection always uses today's verified boundaries.
+  const at = knowledgeAt ? { asOf: { knowledgeAt } } : {};
+  const [allStudies, splits, allEvals, allDecisions, allObservations, allDirectives, currentBoundaries] = await Promise.all([
+    queryAllQuery(objects, { type: 'Study', ...at }),
+    queryAllQuery(objects, { type: 'ValidationSplit', ...at }),
+    queryAllQuery(objects, { type: 'EvaluationReport', ...at }),
+    queryAllQuery(objects, { type: 'DecisionLog', ...at }),
+    queryAllQuery(objects, { type: 'DecisionObservation', ...at }),
+    queryAllQuery(objects, { type: 'LearningDirective', ...at }),
+    knowledgeAt ? queryAllQuery(objects, { type: 'ValidationSplit', where: { role: 'boundary_projection' } }) : null,
   ]);
+  const allSplits = currentBoundaries
+    ? [...splits.filter(row => row.properties?.role !== 'boundary_projection'), ...currentBoundaries]
+    : splits;
 
   const studyFamilyById = new Map();
   const studyById = new Map();
@@ -11532,6 +11538,8 @@ async function collectPermittedResearchFeedbackQuery(
   eligibleDirectives.sort((a, b) => a.directiveId.localeCompare(b.directiveId, 'en'));
 
   return {
+    allStudies,
+    hasCurrentBoundary: family => !globalBoundaryUnavailable && isFamilyBoundaryOk(family),
     globalBoundaryUnavailable,
     eligibleStudies,
     eligibleStudyById,
@@ -20993,17 +21001,18 @@ const queries = {
     const { hasAsOf, asOfMs: parsedAsOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'QueryResearchLabIndex');
     const asOfIso = hasAsOf ? asOfNormalized : new Date().toISOString();
     const asOfMs = hasAsOf ? parsedAsOfMs : Date.parse(asOfIso);
-    const isScenarioView = Boolean(objects?.model?.scenario);
-    const temporalClause = !isScenarioView && hasAsOf ? { asOf: { validAt: asOfNormalized } } : {};
-
-    const [allStudies, allStudyReviews, feedbackCollected] = await Promise.all([
-      queryAllQuery(objects, { type: 'Study', ...temporalClause }),
-      queryAllQuery(objects, { type: 'OperationalReview', where: { targetType: 'Study' }, ...temporalClause }),
-      collectPermittedResearchFeedbackQuery(objects, {
-        asOfMs,
-        wallNowMs: Date.now(),
+    if (hasAsOf && objects?.model?.scenario) {
+      throw new Error('Research lab historical view unavailable in a scenario');
+    }
+    const knowledgeAt = hasAsOf ? asOfNormalized : null;
+    const [allStudyReviews, feedbackCollected] = await Promise.all([
+      queryAllQuery(objects, {
+        type: 'OperationalReview', where: { targetType: 'Study' },
+        ...(knowledgeAt ? { asOf: { knowledgeAt } } : {}),
       }),
+      collectPermittedResearchFeedbackQuery(objects, { asOfMs, knowledgeAt, wallNowMs: Date.now() }),
     ]);
+    const { allStudies } = feedbackCollected;
 
     // Reuse canonical containment-filtered eligible directives (excludes sealed/folded markings,
     // historically quarantined leaked directives, and contaminated references).
@@ -21016,7 +21025,6 @@ const queries = {
         recordedAt: dp.recordedAt ?? null,
       }))
       .sort((a, b) => String(a.directiveId).localeCompare(String(b.directiveId)));
-    const activeDirectiveIds = activeDirectives.map((d) => d.directiveId);
 
     const priorityRank = (priority, status) => {
       if (priority === 'P0' || status === 'hard_blocked') return 0;
@@ -21068,7 +21076,7 @@ const queries = {
         if (!childIdsByParent.has(sp.parentStudyRef)) childIdsByParent.set(sp.parentStudyRef, []);
         childIdsByParent.get(sp.parentStudyRef).push(id);
       }
-      visibleStudiesRaw.push({ id, sp });
+      visibleStudiesRaw.push({ id, sp, revision: st.revision });
     }
 
     const visibleStudyIds = new Set();
@@ -21080,7 +21088,7 @@ const queries = {
     let stoppedStudies = 0;
     let totalChildBranches = 0;
 
-    for (const { id, sp } of visibleStudiesRaw) {
+    for (const { id, sp, revision } of visibleStudiesRaw) {
       if (paradigm && sp.paradigm !== paradigm) continue;
       if (studySlug && sp.studySlug !== studySlug) continue;
       const isTerminal = ['Concluded', 'Stopped'].includes(sp.state);
@@ -21094,9 +21102,13 @@ const queries = {
       if (!includeTerminal && isTerminal) continue;
       visibleStudyIds.add(id);
 
+      const boundaryProtectionVerified = feedbackCollected.hasCurrentBoundary(sp.datasetFamily);
       const addressed = Array.isArray(sp.addressedDirectiveRefs) ? sp.addressedDirectiveRefs : [];
       const addressedSet = new Set(addressed);
-      const missingActiveDirectiveIds = activeDirectiveIds.filter((dId) => !addressedSet.has(dId));
+      // Free-text scopes remain visible for review. Only an explicit match creates an obligation.
+      const missingActiveDirectiveIds = activeDirectives
+        .filter(d => d.scope && (d.scope === sp.datasetFamily || d.scope === sp.paradigm) && !addressedSet.has(d.directiveId))
+        .map(d => d.directiveId);
 
       const reviews = [...(openReviewsByStudyId.get(id) ?? [])].sort(
         (a, b) => priorityRank(a.priority, a.status) - priorityRank(b.priority, b.status)
@@ -21114,6 +21126,7 @@ const queries = {
 
       studies.push({
         studyId: id,
+        revision,
         canonicalPath,
         studySlug: sp.studySlug ?? null,
         stageKey: sp.stageKey ?? null,
@@ -21124,6 +21137,7 @@ const queries = {
         state: sp.state ?? 'Proposed',
         owner: sp.owner ?? null,
         paradigm: sp.paradigm ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
         hypothesisAxis: sp.hypothesisAxis ?? null,
         researchAllocationMode: sp.researchAllocationMode ?? null,
         targetMetric: sp.targetMetric ?? null,
@@ -21141,8 +21155,11 @@ const queries = {
         missingActiveDirectiveIds,
         openReviews: reviews,
         blockedByP0,
-        readyForExecution: Boolean(
-          sp.state === 'AwaitingPlanApproval'
+        // An index cannot check an individual run, its approvals and the host permit.
+        boundaryProtectionVerified,
+        readyForExecution: false,
+        readyForPlanReview: Boolean(
+          boundaryProtectionVerified && sp.state === 'AwaitingPlanApproval'
           && !blockedByP0
           && missingActiveDirectiveIds.length === 0
           && typeof sp.falsifiableHypothesis === 'string' && sp.falsifiableHypothesis.trim().length > 0

@@ -137,10 +137,28 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     (err) => err.status === 409,
     'AdvanceStudyState must reject illegal Proposed -> Concluded skip',
   );
+  // Capture a time after creation and before a later state transition and review.
+  const beforeChange = new Date().toISOString();
+  await new Promise(resolve => setTimeout(resolve, 10));
   await research.apply('AdvanceStudyState', {
     study: { type: 'Study', id: 'gov:study:v3-maker-1' },
     toState: 'Planning',
   });
+
+  const reviewId = 'gov:review:maker-history';
+  await evaluator.apply('OpenOperationalReview', {
+    reviewId, target: { type: 'Study', id: 'gov:study:v3-maker-1' },
+    priority: 'P1', triggerCategory: 'exploratory_recheck', reason: 'Check post-fee maker spread.',
+    impactedDecision: 'Plan review', verificationCondition: 'Inspect the original assumptions.',
+  });
+  const historical = await research.call('QueryResearchLabIndex', { asOf: beforeChange });
+  const current = await research.call('QueryResearchLabIndex', {});
+  const maker = index => index.studies.find(row => row.studyId === 'gov:study:v3-maker-1');
+  assert.equal(maker(historical).state, 'Proposed');
+  assert.deepEqual(maker(historical).openReviews, []);
+  assert.equal(maker(current).state, 'Planning');
+  assert.ok(maker(current).revision > maker(historical).revision);
+  assert.deepEqual(maker(current).openReviews.map(row => row.reviewId), [reviewId]);
 
   // 3. RegisterPlaybookProgram FAILS CLOSED (409) when omitting active directive; SUCCEEDS when addressing it.
   await assert.rejects(
@@ -3463,7 +3481,7 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     assert.equal(upgradeProof.prePostParityVerified.inspectEvaluationReport, true);
     assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexNoAsOf, true);
     assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfBaselineStatus, 409);
-    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfPostUpgradeStatus, 409);
+    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfPostUpgradeStatus, 200);
     assert.equal(upgradeProof.p4BitemporalAsOfIndependentVerified, true);
     assert.equal(upgradeProof.researchLab313PreservedVerified, true);
     assert.equal(upgradeProof.cexReplayAndResearchRun317PreservedVerified, true);

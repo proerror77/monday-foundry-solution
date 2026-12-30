@@ -988,7 +988,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'QueryResearchLabIndex',
-    description: '只读投研实验室总索引查询（严格 PIT asOf 与无标记教训隔离）：一次聚合返回活跃/阻塞课题树（含 studySlug/stageKey 分叉谱系、Git/报告摘要锚点、缺失历史教训提示、未闭环 P0/P1/P2 评审队列及就绪度），供云端新会话 Agent 即刻开工',
+    description: '按当时已知的版本查询课题、评审和适用教训。includeTerminal 包含已停止或结束的课题。准备状态仅供计划审阅，不能授权实验。',
     parameters: {
       type: 'object',
       additionalProperties: false,

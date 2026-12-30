@@ -53,7 +53,7 @@ export const V3_AGENT_PROFILES = [
       'CreateLearningDirective', 'RecordHistoricalBackfillReceipt', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
     ],
     instructions: [
-      { function: 'QueryResearchLabIndex', text: '每次云端新会话开工前先调用 QueryResearchLabIndex 掌握全实验室课题地图、studySlug/stageKey 分叉树、未闭环 P0/P1 评审队列与缺失历史教训，避免上下文压缩后跑偏或重复试错。' },
+      { function: 'QueryResearchLabIndex', text: '查已有课题时按需检索，复盘已停止的课题须含终态。读回原课题和修订号，区分参考教训与明确适用的缺项。索引只供审阅，实验须另核 InspectCexReplay、独立批准和主机许可。' },
       { action: 'UpdateStudyPlan', text: '进入算力执行前必须通过 UpdateStudyPlan（或 OntologyScenario 提交独立评审）冻结 falsifiableHypothesis、acceptanceCriteria、screeningSpecDigest 与 budgetCapJson，并按统一 studySlug/stageKey 绑定 gitBranch 与报告 SHA-256。' },
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单、纯比分中场 Stern 吃单、盲目外推 Intrade 2002-2007 参数、历史社媒回填或盲目跟单钱包。' },
       { function: 'QueryHistoricalDataSources', text: '按需回补历史缺口或立项 Polymarket 研究前先以显式 PIT asOf 查询已治理登记的外部历史数据源（AlphaPilot、sii-polymarket-data 链上成交与 pmxt-telonex-l2 盘口增量），严格核验场所白名单（严禁跨市场替代如用 Binance 替代 Bybit）、ProtectedWindowBoundary 未过期防泄漏边界及各源显式边界（sii-polymarket-data 无 L2 盘口挂单快照且为 Polygon 链上结算时间戳、增量采集不含 combos；pmxt-telonex-l2 仅登记数据目录布局且零 LGPL 代码引入），绝不下载重叠受保护/盲测窗口的分区文件。' },
