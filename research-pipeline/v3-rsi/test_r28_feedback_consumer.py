@@ -127,6 +127,11 @@ class FeedbackTests(unittest.TestCase):
         digest = pin or hashlib.sha256(proof_path.read_bytes()).hexdigest()
         return feedback.consume(proof_path, digest, summary_path, self.root)
 
+    def test_abstention_stops_planning(self):
+        self.plan.update(recommendedHypothesisAxis=None, recommendedAllocationMode=None, reason="no_scored_feedback")
+        with self.assertRaisesRegex(ValueError, "No research plan: no_scored_feedback"):
+            self.consume()
+
     def test_reuses_matrices_and_keeps_failures_out(self):
         out = self.consume()
         self.assertEqual([r["innerDevMeanAbsHourlyCsZChange"] for r in out["innerDevAttribution"]],

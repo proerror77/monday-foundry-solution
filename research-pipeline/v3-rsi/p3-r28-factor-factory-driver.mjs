@@ -347,6 +347,7 @@ export async function buildNextStepResearchQueueFromV3({
     independentEvaluatorReviewQueue,
     independentReviewQueueEmptyAccepted: independentEvaluatorReviewQueue.length === 0,
     researchAgentNextPlanningInput: {
+      ...(axisRecommendation.reason ? { reason: axisRecommendation.reason } : {}),
       recommendedHypothesisAxis: axisRecommendation.recommendedAxis,
       recommendedAllocationMode: axisRecommendation.recommendedAllocationMode,
       nextRunPriorCumulativeTrialsFloor: verifiedNextPriorFloor,
