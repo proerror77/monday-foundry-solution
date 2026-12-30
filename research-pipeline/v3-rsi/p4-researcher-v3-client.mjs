@@ -2991,7 +2991,7 @@ export async function runOfficialMainlineToP4UpgradeProof({
     const missingRunId = 'gov:run:p4-upgrade-probe-missing';
     const missingDecisionId = 'gov:dec:p4-upgrade-probe-missing';
     const missingReportId = 'src:eval:p4-upgrade-probe-missing';
-    const labAsOfProbeTs = '2026-12-28T00:00:00.000Z';
+    const labAsOfProbeTs = new Date().toISOString();
 
     const probeMainline319Surface = async (phaseLabel) => {
       const replayPositive = await resClient.call('InspectCexReplay', { runId: replayFixture.run.id });
@@ -3049,7 +3049,8 @@ export async function runOfficialMainlineToP4UpgradeProof({
       let labIndexWithAsOf;
       try {
         const res = await resClient.call('QueryResearchLabIndex', { asOf: labAsOfProbeTs });
-        labIndexWithAsOf = { ok: true, status: 200, totalStudies: res?.summary?.totalStudies ?? null };
+        const study = res.studies.find(row => row.studyId === replayFixture.studyId);
+        labIndexWithAsOf = { ok: true, status: 200, studyId: study?.studyId, state: study?.state };
       } catch (err) {
         labIndexWithAsOf = {
           ok: false,
@@ -3209,7 +3210,9 @@ export async function runOfficialMainlineToP4UpgradeProof({
     assert.deepEqual(postUpgrade.evalReport, preUpgrade.evalReport);
     assert.equal(postUpgrade.labIndexNoAsOfResTotal, preUpgrade.labIndexNoAsOfResTotal);
     assert.equal(postUpgrade.labIndexNoAsOfEvalTotal, preUpgrade.labIndexNoAsOfEvalTotal);
-    assert.deepEqual(postUpgrade.labIndexWithAsOf, preUpgrade.labIndexWithAsOf);
+    assert.equal(postUpgrade.labIndexWithAsOf.status, 200, postUpgrade.labIndexWithAsOf.error);
+    assert.equal(postUpgrade.labIndexWithAsOf.studyId, replayFixture.studyId);
+    assert.equal(postUpgrade.labIndexWithAsOf.state, 'Executing');
 
     // Explicit P4 bitemporal asOf historical proof POST-UPGRADE (proves P4 historical queries succeed independently of QueryResearchLabIndex({ asOf })!)
     const upgFamily = 'p4_upgrade_bitemp_probe';

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.0",
-  "digest": "ba368cc1242486c08f86dc325b8eb79d49eabe4dc13a8dbaf3ac5101836d08c6",
+  "digest": "4a9dbdfe844686239e82f24e8fd7b0b155d406cf894e583bc0a3b9f741e81e3e",
   "document": {
     "id": "MondayV3",
     "version": "3.20.0",
@@ -2156,7 +2156,7 @@
         "instructions": [
           {
             "function": "QueryResearchLabIndex",
-            "text": "每次云端新会话开工前先调用 QueryResearchLabIndex 掌握全实验室课题地图、studySlug/stageKey 分叉树、未闭环 P0/P1 评审队列与缺失历史教训，避免上下文压缩后跑偏或重复试错。"
+            "text": "查已有课题时按需检索，复盘已停止的课题须含终态。读回原课题和修订号，区分参考教训与明确适用的缺项。索引只供审阅，实验须另核 InspectCexReplay、独立批准和主机许可。"
           },
           {
             "action": "UpdateStudyPlan",
@@ -24362,7 +24362,7 @@
       },
       {
         "apiName": "QueryResearchLabIndex",
-        "description": "只读投研实验室总索引查询（严格 PIT asOf 与无标记教训隔离）：一次聚合返回活跃/阻塞课题树（含 studySlug/stageKey 分叉谱系、Git/报告摘要锚点、缺失历史教训提示、未闭环 P0/P1/P2 评审队列及就绪度），供云端新会话 Agent 即刻开工",
+        "description": "按当时已知的版本查询课题、评审和适用教训。includeTerminal 包含已停止或结束的课题。准备状态仅供计划审阅，不能授权实验。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
