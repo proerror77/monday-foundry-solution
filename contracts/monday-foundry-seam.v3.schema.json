@@ -70,8 +70,16 @@
               "type": "array",
               "minItems": 7,
               "maxItems": 7,
-              "uniqueItems": true,
-              "items": { "$ref": "#/$defs/domainIndexListEntry" }
+              "items": { "$ref": "#/$defs/domainIndexListEntry" },
+              "allOf": [
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Market" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Opportunity" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Research" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Strategy" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Risk" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Trading" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Operations" } } } }
+              ]
             }
           ]
         }

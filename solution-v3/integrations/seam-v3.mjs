@@ -22,6 +22,48 @@ export function sha256Canonical(value) {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
+// cold_telemetry.rs hashes ExecutionQualityRollupDigestInput directly with serde_json::to_writer.
+// Its nested structs have disjoint field names, so one ordering covers every object in the payload.
+const ROLLUP_REQUIRED = [
+  'schema_version', 'generated_at', 'strategy_version_id', 'account_id', 'venue_id', 'environment',
+  'window_from', 'window_to', 'trade_count', 'tp_hits', 'sl_hits', 'ttl_exits', 'selectivity_counters',
+  'realized_half_spread_p50_bps', 'realized_half_spread_p90_bps', 'mean_net_bps', 'max_drawdown_pct',
+];
+const ROLLUP_ORDER = new Map([
+  ...ROLLUP_REQUIRED, 'fill_selectivity_gap_bps', 'evaluated_armed_signals', 'missed_deep_wicks_count',
+  'top_symbol', 'top_symbol_share_pct', 'questdb_table_ref', 'portfolio_snapshot_id', 'execution_receipt_ids',
+  'notes', 'feed_validity_transitions', 'oms_reject_escalation', 'fill_markouts_bps', 'onchain_state_checks',
+  'post_only_reject_count', 'cancel_race_fill_count', 'partial_fill_count', 'burst_latency_applied_count', 'missed_touch_queue_count',
+  'stale_count', 'crossed_count', 'gapped_count', 'cancel_all_triggers',
+  'cancel_rejected_count', 'pending_fill_transitions', 'expected_reject_cooldowns', 'fatal_reject_halts',
+  'h0s', 'h1s', 'h2s', 'h4s', 'h8s', 'h16s', 'sample_count',
+  'chain_id', 'venue', 'reorg_resync_count', 'window_drift_count', 'bloom_retry_timeouts', 'last_verified_block', 'chain_ref',
+].map((field, index) => [field, index]));
+const ROLLUP_FLOATS = new Set([
+  'realized_half_spread_p50_bps', 'realized_half_spread_p90_bps', 'mean_net_bps', 'max_drawdown_pct',
+  'fill_selectivity_gap_bps', 'top_symbol_share_pct',
+]);
+
+function rollupDigest(body) {
+  // Partial and enriched adapter inputs use sorted JSON. Never retry a failed Rust digest in that format.
+  if (!ROLLUP_REQUIRED.every(field => Object.hasOwn(body, field))) return sha256Canonical(body);
+  let enriched = false;
+  const json = JSON.stringify(body, (key, value) => {
+    if (typeof value === 'number' && ROLLUP_FLOATS.has(key)) {
+      if (!Number.isFinite(value)) throw new Error(`Invalid rollup float: ${key}`);
+      // serde_json preserves the decimal point on whole f64 values. Rust normalizes -0 to 0.0.
+      const magnitude = Math.abs(value);
+      if (magnitude >= 1e16 || (magnitude > 0 && magnitude < 1e-5)) return JSON.rawJSON(value.toExponential());
+      if (Number.isInteger(value)) return JSON.rawJSON(`${value}.0`);
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const entries = Object.entries(value);
+    if (entries.some(([name]) => !ROLLUP_ORDER.has(name))) enriched = true;
+    return Object.fromEntries(entries.sort(([a], [b]) => ROLLUP_ORDER.get(a) - ROLLUP_ORDER.get(b)));
+  });
+  return enriched ? sha256Canonical(body) : createHash('sha256').update(json).digest('hex');
+}
+
 function assertPipelineKey(type, id) {
   if (typeof id !== 'string' || !ENTITY_KEY.test(id)) {
     throw new Error(`Missing or invalid primary key for ${type}`);
@@ -76,7 +118,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error('executionQualityRollup requires a valid lowercase 64-hex payload_digest');
   }
-  const expected = sha256Canonical(body);
+  const expected = rollupDigest(body);
   if (digest !== expected) {
     throw new Error(`executionQualityRollup payload_digest mismatch (expected ${expected}, got ${digest})`);
   }
@@ -115,7 +157,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     evaluatedArmedSignals: payload.evaluated_armed_signals ?? counters.evaluated_armed_signals,
     submittedOrders: counters.submitted_orders,
     filledOrders: counters.filled_orders,
-    missedDeepWicksCount: payload.missed_deep_wicks_count ?? counters.missed_touch_queue_count,
+    missedDeepWicksCount: payload.missed_deep_wicks_count,
     cancelRaceFillCount: counters.cancel_race_fill_count,
     legRecoveryTriggers: counters.leg_recovery_triggers,
     bundleRevertCount: counters.bundle_revert_count,
@@ -166,16 +208,33 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   };
 }
 
-function ledgerRefs(payload) {
-  const [refs, ...aliases] = ['ontology_refs', 'monday_v3_refs', 'monday_v2_refs']
-    .filter(key => Object.hasOwn(payload, key)).map(key => payload[key]);
+const LEDGER_REF_FIELDS = new Set([
+  'trading_account_ref', 'portfolio_ref', 'execution_venue_ref', 'strategy_version_ref',
+  'latest_receipt_ref', 'latest_snapshot_ref',
+]);
+
+function validateLedgerRefs(refs) {
   if (!refs || typeof refs !== 'object' || Array.isArray(refs)) throw new Error('Missing or invalid ledger refs');
-  if (aliases.some(alias => canonicalJson(alias) !== canonicalJson(refs))) {
-    throw new Error('Conflicting ledger refs');
-  }
+  if (Object.keys(refs).some(key => !LEDGER_REF_FIELDS.has(key))) throw new Error('Unknown ledger ref field');
   assertPipelineKey('MarginAccount', refs.trading_account_ref);
   assertPipelineKey('Portfolio', refs.portfolio_ref);
   assertPipelineKey('ExecutionVenue', refs.execution_venue_ref);
+  for (const field of ['strategy_version_ref', 'latest_receipt_ref', 'latest_snapshot_ref']) {
+    const id = refs[field];
+    if (field !== 'strategy_version_ref' && id == null) continue; // Frozen V1 allows null for absent pointers.
+    if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(id)) {
+      throw new Error(`Invalid ledger refs.${field}`);
+    }
+  }
+}
+
+function ledgerRefs(payload) {
+  const maps = ['ontology_refs', 'monday_v3_refs', 'monday_v2_refs']
+    .filter(key => Object.hasOwn(payload, key)).map(key => payload[key]);
+  if (!maps.length) throw new Error('Missing ledger refs');
+  for (const map of maps) validateLedgerRefs(map);
+  const [refs, ...aliases] = maps;
+  if (aliases.some(alias => canonicalJson(alias) !== canonicalJson(refs))) throw new Error('Conflicting ledger refs');
   return refs;
 }
 
@@ -198,6 +257,7 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error('accountLedgerProjection requires a valid lowercase 64-hex payload_digest');
   }
+  // AccountLedgerProjectionV1 hashes serde_json::to_value, which recursively sorts object keys.
   const expected = sha256Canonical(body);
   if (digest !== expected) {
     throw new Error(`accountLedgerProjection payload_digest mismatch (expected ${expected}, got ${digest})`);

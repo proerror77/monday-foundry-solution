@@ -1755,8 +1755,20 @@ export function createEdits({ domainRelations }) {
       return context.edit(ref, async (graph) => {
         const existing = await tryRead(graph, ref);
         if (!existing) {
-          // Preserve the observed payloadDigest and any host evidenceDigest exactly as submitted.
           await graph.create(ref, { ...input });
+          return;
+        }
+        const { evidenceDigest: previous, ...stored } = existing.properties;
+        const { evidenceDigest, ...submitted } = input;
+        if (previous !== undefined && evidenceDigest !== undefined && previous !== evidenceDigest) {
+          throw new Error('Conflicting evidenceDigest for existing ExecutionReceipt');
+        }
+        if (canonicalJson(stored) !== canonicalJson(submitted)) {
+          throw new Error('Conflicting fields for existing ExecutionReceipt');
+        }
+        // A matching legacy receipt can acquire evidence once. Replays never clear or replace it.
+        if (previous === undefined && evidenceDigest !== undefined) {
+          await graph.edit(ref, existing.revision, { evidenceDigest });
         }
       });
     },

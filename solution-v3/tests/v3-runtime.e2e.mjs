@@ -432,10 +432,17 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   await assert.rejects(operator.apply('RecordExecutionReceipt', {
     ...receiptInput, receiptId, evidenceDigest: evidenceDigest.toUpperCase(),
   }), err => [400, 409, 422].includes(err.status));
-  await operator.apply('RecordExecutionReceipt', { ...receiptInput, receiptId, evidenceDigest });
-  const stored = (await operator.query({ type: 'ExecutionReceipt', where: { receiptId } })).items[0];
+  const record = fields => operator.apply('RecordExecutionReceipt', { ...receiptInput, receiptId, ...fields });
+  const readReceipt = async () => (await operator.query({ type: 'ExecutionReceipt', where: { receiptId } })).items[0];
+  await record({ evidenceDigest });
+  const stored = await readReceipt();
   assert.equal(stored.properties.payloadDigest, SHA_RECEIPT);
   assert.equal(stored.properties.evidenceDigest, evidenceDigest);
+  await record({ evidenceDigest });
+  await assert.rejects(record({ evidenceDigest: 'f'.repeat(64) }));
+  const replayed = await readReceipt();
+  assert.equal(replayed.revision, stored.revision);
+  assert.deepEqual(replayed.properties, stored.properties);
 
   // 7. Published ontology_sql Function routing check (executes on DataFusion kernel when present;
   //    in minimal Node-only local Docker image without native kernel binary, engine explicitly reports 503).

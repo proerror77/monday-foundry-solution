@@ -58,7 +58,7 @@ const SUPPORTED_SCHEMA_KEYWORDS = new Set([
   'items', 'minItems', 'maxItems', 'uniqueItems', 'contains',
   'minLength', 'maxLength', 'pattern', 'format',
   'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
-  'oneOf', 'anyOf', 'not',
+  'oneOf', 'anyOf', 'allOf', 'not',
 ]);
 
 function deepEqualJson(a, b) {
@@ -118,11 +118,8 @@ function assertOnlySupportedKeywords(schema, pointer = '#') {
   }
   if (schema.contains) assertOnlySupportedKeywords(schema.contains, `${pointer}/contains`);
   if (schema.not) assertOnlySupportedKeywords(schema.not, `${pointer}/not`);
-  if (Array.isArray(schema.oneOf)) {
-    schema.oneOf.forEach((s, i) => assertOnlySupportedKeywords(s, `${pointer}/oneOf/${i}`));
-  }
-  if (Array.isArray(schema.anyOf)) {
-    schema.anyOf.forEach((s, i) => assertOnlySupportedKeywords(s, `${pointer}/anyOf/${i}`));
+  for (const key of ['oneOf', 'anyOf', 'allOf']) {
+    schema[key]?.forEach((s, i) => assertOnlySupportedKeywords(s, `${pointer}/${key}/${i}`));
   }
 }
 
@@ -140,6 +137,7 @@ function matchesJsonType(value, expected) {
 /** Strict zero-dependency Draft 2020-12 validator covering all keywords used in contracts/*.schema.json. */
 function validateSchema(rootSchema, value, schema = rootSchema, path = '$') {
   const errors = [];
+  for (const sub of schema.allOf ?? []) errors.push(...validateSchema(rootSchema, value, sub, path));
   if (schema.$ref) {
     const target = resolveJsonPointer(rootSchema, schema.$ref);
     errors.push(...validateSchema(rootSchema, value, target, path));
@@ -532,6 +530,30 @@ test('Contract 1 verifies V3 domain files, byte digests, source ownership and co
     assertValidAgainstSchema(schema, JSON.parse(readFileSync(entry.path, 'utf8')), entry.file);
   }
   const { Market, ...others } = domains;
+  const list = Object.entries(domains).map(([domain, entry]) => ({ domain, ...entry })).reverse();
+  assertValidAgainstSchema(schema, { ...index, domains: list }, 'seven domains in any order');
+  writeIndex({ domains: list, generatedAt: '2026-12-20T20:00:00.123456789+08:00' });
+  assert.equal(verify().verified, true);
+  for (const missing of V3_DOMAINS) {
+    const duplicate = list.filter(entry => entry.domain !== missing);
+    duplicate.push({ ...duplicate[0], file: 'other.json' });
+    assertInvalidAgainstSchema(schema, { ...index, domains: duplicate }, 'duplicate domain with distinct filename');
+    writeIndex({ domains: duplicate });
+    assert.throws(verify, /duplicate/);
+  }
+  for (const generatedAt of [undefined, null, 0, '2025-02-29T00:00:00Z', '2026-12-20', '2026-12-20T12:00:00', '2026-12-20T12:00:00+25:00']) {
+    writeIndex({ generatedAt });
+    assert.throws(verify, /generatedAt/);
+  }
+  const rawIndex = JSON.stringify(index);
+  for (const duplicate of [
+    rawIndex.replace('"schemaVersion":', '"schemaVersion":null,"schemaVersion":'),
+    rawIndex.replace('"Market":', '"\\u004darket":{},"Market":'),
+    rawIndex.replace('"file":', '"file":"wrong.json","file":'),
+  ]) {
+    writeFileSync(path, duplicate);
+    assert.throws(verify, /duplicate JSON/i);
+  }
   writeIndex({ domains: others });
   assert.throws(verify, /missing required Domain "Market"/);
   assert.equal(verifyManifestIndex(dir, { requireIndex: true, domains: ['Trading'] }).verified, true);
@@ -557,6 +579,26 @@ test('Contract 1 verifies V3 domain files, byte digests, source ownership and co
   const marketPath = join(dir, Market.file);
   writeFileSync(marketPath, ' ', { flag: 'a' });
   assert.throws(verify, /SHA-256 digest mismatch/);
+  const writeRawMarket = (raw, recordCount) => {
+    writeFileSync(marketPath, raw);
+    domains.Market = { ...Market, recordCount, sha256: sha256File(marketPath) };
+    writeIndex();
+  };
+  for (const scope of [undefined, null, false, '', ' ']) {
+    writeRawMarket(JSON.stringify({ scope, complete: true, records: {} }), 0);
+    assert.throws(verify, /scope/);
+  }
+  for (const row of [null, false, 0, 'record', []]) {
+    writeRawMarket(JSON.stringify({ scope: 'test:v3', complete: true, records: { Market: [row] } }), 1);
+    assert.throws(verify, /record.*object/i);
+  }
+  writeRawMarket('{"scope":"test","complete":true,"records":{"Market":[{"id":0,"\\u0069d":1}]}}', 1);
+  assert.throws(verify, /duplicate JSON/i);
+  writeRawMarket('{"scope":"test","complete":true,"records":{"Market":[{}],"Market":[]}}', 0);
+  assert.throws(verify, /duplicate JSON/i);
+  writeDomain('Market', { Market: [{ title: '{"title": "quoted"}' }, { title: '}' }] });
+  writeIndex();
+  assert.equal(verify().entries.Market.recordCount, 2);
   writeFileSync(marketPath, JSON.stringify({ scope: 'test:v3', complete: 'false', records: {} }));
   domains.Market.sha256 = sha256File(marketPath);
   writeIndex();
