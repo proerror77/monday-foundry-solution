@@ -609,6 +609,9 @@ test('Cost reviews and risk sets exclude non-actionable predictions before mater
   assert.ok(matches(query, { ...candidate, riskState: 'partial_cost_unverified' }));
   const funding = { costCoverage: 'partial', executable: false, isBenchmark: false, opportunityFamily: 'funding_arb' };
   assert.ok(matches(query, funding));
+  assert.ok(matches(query, { ...funding, rejectionReason: 'none' }));
+  assert.equal(matches(query, { ...funding, rejectionReason: 'stale_quote' }), false);
+  assert.equal(matches(query, { ...candidate, riskState: 'partial_cost_unverified', rejectionReason: 'stale_quote' }), false);
   for (const riskState of [undefined, null, 'rule_basis_exposed']) assert.ok(matches(query, { ...funding, riskState }));
   for (const patch of [
     { isBenchmark: true }, { riskState: 'rejected' }, { executable: true }, { costCoverage: 'complete' },
@@ -628,14 +631,16 @@ test('Cost reviews and risk sets exclude non-actionable predictions before mater
 
 test('RiskBearing includes active positions and excludes historical flat reconciled ones', () => {
   const { expression } = buildV3OperationsSpec().savedObjectSets.find(s => s.name.includes('RiskBearing'));
-  const inRisk = side => expression.sets.some(({ query }) => {
+  const inRisk = (position, reconciliationStatus = 'reconciled') => expression.sets.some(({ query }) => {
     if (!['Position', 'RiskBearing'].includes(query.type)) return false;
-    const props = { side, reconciliationStatus: 'reconciled', riskState: 'reconciled' };
+    const props = { ...position, reconciliationStatus, riskState: reconciliationStatus };
     return Object.entries(query.where ?? {}).every(([k, v]) => props[k] === v)
       && (!query.filter || matchesPredicate(query.filter, props));
   });
-  assert.equal(inRisk('flat'), false);
-  for (const side of ['long', 'short', 'lp_range']) assert.equal(inRisk(side), true);
+  assert.equal(inRisk({ side: 'flat', quantity: '0' }), false);
+  assert.equal(inRisk({ side: 'flat', quantity: '0' }, 'mismatch'), true);
+  assert.equal(inRisk({ quantity: '-2.5' }), true);
+  for (const side of ['long', 'short', 'lp_range', undefined, null]) assert.equal(inRisk({ side, quantity: '1' }), true);
 });
 
 test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {

@@ -1067,19 +1067,21 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     const contagion = sets.find(s => s.name.includes('异常体制波及作战令')).expression;
     const risk = sets.find(s => s.name.includes('RiskBearing')).expression;
     const evaluate = async set => (await apolloClient.service('evaluate_set', { set })).items;
-    for (const side of ['long', 'flat']) {
-      await seedGovernanceFixture(apolloClient, 'PositionSource', 'src:position:alert:' + side, {
-        title: 'Isolated ' + side + ' position', side, quantity: side === 'long' ? '1' : '0', vwapPrice: '1',
+    for (const side of ['long', 'flat', undefined]) {
+      const label = side ?? 'unclassified';
+      await seedGovernanceFixture(apolloClient, 'PositionSource', 'src:position:alert:' + label, {
+        title: 'Isolated ' + label + ' position', side, quantity: side === 'flat' ? '0' : '1', vwapPrice: '1',
         reconciliationStatus: 'reconciled', asOf: AT, nativeSource: 'account_ledger',
       });
     }
     const exposures = await evaluate(risk);
     assert.equal(exposures.some(item => item.ref.type === 'Opportunity'), false);
-    assert.deepEqual(exposures.filter(item => item.ref.id.startsWith('src:position:alert:')).map(item => item.ref.id),
-      ['src:position:alert:long']);
+    assert.deepEqual(exposures.filter(item => item.ref.id.startsWith('src:position:alert:')).map(item => item.ref.id).sort(),
+      ['src:position:alert:long', 'src:position:alert:unclassified']);
     for (const [index, regimeState] of ['toxic_flow_spike', 'normal'].entries()) {
       const id = 'src:regime:alert:' + index;
-      const eventAt = new Date(nbaCapturedMs + (index + 1) * 60_000).toISOString();
+      const eventAt = new Date(nbaCapturedMs + 60_000).toISOString()
+        .replace('.000Z', index === 0 ? '.000900Z' : '.000900001Z');
       await seedGovernanceFixture(apolloClient, 'MarketRegimeSource', id, {
         ...snapshot.properties, regimeState, eventAt, knownAt: eventAt,
       });
@@ -1105,15 +1107,27 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         });
         assert.equal(reviews.items.length, 1);
 
+        const staleId = id + ':late';
+        const staleAt = eventAt.replace('.000900Z', '.000100Z');
+        await seedGovernanceFixture(apolloClient, 'MarketRegimeSource', staleId, {
+          ...snapshot.properties, eventAt: staleAt, knownAt: staleAt, regimeState: 'normal',
+        });
+        assert.equal((await relateV3DomainRecords(apolloClient, { ...input, objectIds: [staleId] })).unlinked, 0);
+        assert.equal((await readMarket()).properties.lastRegimeRef, id);
+
         // Later ingestion, earlier event on the same key. The source still
         // records the fact, but the accepted time and toxic state must survive.
         await seedGovernanceFixture(apolloClient, 'MarketRegimeSource', id, {
           ...snapshot.properties, regimeState: 'normal',
         }, '2026-12-17T08:00:00Z');
         assert.equal((await apolloClient.query({ type: 'MarketRegime', where: { regimeId: id } })).items[0].properties.regimeState, 'normal');
+        await seedGovernanceFixture(apolloClient, 'MarketRegimeSource', 'src:regime:alert', {
+          ...snapshot.properties, eventAt, knownAt: eventAt, regimeState: 'normal',
+        });
         await relateV3DomainRecords(apolloClient, input);
         const accepted = (await readMarket()).properties;
-        assert.equal(Date.parse(accepted.lastRegimeEventAt), Date.parse(eventAt));
+        assert.equal(accepted.lastRegimeRef, id);
+        assert.equal(accepted.lastRegimeEventAt, eventAt);
         assert.equal(accepted.lastRegimeState, 'toxic_flow_spike');
         assert.deepEqual((await evaluate(contagion)).map(r => r.ref.id), [testMandateId]);
 
@@ -1128,7 +1142,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       }
     }
     const history = await apolloClient.query({ type: 'MarketRegime', where: { marketRef: marketId } });
-    assert.equal(history.items.length, 3);
+    assert.equal(history.items.length, 5);
     const late = await relateV3DomainRecords(apolloClient, {
       domain: 'Market', objectTypes: ['MarketRegime'], objectIds: [snapshot.key],
     });
@@ -1169,7 +1183,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     const costAlerts = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewPartialCostOpportunity').rule.query;
     for (const [label, patch] of Object.entries({
       candidate: {}, benchmark: { isBenchmark: true }, rejected: { riskState: 'rejected' },
-      basis: { riskState: 'rule_basis_exposed' },
+      basis: { riskState: 'rule_basis_exposed' }, stale: { riskState: 'partial_cost_unverified', rejectionReason: 'stale_quote' },
     })) {
       await seedGovernanceFixture(apolloClient, 'OpportunitySource', 'src:cost-check:' + label, {
         ...origOppRow.properties, costCoverage: 'partial', executable: false, isBenchmark: false,

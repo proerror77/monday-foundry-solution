@@ -891,16 +891,39 @@ function hasUnresolvedReview(reviews) {
   });
 }
 
+// Date.parse normalizes the offset but discards everything after milliseconds.
+// Keep the remaining six digits as integer nanoseconds, never a floating epoch.
+function regimeOrder(eventAt, state, id) {
+  const ms = Date.parse(eventAt);
+  const fraction = /\.\d{3}(\d{1,6})/.exec(eventAt)?.[1];
+  const ns = Number.isFinite(ms)
+    ? BigInt(ms) * 1_000_000n + (fraction ? BigInt(fraction.padEnd(6, '0')) : 0n)
+    : null;
+  const severity = BLOCKING_REGIME_STATES_GUARD.has(state) ? 2 : state === 'illiquid' ? 1 : 0;
+  return { ns, severity, id: id ?? '' };
+}
+
+function observationOrder(row) {
+  const p = row.properties;
+  return regimeOrder(p.eventAt ?? p.observedAt, p.regimeState, row.ref?.id);
+}
+
+// At the same instant a normal observation cannot clear a blocking state.
+// Compare IDs last so packet order cannot change the winner within a tier.
+function regimeOutranks(a, b) {
+  if (a.ns !== b.ns) return a.ns !== null && (b.ns === null || a.ns > b.ns);
+  if (a.severity !== b.severity) return a.severity > b.severity;
+  return a.id > b.id;
+}
+
 export function latestRegimeByEventAt(regimes) {
   let latest = null;
-  let latestTs = Number.NEGATIVE_INFINITY;
-  for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt ?? reg?.properties?.observedAt;
-    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
-    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
-    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
-      latest = reg;
-      latestTs = score;
+  let order;
+  for (const row of regimes ?? []) {
+    const candidate = observationOrder(row);
+    if (!latest || regimeOutranks(candidate, order)) {
+      latest = row;
+      order = candidate;
     }
   }
   return latest;
@@ -967,10 +990,10 @@ export const latestMarketRegimes = async (objects, marketRef, candidate) => {
 };
 
 export function regressedRegime(market, latest) {
-  const accepted = market.properties?.lastRegimeEventAt;
-  if (!accepted) return false;
-  const eventTime = Date.parse(latest?.properties?.eventAt ?? latest?.properties?.observedAt);
-  return !(eventTime >= Date.parse(accepted));
+  const { lastRegimeEventAt, lastRegimeState, lastRegimeRef } = market.properties;
+  if (!lastRegimeEventAt) return false;
+  const accepted = regimeOrder(lastRegimeEventAt, lastRegimeState, lastRegimeRef);
+  return accepted.ns === null || !latest || regimeOutranks(accepted, observationOrder(latest));
 }
 
 // Approval and readiness must also see a newer fact awaiting relation repair.

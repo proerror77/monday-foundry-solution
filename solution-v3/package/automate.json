@@ -74,9 +74,22 @@
           "isBenchmark": false
         },
         "filter": {
-          "op": "ne",
-          "property": "riskState",
-          "value": "rejected"
+          "op": "all",
+          "predicates": [
+            {
+              "op": "ne",
+              "property": "riskState",
+              "value": "rejected"
+            },
+            {
+              "op": "in",
+              "property": "rejectionReason",
+              "values": [
+                "none",
+                null
+              ]
+            }
+          ]
         }
       },
       "enabled": true

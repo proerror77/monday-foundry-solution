@@ -1655,12 +1655,18 @@
             "query": {
               "type": "Position",
               "filter": {
-                "op": "in",
-                "property": "side",
-                "values": [
-                  "long",
-                  "short",
-                  "lp_range"
+                "op": "any",
+                "predicates": [
+                  {
+                    "op": "ne",
+                    "property": "side",
+                    "value": "flat"
+                  },
+                  {
+                    "op": "ne",
+                    "property": "reconciliationStatus",
+                    "value": "reconciled"
+                  }
                 ]
               }
             }

@@ -626,7 +626,12 @@ export function buildV3OperationsSpec() {
           } } },
           { op: 'query', query: { type: 'MarginAccount', where: { status: 'unknown' } } },
           { op: 'query', query: {
-            type: 'Position', filter: { op: 'in', property: 'side', values: ['long', 'short', 'lp_range'] },
+            // Side is optional. Only a reconciled, explicitly flat position
+            // can be dropped without concealing unknown exposure or a mismatch.
+            type: 'Position', filter: { op: 'any', predicates: [
+              { op: 'ne', property: 'side', value: 'flat' },
+              { op: 'ne', property: 'reconciliationStatus', value: 'reconciled' },
+            ] },
           } },
           { op: 'query', query: {
             type: 'Opportunity', where: { executable: true, isBenchmark: false, riskState: 'bounded' },

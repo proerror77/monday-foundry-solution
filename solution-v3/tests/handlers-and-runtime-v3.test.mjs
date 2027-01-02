@@ -740,7 +740,7 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
   assert.deepEqual(timeSeriesWindows(points, { size: 5, step: 1 }, 'avg'), [{ t: '2026-12-17T00:04:00Z', v: 3.0 }]);
 });
 
-test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation cascade-block MandateApprovalIsEligible', async () => {
+test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation cascade-block MandateApprovalIsEligible', async (t) => {
   const baseRecords = {
     'RiskPolicy:gov:risk:1': { policyId: 'gov:risk:1', allowLiveExecution: false },
     'MarginAccount:src:acc:1': { accountId: 'src:acc:1', reconciliationStatus: 'reconciled', status: 'active' },
@@ -851,6 +851,47 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
   gRegime.records.set('MarketRegime:pending', sample('08', 'toxic_flow_spike'));
   assert.equal(await eligible(), false, 'a newly indexed toxic fact precedes its relation update');
   assert.equal((await queries.InspectMandateReadiness({ mandate }, gRegime.context())).toxicOrBlockedRegimeCount, 1);
+
+  // A selected repair, a full sweep and both decision readers must agree on
+  // the entire ordering key, even when ingestion overwrites the winning row.
+  for (const { name, winner, accepted, replay, rival, competing } of [
+    { name: 'sub-millisecond ordering', winner: 'a', accepted: '06:00:00.000900Z', rival: 'z', competing: '06:00:00.000100Z' },
+    { name: 'replayed winner and lower-ID tie', winner: 'z', accepted: '06:00:00Z', replay: '03:00:00Z', rival: 'a', competing: '06:00:00Z' },
+    { name: 'same instant with offset and higher-ID normal', winner: 'a', accepted: '06:00:00.000000001Z', rival: 'z', competing: '14:00:00.000000001+08:00' },
+  ]) {
+    await t.test(name, async () => {
+      const observation = (time, regimeState) => ({
+        marketRef: 'src:mkt:1', eventAt: '2026-12-10T' + time, regimeState,
+      });
+      const toxic = observation(accepted, 'toxic_flow_spike');
+      const g = mockGraph({ ...baseRecords, 'Market:src:mkt:1': initial, ['MarketRegime:' + winner]: toxic }, baseLinks);
+      const repair = async id => JSON.parse((await edits.RelateV3DomainRecords({
+        domain: 'Market', objectTypes: ['MarketRegime'], ...(id ? { objectIds: [id] } : {}),
+      }, g.context())).id);
+      const state = () => g.records.get('Market:src:mkt:1').properties;
+      const blocked = async () => {
+        assert.equal(await guards.MandateApprovalIsEligible({ mandate }, g.context('risk-officer')), false);
+        assert.equal((await queries.InspectMandateReadiness({ mandate }, g.context())).toxicOrBlockedRegimeCount, 1);
+      };
+      await repair(winner);
+      if (replay) g.records.set('MarketRegime:' + winner, observation(replay, 'normal'));
+      g.records.set('MarketRegime:' + rival, observation(competing, 'normal'));
+      await blocked();
+      for (const id of [rival, undefined]) {
+        const receipt = await repair(id);
+        assert.deepEqual([receipt.linked, receipt.unlinked], [0, 0]);
+        assert.equal(state().lastRegimeRef, winner);
+        assert.equal(state().lastRegimeEventAt, toxic.eventAt);
+        assert.equal(state().lastRegimeState, toxic.regimeState);
+        await blocked();
+      }
+      // One nanosecond after the latest possible winning instant is a real recovery.
+      g.records.set('MarketRegime:recovery', observation('06:00:00.000900001Z', 'normal'));
+      await repair('recovery');
+      assert.equal(state().lastRegimeRef, 'recovery');
+      assert.equal(await guards.MandateApprovalIsEligible({ mandate }, g.context('risk-officer')), true);
+    });
+  }
 
   // 6. Downstream LegImbalanced PositionGroup cascades to block Mandate approval
   const gLeg = mockGraph({ ...baseRecords, 'PositionGroup:src:grp:1': { groupId: 'src:grp:1', state: 'LegImbalanced' } }, baseLinks);
@@ -1817,6 +1858,9 @@ test('Regime key batches maintain one current pointer through ties, late arrival
   assert.equal((await relate(['r3', 'r2'])).unlinked, 0);
   assert.equal((await relate(['r1'])).linked, 0);
   assert.equal((await relate(['r3'])).linked, 0);
+  // The stored ID must break same-tier ties even after the source row regresses.
+  g.records.set('MarketRegime:r3', point('r3', '2026-12-09T00:00:00Z'));
+  assert.equal((await relate(['r2'])).unlinked, 0);
   assert.equal(g.records.get('Market:m').properties.lastRegimeRef, 'r3');
   assert.deepEqual(g.links.get('Market:m:lastRegime'), [{ ref: { type: 'MarketRegime', id: 'r3' } }]);
   const opportunity = await edits.RelateV3DomainRecords({

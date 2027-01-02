@@ -74,8 +74,12 @@ export const V3_AUTOMATE_RULES = [
       query: {
         type: 'Opportunity',
         where: { costCoverage: 'partial', executable: false, isBenchmark: false },
-        // Funding candidates can arrive before risk triage.
-        filter: { op: 'ne', property: 'riskState', value: 'rejected' },
+        // Funding candidates can arrive before risk triage, but an explicit
+        // rejection reason already rules out opening a cost review.
+        filter: { op: 'all', predicates: [
+          { op: 'ne', property: 'riskState', value: 'rejected' },
+          noOpportunityRejection,
+        ] },
       },
       enabled: true,
     },
