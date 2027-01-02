@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-execution-receipt.v3.schema.json",
+  "title": "MondayV3 execution receipt (monday-execution-receipt/v3)",
+  "description": "The executor posts the action input to MondayV3. It keeps the full redacted mandate receipt on the host.",
+  "oneOf": [
+    { "$ref": "#/$defs/recordExecutionReceiptInput" },
+    { "$ref": "#/$defs/persistedExecutionReceipt" }
+  ],
+  "$defs": {
+    "key": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "revision": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
+    "recordExecutionReceiptInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receiptId", "title", "operationId", "externalId", "providerRef", "status", "sequence", "observedAt", "payloadDigest", "verifiedSource"],
+      "properties": {
+        "receiptId": { "$ref": "#/$defs/key" },
+        "title": { "$ref": "#/$defs/text" },
+        "mandateRef": { "$ref": "#/$defs/key" },
+        "operationId": { "$ref": "#/$defs/text" },
+        "externalId": { "$ref": "#/$defs/text" },
+        "providerRef": { "$ref": "#/$defs/text" },
+        "computeEndpointResourceId": { "$ref": "#/$defs/text" },
+        "status": { "$ref": "#/$defs/text" },
+        "sequence": { "type": "integer", "minimum": 0 },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "payloadDigest": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the configuration observed on the host. Activation compares this value with TradingMandate.configDigest and copies it to observedDigest."
+        },
+        "evidenceDigest": {
+          "$ref": "#/$defs/sha256",
+          "description": "Optional SHA-256 of the canonical redacted host execution evidence. The executor sorts object keys recursively and hashes the compact UTF-8 JSON bytes."
+        },
+        "verifiedSource": { "$ref": "#/$defs/text" }
+      }
+    },
+    "receiptEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mandateId", "revision", "kind", "environment", "configDigest", "targetDigest", "providerRef",
+        "computeEndpointResourceId", "verifiedSource", "observedAt", "bundlePath", "commandExitCode",
+        "commandStdout", "commandStderr", "readbackExitCode", "readbackStdout", "readbackStderr"
+      ],
+      "properties": {
+        "mandateId": { "$ref": "#/$defs/key" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "kind": { "enum": ["Activating", "SuspensionRequested", "RetirementRequested"] },
+        "environment": { "enum": ["shadow", "paper", "live_small", "live"] },
+        "configDigest": { "$ref": "#/$defs/sha256", "description": "The requested configuration digest." },
+        "targetDigest": { "$ref": "#/$defs/sha256" },
+        "providerRef": { "$ref": "#/$defs/text" },
+        "computeEndpointResourceId": { "$ref": "#/$defs/text" },
+        "verifiedSource": { "$ref": "#/$defs/text" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "bundlePath": { "type": "string" },
+        "commandExitCode": { "type": "integer" },
+        "commandStdout": { "type": "string" },
+        "commandStderr": { "type": "string" },
+        "readbackExitCode": { "type": "integer" },
+        "readbackStdout": { "type": "string" },
+        "readbackStderr": { "type": "string" }
+      }
+    },
+    "persistedExecutionReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "mandateId", "revision", "receiptId", "confirmationAction", "evidence", "evidenceDigest", "receiptInput"],
+      "properties": {
+        "schemaVersion": { "const": "monday-v3-mandate-receipt/v1" },
+        "mandateId": { "$ref": "#/$defs/key" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "receiptId": { "$ref": "#/$defs/key" },
+        "confirmationAction": {
+          "enum": ["RecordMandateActivated", "RecordMandateActivationFailed", "RecordMandateSuspended", "RecordMandateRetired"]
+        },
+        "evidence": { "$ref": "#/$defs/receiptEvidence" },
+        "evidenceDigest": { "$ref": "#/$defs/sha256", "description": "The executor recomputes this digest from evidence before replay." },
+        "receiptInput": { "$ref": "#/$defs/recordExecutionReceiptInput" }
+      }
+    }
+  }
+}

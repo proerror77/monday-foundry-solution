@@ -408,7 +408,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     (err) => err.status === 409,
     'RecordExecutionReceipt must fail closed on forged governance: operationId prefix',
   );
-  await operator.apply('RecordExecutionReceipt', {
+  const receiptInput = {
     receiptId: 'rcpt:v3-live-1',
     title: 'Verified Host Activation Receipt',
     operationId: 'monday-executor:ActivateStrategy',
@@ -419,12 +419,23 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     observedAt: AT,
     payloadDigest: SHA_RECEIPT,
     verifiedSource: 'monday-executor',
-  });
+  };
+  await operator.apply('RecordExecutionReceipt', receiptInput);
   const evidenceItems = (await operator.query({ type: 'EvidenceBacked', where: { evidenceDigest: SHA_RECEIPT }, limit: 20 })).items;
   assert.deepEqual(evidenceItems.map((i) => `${i.ref.type}:${i.ref.id}`), ['ExecutionReceipt:rcpt:v3-live-1']);
   const lineage = await operator.call('InspectEvidenceLineage', { digest: SHA_RECEIPT });
   assert.equal(lineage.matchCount, 1);
   assert.equal(lineage.records[0].type, 'ExecutionReceipt');
+
+  const receiptId = 'rcpt:v3-evidence-1';
+  const evidenceDigest = 'e'.repeat(64);
+  await assert.rejects(operator.apply('RecordExecutionReceipt', {
+    ...receiptInput, receiptId, evidenceDigest: evidenceDigest.toUpperCase(),
+  }), err => [400, 409, 422].includes(err.status));
+  await operator.apply('RecordExecutionReceipt', { ...receiptInput, receiptId, evidenceDigest });
+  const stored = (await operator.query({ type: 'ExecutionReceipt', where: { receiptId } })).items[0];
+  assert.equal(stored.properties.payloadDigest, SHA_RECEIPT);
+  assert.equal(stored.properties.evidenceDigest, evidenceDigest);
 
   // 7. Published ontology_sql Function routing check (executes on DataFusion kernel when present;
   //    in minimal Node-only local Docker image without native kernel binary, engine explicitly reports 503).

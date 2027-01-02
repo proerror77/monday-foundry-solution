@@ -1,9 +1,15 @@
 // Contract 4 (`monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`)
-// projection adapter into MondayV3 (v3.1.0): `ExecutionTelemetry`, `MarginAccount`, `Position`, and `Balance`.
+// projection adapter into MondayV3: `ExecutionTelemetry`, `MarginAccount`, `Position`, and `Balance`.
 // Strictly read-only & fail-closed: validates schema_version, hot_path_foundry_calls_forbidden === true,
 // canonical SHA-256 payload_digest, and single-writer key namespaces.
 import { createHash } from 'node:crypto';
+import { MARGIN_MODES, VALUE_TYPES } from '../ontology/types.mjs';
 import { GOVERNANCE_RESERVED_KEY_RE } from '../resources/sources.mjs';
+
+const valuePattern = name => new RegExp(VALUE_TYPES.find(type => type.apiName === name).schema.pattern);
+const ENTITY_KEY = valuePattern('EntityKey');
+const ASSET_CODE = valuePattern('AssetCode');
+const SIGNED_DECIMAL = valuePattern('SignedDecimalString');
 
 export function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -17,8 +23,8 @@ export function sha256Canonical(value) {
 }
 
 function assertPipelineKey(type, id) {
-  if (typeof id !== 'string' || !id.trim()) {
-    throw new Error(`Missing primary key for ${type}`);
+  if (typeof id !== 'string' || !ENTITY_KEY.test(id)) {
+    throw new Error(`Missing or invalid primary key for ${type}`);
   }
   if (GOVERNANCE_RESERVED_KEY_RE.test(id)) {
     throw new Error(`Single-writer violation: ${type} key "${id}" is in a governance-reserved namespace`);
@@ -27,6 +33,39 @@ function assertPipelineKey(type, id) {
 
 function slug(raw) {
   return String(raw).replace(/[^A-Za-z0-9._:/-]+/g, '-').slice(0, 80);
+}
+
+function count(value, field) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${field} must be a non-negative safe integer`);
+  }
+  return value;
+}
+
+function validateRollupCounts(payload) {
+  count(payload.trade_count, 'trade_count');
+  for (const field of ['tp_hits', 'sl_hits', 'ttl_exits', 'evaluated_armed_signals', 'missed_deep_wicks_count']) {
+    if (Object.hasOwn(payload, field)) count(payload[field], field);
+  }
+  for (const group of ['selectivity_counters', 'feed_validity_transitions', 'oms_reject_escalation']) {
+    const counters = payload[group];
+    if (counters == null) continue;
+    if (typeof counters !== 'object' || Array.isArray(counters)) throw new Error(`${group} must be a count map`);
+    for (const [name, value] of Object.entries(counters)) count(value, `${group}.${name}`);
+  }
+}
+
+function onchainReorgCount(checks) {
+  if (checks == null) return 0;
+  if (!Array.isArray(checks)) throw new Error('onchain_state_checks must be an array');
+  let total = 0;
+  for (const item of checks) {
+    for (const name of ['window_drift_count', 'bloom_retry_timeouts']) {
+      if (Object.hasOwn(item, name)) count(item[name], name);
+    }
+    total = count(total + count(item.reorg_resync_count, 'reorg_resync_count'), 'onchainReorgCount');
+  }
+  return total;
 }
 
 export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-cold-telemetry', knownAt } = {}) {
@@ -41,6 +80,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   if (digest !== expected) {
     throw new Error(`executionQualityRollup payload_digest mismatch (expected ${expected}, got ${digest})`);
   }
+  validateRollupCounts(payload);
 
   const mandateId = payload.mandate_id ?? payload.deployment_id ?? `src:mandate:${slug(payload.strategy_version_id ?? 'run')}`;
   const telemetryId = `rollup:${slug(mandateId)}:${digest.slice(0, 16)}`;
@@ -50,8 +90,8 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   const environment = envMap[payload.environment] ?? 'paper';
 
   const performance = {
-    tradeCount: payload.trade_count ?? 0,
-    ...(typeof payload.mean_net_bps === 'number' ? { meanNetBps: payload.mean_net_bps, netReturnBps: payload.mean_net_bps } : {}),
+    tradeCount: payload.trade_count,
+    ...(typeof payload.mean_net_bps === 'number' ? { meanNetBps: payload.mean_net_bps } : {}),
     ...(typeof payload.max_drawdown_pct === 'number' ? { maxDrawdownPct: payload.max_drawdown_pct } : {}),
     ...(typeof payload.realized_half_spread_p50_bps === 'number' ? { realizedHalfSpreadP50Bps: payload.realized_half_spread_p50_bps } : {}),
     ...(typeof payload.realized_half_spread_p90_bps === 'number' ? { realizedHalfSpreadP90Bps: payload.realized_half_spread_p90_bps } : {}),
@@ -60,7 +100,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   const fm = payload.fill_markouts_bps;
   const markouts = fm
     ? {
-        sampleCount: fm.sample_count ?? payload.trade_count ?? 0,
+        sampleCount: count(fm.sample_count, 'sample_count'),
         ...((fm.h0s ?? fm.m0s) != null ? { markout0sBps: String(fm.h0s ?? fm.m0s) } : {}),
         ...((fm.h1s ?? fm.m1s) != null ? { markout1sBps: String(fm.h1s ?? fm.m1s) } : {}),
         ...((fm.h2s ?? fm.m2s) != null ? { markout2sBps: String(fm.h2s ?? fm.m2s) } : {}),
@@ -70,18 +110,17 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
       }
     : undefined;
 
-  const selectivity = (payload.selectivity_counters || typeof payload.evaluated_armed_signals === 'number')
-    ? {
-        evaluatedArmedSignals: payload.evaluated_armed_signals ?? payload.selectivity_counters?.evaluated_armed_signals ?? 0,
-        submittedOrders: payload.selectivity_counters?.submitted_orders ?? payload.trade_count ?? 0,
-        filledOrders: payload.selectivity_counters?.filled_orders ?? payload.trade_count ?? 0,
-        missedDeepWicksCount: payload.missed_deep_wicks_count ?? payload.selectivity_counters?.missed_touch_queue_count ?? 0,
-        cancelRaceFillCount: payload.selectivity_counters?.cancel_race_fill_count ?? 0,
-        legRecoveryTriggers: payload.selectivity_counters?.leg_recovery_triggers ?? 0,
-        bundleRevertCount: payload.selectivity_counters?.bundle_revert_count ?? 0,
-        ...(typeof payload.fill_selectivity_gap_bps === 'number' ? { fillSelectivityGapBps: payload.fill_selectivity_gap_bps } : {}),
-      }
-    : undefined;
+  const counters = payload.selectivity_counters ?? {};
+  const selectivity = Object.fromEntries(Object.entries({
+    evaluatedArmedSignals: payload.evaluated_armed_signals ?? counters.evaluated_armed_signals,
+    submittedOrders: counters.submitted_orders,
+    filledOrders: counters.filled_orders,
+    missedDeepWicksCount: payload.missed_deep_wicks_count ?? counters.missed_touch_queue_count,
+    cancelRaceFillCount: counters.cancel_race_fill_count,
+    legRecoveryTriggers: counters.leg_recovery_triggers,
+    bundleRevertCount: counters.bundle_revert_count,
+    ...(typeof payload.fill_selectivity_gap_bps === 'number' ? { fillSelectivityGapBps: payload.fill_selectivity_gap_bps } : {}),
+  }).filter(([, value]) => value !== undefined));
 
   const feedHealth = (payload.feed_validity_transitions || payload.oms_reject_escalation || payload.onchain_state_checks)
     ? {
@@ -91,9 +130,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
         cancelAllTriggers: payload.feed_validity_transitions?.cancel_all_triggers ?? 0,
         omsExpectedRejects: payload.oms_reject_escalation?.expected_rejects ?? payload.oms_reject_escalation?.expected_reject_cooldowns ?? 0,
         omsFatalRejects: payload.oms_reject_escalation?.fatal_rejects ?? payload.oms_reject_escalation?.fatal_reject_halts ?? 0,
-        onchainReorgCount: Array.isArray(payload.onchain_state_checks)
-          ? payload.onchain_state_checks.reduce((acc, item) => acc + (item.reorg_resync_count ?? 0), 0)
-          : 0,
+        onchainReorgCount: onchainReorgCount(payload.onchain_state_checks),
       }
     : undefined;
 
@@ -118,15 +155,36 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     environment,
     windowFrom: payload.window_start ?? payload.window_from,
     windowTo: payload.window_end ?? payload.window_to,
-    knownAt: knownAt ?? payload.emitted_at ?? payload.window_end ?? payload.window_to,
+    knownAt: knownAt ?? payload.emitted_at ?? payload.generated_at ?? payload.window_end ?? payload.window_to,
     evidenceDigest: digest,
     sourceSystem,
     performance,
     ...(markouts ? { markouts } : {}),
-    ...(selectivity ? { selectivity } : {}),
+    ...(Object.keys(selectivity).length ? { selectivity } : {}),
     ...(feedHealth ? { feedHealth } : {}),
     ...(pnlAttribution ? { pnlAttribution } : {}),
   };
+}
+
+function ledgerRefs(payload) {
+  const [refs, ...aliases] = ['ontology_refs', 'monday_v3_refs', 'monday_v2_refs']
+    .filter(key => Object.hasOwn(payload, key)).map(key => payload[key]);
+  if (!refs || typeof refs !== 'object' || Array.isArray(refs)) throw new Error('Missing or invalid ledger refs');
+  if (aliases.some(alias => canonicalJson(alias) !== canonicalJson(refs))) {
+    throw new Error('Conflicting ledger refs');
+  }
+  assertPipelineKey('MarginAccount', refs.trading_account_ref);
+  assertPipelineKey('Portfolio', refs.portfolio_ref);
+  assertPipelineKey('ExecutionVenue', refs.execution_venue_ref);
+  return refs;
+}
+
+function balanceMoney(assetId, amount) {
+  if (typeof assetId !== 'string' || !ASSET_CODE.test(assetId)
+    || typeof amount !== 'string' || !SIGNED_DECIMAL.test(amount) || amount.length > 100) {
+    throw new Error('Ledger balance requires an asset_id and exact decimal amount');
+  }
+  return { assetId, amount };
 }
 
 export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
@@ -145,18 +203,14 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     throw new Error(`accountLedgerProjection payload_digest mismatch (expected ${expected}, got ${digest})`);
   }
 
-  const refs = payload.monday_v2_refs;
+  const refs = ledgerRefs(payload);
+  const mismatchCount = count(payload.reconciliation?.mismatch_count, 'mismatchCount');
   const venueSlug = slug(payload.venue_id.toLowerCase());
   const acctSlug = slug(payload.account_id);
   const nativeSource = `account-ledger:${acctSlug}:seq:${payload.ledger_sequence}`;
-  const reconciliationStatus = payload.reconciliation.exchange_reconciled && payload.reconciliation.mismatch_count === 0
-    ? 'reconciled'
-    : payload.reconciliation.mismatch_count > 0
-      ? 'mismatch'
-      : 'pending';
-
-  assertPipelineKey('MarginAccount', refs.trading_account_ref);
-  assertPipelineKey('Portfolio', refs.portfolio_ref);
+  const reconciliationStatus = mismatchCount > 0
+    ? 'mismatch'
+    : payload.reconciliation.exchange_reconciled === true ? 'reconciled' : 'pending';
 
   const modeMap = {
     PAPER: 'PAPER_ONLY_ZERO_REAL_MONEY',
@@ -181,24 +235,24 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   const validStatuses = new Set(['active', 'margin_warning', 'restricted', 'closed', 'unknown']);
   const status = validStatuses.has(payload.status)
     ? payload.status
-    : (payload.margin_warning === true ? 'margin_warning' : 'active');
+    : (payload.margin_warning === true ? 'margin_warning' : 'unknown');
 
-  const marginAccount = {
+  const marginAccount = MARGIN_MODES.includes(body.margin_mode) ? {
     accountId: refs.trading_account_ref,
-    title: `隔离保证金账户 ${payload.account_id} (${payload.venue_id})`,
+    title: `账户 ${payload.account_id} (${payload.venue_id})`,
     portfolioRef: refs.portfolio_ref,
     venueRef: refs.execution_venue_ref,
     accountMode: modeMap[payload.account_mode] ?? payload.account_mode,
-    marginMode: 'cross_margin',
+    marginMode: body.margin_mode,
     ...(equityUsd !== undefined ? { equityUsd } : {}),
     ...(maintenanceMarginUsd !== undefined ? { maintenanceMarginUsd } : {}),
     ...(marginBufferRatio !== undefined ? { marginBufferRatio } : {}),
     asOf: payload.projected_at,
     nativeSource,
     reconciliationStatus,
-    mismatchCount: payload.reconciliation.mismatch_count,
+    mismatchCount,
     status,
-  };
+  } : null;
 
   const positions = (payload.positions ?? []).map((pos) => {
     const symSlug = slug(pos.symbol).slice(0, 28);
@@ -224,9 +278,28 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     };
   });
 
+  const balances = (payload.balances ?? []).map((balance) => {
+    const { asset_id: asset, settlement_unit_ref: unit } = balance;
+    if (unit != null) assertPipelineKey('SettlementUnit', unit);
+    const identity = [payload.venue_id, payload.account_id, asset, unit ?? null];
+    return {
+      balanceId: `ledger:bal:${sha256Canonical(identity)}`,
+      title: `${payload.venue_id} ${asset} 余额 (${payload.account_id})`,
+      accountRef: refs.trading_account_ref,
+      ...(unit != null ? { settlementUnitRef: unit } : {}),
+      amount: balanceMoney(asset, balance.amount),
+      ...(balance.available != null ? { available: balanceMoney(asset, balance.available) } : {}),
+      ...(balance.in_flight_transfer != null ? { inFlightTransfer: balanceMoney(asset, balance.in_flight_transfer) } : {}),
+      asOf: balance.updated_at ?? payload.projected_at,
+      nativeSource,
+      reconciliationStatus,
+    };
+  });
+
   return {
     marginAccount,
     positions,
+    balances,
     knownAt: knownAt ?? payload.projected_at,
   };
 }

@@ -103,25 +103,20 @@ Only training and inner-development feedback may guide search. Keep independent 
 
 ---
 
-## 3. The Four Cold Airgap Contracts (`contracts/`)
+## 3. Cold contracts (`contracts/`)
 
 All cross-repository interfaces are versioned in [contracts/README.md](contracts/README.md):
 
-1. **`monday-foundry-seam/v1`** ([contracts/monday-foundry-seam.v1.schema.json](contracts/monday-foundry-seam.v1.schema.json))
-   - **Producer**: `tools/foundry-seam` (`monday-export-manifests`) in `proerror77/monday` and `research-pipeline/consolidate_seam.py` in this repo.
-   - **Consumer**: `npm run sync:domains -- --require-index` → Postgres `inventory` (`sources.*`) → 37 `postgres_readonly` Data Connections & Pipelines across 7 Business Domains.
-   - **Guardrails**: Fail-closed SHA-256 verification of `manifest-index.json`, symlink/path confinement, redaction of secrets/IPs, single-writer namespace separation (no `gov:`, `claim:`, `v1:`, `auto-*` keys from pipelines), and `complete: false` protection so partial reads never corrupt standing records.
+1. [`monday-foundry-seam/v3`](contracts/monday-foundry-seam.v3.schema.json) covers seven MondayV3 domains and [24 source types](solution-v3/resources/sources.mjs).
+   The Rust exporter writes the index and domain files. [`verifyManifestIndex`](lib/seam-index.mjs) checks their SHA-256 digests, record counts, source assignments and completeness. The Python research archives retain the historical V1 format.
 2. **`monday.runtime_bundle.v1` + `SignedDeploymentEnvelope`** ([contracts/monday-runtime-bundle.v1.schema.json](contracts/monday-runtime-bundle.v1.schema.json))
    - **Producer**: Cold research/promotion pipeline + offline `monday-bundle-sign` (Ed25519) in `tools/foundry-seam`.
    - **Consumer**: `hft-live` (`shared/model-runtime`, `hft-strategy-gbdt-wick`), verified strictly offline before loading a frozen model/policy.
    - **Parity Anchor**: [contracts/strategy_b_v2_rust_parity_spec.json](contracts/strategy_b_v2_rust_parity_spec.json) freezes the exact feature contract, 10 Layer-2 golden inference vectors, hard-risk thresholds, and SHA-256 reference to the Layer-1 fixture archive.
-3. **`monday-execution-receipt/v1`** ([contracts/monday-execution-receipt.v1.schema.json](contracts/monday-execution-receipt.v1.schema.json))
-   - **Producer**: External pull-mode `monday-executor` in `tools/foundry-seam`.
-   - **Consumer**: `RecordExecutionReceipt` + `ExecutionReceiptIsVerified` in `MondayV2` (`solution-v2/implementation.mjs`), advancing `StrategyDeployment` (`Activating -> Active`, `Active -> Suspended`, `Retired`) only upon verified SHA-256 external receipts.
-4. **`monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`** ([contracts/monday-cold-execution-telemetry.v1.schema.json](contracts/monday-cold-execution-telemetry.v1.schema.json))
-   - **Producer**: Rust `ColdTelemetrySink` (W2-PR3), pure in-process Rust `AccountLedger` cold projection exporter (W3-PR2), and cold Paper exporters.
-   - **Consumers (Dual Cold Observability Sinks)**: Off-box **QuestDB** for microsecond `ASOF JOIN` execution analytics (`questdb_table_ref`), and unified MDN Foundry (`4780`) **`MondayV2` Postgres `inventory` / Ontology SQL** for cold execution-quality rollups and 1:1 semantic ID projections (`execution_venue_ref`, `trading_account_ref`, `strategy_version_ref`, `portfolio_ref`, optional `latest_snapshot_ref` / `latest_receipt_ref`).
-   - **Guardrails**: Codifies the §7.3 / ADR-0005 airgap with `hot_path_foundry_calls_forbidden: true` (const), exact decimal strings for all ledger quantities/prices/PnL, strict `additionalProperties: false`, and canonical SHA-256 `payload_digest`.
+3. [`monday-execution-receipt/v3`](contracts/monday-execution-receipt.v3.schema.json) defines the MondayV3 `RecordExecutionReceipt` input and the executor's local mandate receipt.
+   Activation compares the observed `payloadDigest` with the mandate's `configDigest`. The optional `evidenceDigest` identifies the redacted host evidence.
+4. [`monday.execution_quality_rollup.v1` and `monday.account_ledger_projection.v1`](contracts/monday-cold-execution-telemetry.v1.schema.json) feed [MondayV3 telemetry and account projections](solution-v3/integrations/seam-v3.mjs).
+   QuestDB handles high-frequency analytics. Ledger projections require `hot_path_foundry_calls_forbidden: true`. Missing order counts, returns and margin modes stay absent.
 
 ---
 
@@ -137,5 +132,5 @@ Risk controls are intentionally split by latency and authority:
 ## 5. Related Documentation
 
 - [docs/v3/architecture.md](docs/v3/architecture.md) — `MondayV3` domain architecture, §7.3 airgap invariants, and MDN-Apollo deployment workflow
-- [contracts/README.md](contracts/README.md) — Single source of truth for the cold seam schemas (`monday-foundry-seam/v1`, `monday.runtime_bundle.v1`, `monday-execution-receipt/v1` & `v2`, `monday-cold-execution-telemetry.v1.schema.json`) and `strategy_b_v2_rust_parity_spec.json`
+- [contracts/README.md](contracts/README.md) lists the cold contracts, schema digests and Rust parity specification.
 - [research-pipeline/README.md](research-pipeline/README.md) — Offline RSI, Polymarket (`polymarket/`, `polymarket-rs/`), and Shadow ETL pipelines

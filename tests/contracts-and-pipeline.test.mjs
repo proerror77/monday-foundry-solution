@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { holdTestSlot } from '../scripts/test-slot.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_INDEX_SCHEMA_VERSION, SEAM_V1_DOMAINS, verifyManifestIndex } from '../lib/seam-index.mjs';
+import { MANIFEST_INDEX_SCHEMA_VERSION, SEAM_V3_DOMAINS, verifyManifestIndex } from '../lib/seam-index.mjs';
+import { V3_DOMAINS, V3_SOURCES, V3_SOURCE_TYPES } from '../solution-v3/resources/sources.mjs';
 
 holdTestSlot();
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -279,10 +280,10 @@ test('contracts/ JSON schemas parse cleanly and align with Monday cold seam defi
   const seam = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-foundry-seam.v1.schema.json'), 'utf8'));
   assertOnlySupportedKeywords(seam);
   assert.equal(seam.$schema, 'https://json-schema.org/draft/2020-12/schema');
-  assert.equal(seam.$defs.manifestIndex.properties.schemaVersion.const, MANIFEST_INDEX_SCHEMA_VERSION);
+  assert.equal(seam.$defs.manifestIndex.properties.schemaVersion.const, 'monday-foundry-seam/v1');
   assert.equal(seam.$defs.manifestIndex.properties.mondayCommit.type, 'string');
   assert.equal(seam.$defs.manifestIndex.properties.mondayCommit.minLength, 1);
-  assert.deepEqual(seam.$defs.domainName.enum, SEAM_V1_DOMAINS);
+  assert.deepEqual(seam.$defs.domainName.enum, ['Research', 'Data', 'Strategy', 'Portfolio', 'Risk', 'Trading', 'Infrastructure']);
   const schemaRecordTypes = Object.keys(seam.$defs.domainManifest.properties.records.properties).sort();
   assert.ok(schemaRecordTypes.length > 0, 'domainManifest records must define at least one record type');
   for (const type of schemaRecordTypes) {
@@ -486,6 +487,132 @@ test('contracts/ JSON schemas parse cleanly and align with Monday cold seam defi
     for (const key of Object.keys(def.properties)) {
       assert.match(key, /^[a-z][a-z0-9_]*$/, `${defName} property "${key}" must be snake_case`);
     }
+  }
+});
+
+test('Contract 1 verifies V3 domain files, byte digests, source ownership and completeness', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mfs-seam-v3-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'manifest-index.json');
+  const verify = () => verifyManifestIndex(dir, { requireIndex: true });
+  assert.equal(verifyManifestIndex(dir).verified, false);
+  assert.throws(verify, /required .*not found/);
+  const domains = {};
+  const index = { schemaVersion: 'monday-foundry-seam/v3', generatedAt: '2026-12-20T12:00:00Z', domains };
+  const writeIndex = (overrides = {}) => writeFileSync(path, JSON.stringify({ ...index, ...overrides }));
+  function writeDomain(domain, records, errors = []) {
+    const file = domain.toLowerCase() + '.json';
+    const manifest = { scope: 'test:v3', complete: !errors.length, records, ...(errors.length ? { errors } : {}) };
+    writeFileSync(join(dir, file), JSON.stringify(manifest) + '\n');
+    domains[domain] = { file, sha256: sha256File(join(dir, file)), recordCount: Object.values(records).flat().length, complete: manifest.complete };
+  }
+  for (const domain of V3_DOMAINS) {
+    const types = V3_SOURCE_TYPES.filter(type => V3_SOURCES[type].domain === domain);
+    writeDomain(domain, Object.fromEntries(types.map(type => [type, []])));
+  }
+  writeDomain('Trading', { Portfolio: [{ portfolioId: 'src:pf:1', title: 'Paper', kind: 'paper', status: 'active', baseAsset: 'USD' }] });
+  writeDomain('Operations', {}, ['incomplete read']);
+  writeIndex();
+  const result = verify();
+  assert.equal(result.verified, true);
+  assert.equal(result.schemaVersion, MANIFEST_INDEX_SCHEMA_VERSION);
+  assert.deepEqual(Object.keys(result.entries).sort(), [...V3_DOMAINS].sort());
+  assert.equal(result.entries.Trading.recordCount, 1);
+  assert.equal(result.entries.Operations.complete, false);
+
+  const schema = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-foundry-seam.v3.schema.json'), 'utf8'));
+  assertOnlySupportedKeywords(schema);
+  assert.equal(MANIFEST_INDEX_SCHEMA_VERSION, 'monday-foundry-seam/v3');
+  assert.deepEqual(schema.$defs.domainName.enum, SEAM_V3_DOMAINS);
+  assert.deepEqual([...SEAM_V3_DOMAINS].sort(), [...V3_DOMAINS].sort());
+  assert.deepEqual(Object.keys(schema.$defs.domainManifest.properties.records.properties).sort(), [...V3_SOURCE_TYPES].sort());
+  assert.equal(V3_SOURCE_TYPES.length, 24);
+  assertValidAgainstSchema(schema, index, 'V3 index');
+  for (const entry of Object.values(result.entries)) {
+    assertValidAgainstSchema(schema, JSON.parse(readFileSync(entry.path, 'utf8')), entry.file);
+  }
+  const { Market, ...others } = domains;
+  writeIndex({ domains: others });
+  assert.throws(verify, /missing required Domain "Market"/);
+  assert.equal(verifyManifestIndex(dir, { requireIndex: true, domains: ['Trading'] }).verified, true);
+  for (const unknown of ['Data', 'Portfolio', 'Infrastructure', 'Unregistered']) {
+    const invalid = { ...index, domains: { ...others, [unknown]: Market } };
+    assertInvalidAgainstSchema(schema, invalid, unknown);
+    writeIndex(invalid);
+    assert.throws(verify, /unknown Business Domain/);
+  }
+  writeIndex({ domains: [{ domain: 'Market', ...Market }, { domain: 'Market', ...Market }] });
+  assert.throws(verify, /duplicate/);
+  for (const [patch, error] of [
+    [{ sha256: 'A'.repeat(64) }, /64-hex/],
+    [{ sha256: 'a'.repeat(63) }, /64-hex/],
+    [{ recordCount: 12 }, /recordCount mismatch/],
+    [{ complete: false }, /complete flag mismatch/],
+    [{ file: '../market.json' }, /filename/],
+  ]) {
+    writeIndex({ domains: { ...domains, Market: { ...Market, ...patch } } });
+    assert.throws(verify, error);
+  }
+  writeIndex();
+  const marketPath = join(dir, Market.file);
+  writeFileSync(marketPath, ' ', { flag: 'a' });
+  assert.throws(verify, /SHA-256 digest mismatch/);
+  writeFileSync(marketPath, JSON.stringify({ scope: 'test:v3', complete: 'false', records: {} }));
+  domains.Market.sha256 = sha256File(marketPath);
+  writeIndex();
+  assert.throws(verify, /completeness metadata/);
+  for (const type of ['Dataset', 'Portfolio']) {
+    writeDomain('Market', { [type]: [] });
+    writeIndex();
+    assert.throws(verify, /source type/);
+  }
+  rmSync(marketPath);
+  symlinkSync('trading.json', marketPath);
+  assert.throws(verify, /symbolic link/);
+  rmSync(path);
+  symlinkSync('trading.json', path);
+  assert.throws(verify, /symbolic link/);
+});
+
+test('Contract 3 separates the V3 wire digests and describes the Rust mandate receipt on disk', () => {
+  const schema = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-execution-receipt.v3.schema.json'), 'utf8'));
+  assertOnlySupportedKeywords(schema);
+  const payloadDigest = 'a'.repeat(64);
+  const evidenceDigest = 'b'.repeat(64);
+  const input = {
+    receiptId: 'rcpt:v3:1', title: 'Paper activation', mandateRef: 'gov:m:paper',
+    operationId: 'monday-executor:ActivateMandate', externalId: 'paper-1', providerRef: 'paper',
+    computeEndpointResourceId: 'endpoint:paper', status: 'activated', sequence: 1,
+    observedAt: '2026-12-20T12:00:00Z', verifiedSource: 'monday-executor', payloadDigest,
+  };
+  assertValidAgainstSchema(schema, input, 'wire input with config only');
+  assertValidAgainstSchema(schema, { ...input, evidenceDigest }, 'wire input with both digests');
+  const { payloadDigest: omitted, ...withoutConfig } = input;
+  assertInvalidAgainstSchema(schema, { ...withoutConfig, evidenceDigest }, 'evidence cannot replace config');
+  for (const bad of [null, '', 'A'.repeat(64), 'f'.repeat(63), 'g'.repeat(64), [payloadDigest]]) {
+    assertInvalidAgainstSchema(schema, { ...input, evidenceDigest: bad }, 'malformed host digest');
+    assertInvalidAgainstSchema(schema, { ...input, payloadDigest: bad }, 'malformed config digest');
+  }
+  const persisted = {
+    schemaVersion: 'monday-v3-mandate-receipt/v1', mandateId: input.mandateRef, revision: '1',
+    receiptId: input.receiptId, confirmationAction: 'RecordMandateActivated', receiptInput: input,
+    evidenceDigest, evidence: {
+      mandateId: input.mandateRef, revision: '1', kind: 'Activating', environment: 'paper',
+      configDigest: payloadDigest, targetDigest: 'c'.repeat(64), providerRef: input.providerRef,
+      computeEndpointResourceId: input.computeEndpointResourceId, verifiedSource: input.verifiedSource,
+      observedAt: input.observedAt, bundlePath: 'paper.json', commandExitCode: 0,
+      commandStdout: '', commandStderr: '', readbackExitCode: 0, readbackStdout: '{}', readbackStderr: '',
+    },
+  };
+  assertValidAgainstSchema(schema, persisted, 'Rust mandate receipt');
+  assertInvalidAgainstSchema(schema, { ...persisted, evidenceDigest: null }, 'disk receipt needs evidence');
+});
+
+test('contracts README pins the SHA-256 of each V3 schema', () => {
+  const readme = readFileSync(join(CONTRACTS_DIR, 'README.md'), 'utf8');
+  for (const name of ['monday-foundry-seam.v3.schema.json', 'monday-execution-receipt.v3.schema.json']) {
+    const digest = sha256File(join(CONTRACTS_DIR, name));
+    assert.ok(readme.split('\n').some(line => line.includes(name) && line.includes(digest)), name);
   }
 });
 
@@ -2250,7 +2377,7 @@ test('research-pipeline scripts pass syntax checks and relative ESM imports reso
   }
 });
 
-test('research-pipeline/consolidate_seam.py emits a valid monday-foundry-seam/v1 index verifiable by domain-collectors', () => {
+test('research-pipeline/consolidate_seam.py emits a valid historical V1 archive that the V3 verifier rejects', () => {
   const workDir = mkdtempSync(join(tmpdir(), 'mfs-seam-test-'));
   try {
     const runSeam = join(workDir, 'runs', 'rsi-r8-hardened-wick-20261208', 'seam-manifest');
@@ -2273,18 +2400,20 @@ test('research-pipeline/consolidate_seam.py emits a valid monday-foundry-seam/v1
     const outDir = join(workDir, 'out-seam');
     execFileSync('python3', [join(PIPELINE_DIR, 'consolidate_seam.py'), '--base-dir', workDir, outDir], { stdio: 'pipe' });
 
-    const verified = verifyManifestIndex(outDir, { domains: ['Data', 'Research'], requireIndex: true });
-    assert.equal(verified.present, true);
-    assert.equal(verified.verified, true);
-    assert.equal(verified.schemaVersion, MANIFEST_INDEX_SCHEMA_VERSION);
-    assert.equal(verified.entries.Data.recordCount, 1);
-    assert.equal(verified.entries.Research.recordCount, 2); // Evidence + synthesized Finding
-
-    // Also validate emitted JSON files directly against contracts/monday-foundry-seam.v1.schema.json
+    assert.throws(() => verifyManifestIndex(outDir, { requireIndex: true }), /Unsupported .*schemaVersion/);
     const seamSchema = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-foundry-seam.v1.schema.json'), 'utf8'));
-    assertValidAgainstSchema(seamSchema, JSON.parse(readFileSync(join(outDir, 'manifest-index.json'), 'utf8')), 'consolidate_seam manifest-index.json');
-    assertValidAgainstSchema(seamSchema, JSON.parse(readFileSync(join(outDir, 'data.json'), 'utf8')), 'consolidate_seam data.json');
-    assertValidAgainstSchema(seamSchema, JSON.parse(readFileSync(join(outDir, 'research.json'), 'utf8')), 'consolidate_seam research.json');
+    const index = JSON.parse(readFileSync(join(outDir, 'manifest-index.json'), 'utf8'));
+    assertValidAgainstSchema(seamSchema, index, 'consolidate_seam manifest-index.json');
+    for (const [domain, count] of [['Data', 1], ['Research', 2]]) { // Evidence + synthesized Finding
+      const entry = index.domains[domain];
+      const path = join(outDir, entry.file);
+      const manifest = JSON.parse(readFileSync(path, 'utf8'));
+      assertValidAgainstSchema(seamSchema, manifest, entry.file);
+      assert.equal(entry.sha256, sha256File(path));
+      assert.equal(entry.recordCount, count);
+      assert.equal(Object.values(manifest.records).flat().length, count);
+      assert.equal(entry.complete, manifest.complete);
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -2297,9 +2426,9 @@ test('ARCHITECTURE.md and README.md link directly to contracts and research-pipe
   for (const needle of [
     'contracts/README.md',
     'research-pipeline/README.md',
-    'monday-foundry-seam/v1',
+    'monday-foundry-seam/v3',
     'monday.runtime_bundle.v1',
-    'monday-execution-receipt/v1',
+    'monday-execution-receipt/v3',
     'monday-cold-execution-telemetry.v1.schema.json',
     'monday.execution_quality_rollup.v1',
     'monday.account_ledger_projection.v1',

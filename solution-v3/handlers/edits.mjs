@@ -1755,6 +1755,7 @@ export function createEdits({ domainRelations }) {
       return context.edit(ref, async (graph) => {
         const existing = await tryRead(graph, ref);
         if (!existing) {
+          // Preserve the observed payloadDigest and any host evidenceDigest exactly as submitted.
           await graph.create(ref, { ...input });
         }
       });

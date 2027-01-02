@@ -1077,13 +1077,17 @@ export const V3_ACTIONS = [
         sequence: { type: 'integer', minimum: 0 },
         observedAt: instant,
         payloadDigest: sha256,
+        evidenceDigest: sha256,
         verifiedSource: text,
       },
     },
     objectParameters: {},
     submissionCriteria: [{
       function: 'ExecutionReceiptIsVerified',
-      arguments: { receiptId: p('receiptId'), operationId: p('operationId'), payloadDigest: p('payloadDigest') },
+      arguments: {
+        receiptId: p('receiptId'), operationId: p('operationId'),
+        payloadDigest: p('payloadDigest'), evidenceDigest: p('evidenceDigest'),
+      },
       message: '宿主机执行回执未能通过执行器来源前缀或 SHA-256 摘要校验',
     }],
     function: 'RecordExecutionReceipt',

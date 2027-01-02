@@ -7,7 +7,7 @@ import { LimitExceededError } from '@mdn-foundry/engine/packages/core/errors.js'
 import { matchesPredicate } from '@mdn-foundry/engine/packages/runtime/query-filter.js';
 import { supportsStoredPredicate } from '@mdn-foundry/engine/packages/runtime/stored-query.js';
 import { digest as engineDigest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { Ontology, validator } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { timeSeriesWindows } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import { projectAccountLedgerProjection, projectExecutionQualityRollup, sha256Canonical } from '../integrations/seam-v3.mjs';
 import { buildProtectedWindowBoundaryPayload } from '../handlers/protected-window-boundary.mjs';
@@ -683,7 +683,58 @@ test('Polymorphic Interfaces, Chinese OpenOperationalReview titles, Counterfactu
   assert.equal(g.records.get('DecisionLog:dec:1').properties.outcome.observationDigest, engineDigest(obsAfter.properties));
 });
 
-test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, MarginAccount, and Position passing strict objectValidators', () => {
+test('Contract 3 keeps host evidence separate from the observed configuration throughout activation', async () => {
+  const mandate = { type: 'TradingMandate', id: 'gov:m:receipt' };
+  const g = mockGraph({
+    ['TradingMandate:' + mandate.id]: { mandateId: mandate.id, state: 'Activating', environment: 'paper', configDigest: SHA_A },
+  });
+  const context = g.context('strategy-deployment-agent');
+  const input = {
+    receiptId: 'rcpt:config', title: 'Paper activation', mandateRef: mandate.id,
+    operationId: 'monday-executor:ActivateMandate', externalId: 'unit-1', providerRef: 'paper',
+    status: 'activated', sequence: 1, observedAt: '2026-12-17T01:00:00Z',
+    payloadDigest: SHA_A, verifiedSource: 'monday-executor',
+  };
+  const guardInput = { receiptId: input.receiptId, operationId: input.operationId, payloadDigest: SHA_A };
+  const action = model.actions.get('RecordExecutionReceipt');
+  const edit = model.functions.get('RecordExecutionReceipt');
+  const guard = model.functions.get('ExecutionReceiptIsVerified');
+  const validateReceipt = model.objectValidators.get('ExecutionReceipt');
+  assert.equal(await guards.ExecutionReceiptIsVerified(guardInput), true);
+  for (const bad of [null, '', SHA_B.toUpperCase(), SHA_B.slice(1), SHA_B + '0', 'g'.repeat(64), [SHA_B]]) {
+    assert.equal(await guards.ExecutionReceiptIsVerified({ ...guardInput, evidenceDigest: bad }), false);
+    assert.equal(validateReceipt.safeParse({ ...input, evidenceDigest: bad }).success, false);
+    assert.equal(validator(action.parameters).safeParse({ ...input, evidenceDigest: bad }).success, false);
+  }
+  assert.deepEqual(action.submissionCriteria[0].arguments.evidenceDigest, { parameter: 'evidenceDigest' });
+  assert.deepEqual(action.parameters, edit.parameters);
+  validateReceipt.parse(input);
+  validator(action.parameters).parse(input);
+  const both = { ...input, evidenceDigest: SHA_B };
+  const args = validator(guard.parameters).parse({ ...guardInput, evidenceDigest: SHA_B });
+  assert.equal(await guards.ExecutionReceiptIsVerified(args), true);
+  await edits.RecordExecutionReceipt(validator(action.parameters).parse(both), context);
+  const receipt = { type: 'ExecutionReceipt', id: input.receiptId };
+  const stored = (await g.objects.read(receipt)).properties;
+  assert.deepEqual(validateReceipt.parse(stored), both);
+  const transition = { mandate, action: 'RecordMandateActivated', receipt };
+  const swapped = { ...both, receiptId: 'rcpt:swapped', payloadDigest: SHA_B, evidenceDigest: SHA_A };
+  await edits.RecordExecutionReceipt(swapped, context);
+  assert.equal(await guards.MandateTransitionIsValid({
+    ...transition, receipt: { ...receipt, id: swapped.receiptId },
+  }, context), false, 'matching evidence cannot replace the observed configuration');
+  assert.equal(await guards.MandateTransitionIsValid(transition, context), true);
+  await edits.RecordMandateActivated({ mandate, receipt }, context);
+  const activated = (await g.objects.read(mandate)).properties;
+  assert.equal(activated.state, 'PaperSimulating');
+  assert.equal(activated.observedDigest, SHA_A);
+  assert.equal(activated.syncDriftStatus, 'in_sync');
+  assert.equal((await g.objects.read(receipt)).properties.evidenceDigest, SHA_B);
+});
+
+const withDigest = body => ({ ...body, payload_digest: sha256Canonical(body) });
+
+test('Contract 4 projects only measured return and order statistics into ExecutionTelemetry', () => {
   const rollupBody = {
     schema_version: 'monday.execution_quality_rollup.v1',
     mandate_id: 'src:mandate:strat-b',
@@ -691,6 +742,7 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
     environment: 'PAPER',
     window_start: '2026-12-17T00:00:00Z',
     window_end: '2026-12-17T01:00:00Z',
+    generated_at: '2026-12-17T01:00:05Z',
     trade_count: 14,
     mean_net_bps: 4.2,
     max_drawdown_pct: 1.1,
@@ -698,10 +750,56 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
     fill_markouts_bps: { sample_count: 14, m0s: '0', m1s: '1.1', m2s: '1.9', m4s: '2.4', m8s: '3.0', m16s: '3.5' },
     feed_validity_transitions: { valid_transitions: 120, stale_transitions: 1, crossed_transitions: 0, cancel_all_triggers: 0 },
   };
-  const rollupPayload = { ...rollupBody, payload_digest: sha256Canonical(rollupBody) };
-  const telemetry = projectExecutionQualityRollup(rollupPayload);
-  model.objectValidators.get('ExecutionTelemetry').parse(telemetry);
+  function project(counters) {
+    const body = counters ? { ...rollupBody, selectivity_counters: counters } : rollupBody;
+    return model.objectValidators.get('ExecutionTelemetry').parse(projectExecutionQualityRollup(withDigest(body)));
+  }
+  const telemetry = project();
+  assert.equal(telemetry.knownAt, rollupBody.generated_at);
+  assert.equal(telemetry.performance.meanNetBps, 4.2);
+  assert.equal('netReturnBps' in telemetry.performance, false);
+  assert.equal(telemetry.selectivity.evaluatedArmedSignals, 40);
+  assert.equal('submittedOrders' in telemetry.selectivity, false);
+  assert.equal('filledOrders' in telemetry.selectivity, false);
+  const partial = project({ submitted_orders: 9, partial_fill_count: 3 });
+  assert.equal(partial.selectivity.submittedOrders, 9);
+  assert.equal('filledOrders' in partial.selectivity, false);
+  const orders = project({ submitted_orders: 9, filled_orders: 0 });
+  assert.equal(orders.selectivity.submittedOrders, 9);
+  assert.equal(orders.selectivity.filledOrders, 0);
+  const { evaluated_armed_signals, ...withoutSignals } = rollupBody;
+  const fills = projectExecutionQualityRollup(withDigest({ ...withoutSignals, selectivity_counters: { filled_orders: 2 } }));
+  assert.deepEqual(model.objectValidators.get('ExecutionTelemetry').parse(fills).selectivity, { filledOrders: 2 });
+});
 
+test('Contract 4 rejects invalid source counters and overflow in a sum of safe counts', () => {
+  const project = fields => projectExecutionQualityRollup(withDigest({
+    schema_version: 'monday.execution_quality_rollup.v1', trade_count: 1,
+    window_from: '2026-12-17T00:00:00Z', window_to: '2026-12-17T01:00:00Z', ...fields,
+  }));
+  for (const bad of [2 ** 53, -1, 0.5, '1', null]) {
+    for (const fields of [
+      { trade_count: bad }, { fill_markouts_bps: { sample_count: bad } },
+      { evaluated_armed_signals: bad }, { missed_deep_wicks_count: bad },
+      { selectivity_counters: { submitted_orders: bad } }, { selectivity_counters: { filled_orders: bad } },
+      { selectivity_counters: { cancel_race_fill_count: bad } }, { selectivity_counters: { leg_recovery_triggers: bad } },
+      { selectivity_counters: { bundle_revert_count: bad } }, { feed_validity_transitions: { stale_count: bad } },
+      { feed_validity_transitions: { cancel_all_triggers: bad } }, { oms_reject_escalation: { fatal_reject_halts: bad } },
+      { onchain_state_checks: [{ reorg_resync_count: bad }] },
+    ]) assert.throws(() => project(fields), /safe integer/, JSON.stringify(fields));
+  }
+  const max = Number.MAX_SAFE_INTEGER;
+  const checks = [{ reorg_resync_count: max }];
+  const boundary = project({ trade_count: max, fill_markouts_bps: { sample_count: 0 }, onchain_state_checks: checks });
+  model.objectValidators.get('ExecutionTelemetry').parse(boundary);
+  assert.equal(boundary.performance.tradeCount, max);
+  assert.equal(boundary.markouts.sampleCount, 0);
+  assert.equal(boundary.feedHealth.onchainReorgCount, max);
+  assert.throws(() => project({ onchain_state_checks: [...checks, { reorg_resync_count: 1 }] }), /safe integer/);
+  assert.throws(() => project({ onchain_state_checks: {} }), /must be an array/);
+});
+
+test('Contract 4 carries verified positions and balances independently of margin mode and resolves ledger references', () => {
   const ledgerBody = {
     schema_version: 'monday.account_ledger_projection.v1',
     projected_at: '2026-12-17T01:00:00Z',
@@ -711,6 +809,7 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
     venue_id: 'bybit-linear',
     portfolio_id: 'crypto-perp',
     account_mode: 'PAPER',
+    balances: [{ asset_id: 'USDT', amount: '105.0000000000000001', available: '100.0000', settlement_unit_ref: 'src:unit:usdt' }],
     positions: [{
       symbol: 'BTCUSDT',
       exact_decimal_qty: '0.25',
@@ -726,10 +825,47 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
       portfolio_ref: 'src:portfolio:crypto-perp',
     },
   };
-  const projected = projectAccountLedgerProjection({ ...ledgerBody, payload_digest: sha256Canonical(ledgerBody) });
-  model.objectValidators.get('MarginAccount').parse(projected.marginAccount);
-  model.objectValidators.get('Position').parse(projected.positions[0]);
+  const { monday_v2_refs: refs, ...base } = ledgerBody;
+  const project = (fields) => projectAccountLedgerProjection(withDigest({ ...base, ...fields }));
+  for (const key of ['ontology_refs', 'monday_v3_refs', 'monday_v2_refs']) {
+    for (const mode of [undefined, 'unsupported', null]) {
+      const result = project({ [key]: refs, ...(mode !== undefined ? { margin_mode: mode } : {}) });
+      assert.equal(result.marginAccount, null);
+      const position = model.objectValidators.get('Position').parse(result.positions[0]);
+      const balance = model.objectValidators.get('Balance').parse(result.balances[0]);
+      assert.equal(position.accountRef, refs.trading_account_ref);
+      assert.equal(balance.accountRef, refs.trading_account_ref);
+      assert.deepEqual(balance.amount, { assetId: 'USDT', amount: '105.0000000000000001' });
+      assert.equal(balance.available.amount, '100.0000');
+      assert.equal(balance.settlementUnitRef, 'src:unit:usdt');
+    }
+  }
+  const aliases = { monday_v2_refs: refs, monday_v3_refs: refs, ontology_refs: Object.fromEntries(Object.entries(refs).reverse()) };
+  for (const mode of ['self_custody_wallet', 'spot_cash', 'isolated_margin', 'cross_margin', 'portfolio_margin']) {
+    const result = project({ ...aliases, margin_mode: mode, balances: [] });
+    const account = model.objectValidators.get('MarginAccount').parse(result.marginAccount);
+    assert.equal(account.marginMode, mode);
+    assert.equal(account.status, 'unknown');
+    assert.equal(account.mismatchCount, 0);
+    assert.deepEqual(result.balances, []);
+  }
+  for (const key of Object.keys(aliases)) {
+    assert.throws(() => project({ ...aliases, [key]: { ...refs, portfolio_ref: 'src:other' } }), /conflicting/i);
+  }
+  for (const invalid of [{}, { ontology_refs: null }, { monday_v3_refs: {} }, { monday_v2_refs: { ...refs, execution_venue_ref: '' } }]) {
+    assert.throws(() => project(invalid), /refs|primary key/i);
+  }
+  assert.throws(() => project({ ...aliases, balances: [{ asset_id: 'USD', amount: 1.25 }] }), /exact decimal/);
+  assert.throws(() => project({ ...aliases, hot_path_foundry_calls_forbidden: false }), /airgap/);
+  assert.throws(() => projectAccountLedgerProjection({ ...withDigest(ledgerBody), margin_mode: 'spot_cash' }), /digest mismatch/);
+  for (const mismatch_count of [2 ** 53, -1, 0.5, '1', null]) {
+    assert.throws(() => project({ ...aliases, reconciliation: { mismatch_count } }), /safe integer/);
+  }
+  const max = project({ ...aliases, margin_mode: 'spot_cash', reconciliation: { mismatch_count: Number.MAX_SAFE_INTEGER } });
+  assert.equal(model.objectValidators.get('MarginAccount').parse(max.marginAccount).mismatchCount, Number.MAX_SAFE_INTEGER);
+});
 
+test('Time series windows aggregate five observations', () => {
   const points = [
     { t: '2026-12-17T00:00:00Z', v: 1.0 },
     { t: '2026-12-17T00:01:00Z', v: 2.0 },
@@ -3150,6 +3286,7 @@ test('3.5.5: RejectMandate & AwaitingApproval unblock, Study four-eyes approval,
     venue_id: 'bybit',
     account_id: 'bybit-main',
     account_mode: 'LIVE_SMALL',
+    margin_mode: 'isolated_margin',
     ledger_sequence: 42,
     projected_at: '2026-12-20T15:00:00.000Z',
     equity_usd: 1500,

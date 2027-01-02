@@ -649,7 +649,8 @@
         "computeEndpointResourceId",
         "observedAt",
         "verifiedSource",
-        "payloadDigest"
+        "payloadDigest",
+        "evidenceDigest"
       ],
       "links": [
         "mandates"
