@@ -54,7 +54,7 @@ All five contracts preserve the **§7.3 / ADR-0005 airgap**: Foundry never enter
 
 ## 2. Rust Parity Specification (`strategy_b_v2_rust_parity_spec.json`)
 
-- File: [strategy_b_v2_rust_parity_spec.json](strategy_b_v2_rust_parity_spec.json) (verbatim frozen copy)
-- Verified SHA-256: `85064ca4eb9854e17fead1ff3be4df60de17e1c6cd55dd002963c6dd0416bc7b`
+- File: [strategy_b_v2_rust_parity_spec.json](strategy_b_v2_rust_parity_spec.json) (frozen specification with repository-relative paths)
+- Verified SHA-256: `878bf3bf004f238676972a8a1cf7bde28ea2bb3ab38aebf59b57e08f047e048c`
 - Pins the exact 19-feature contract, LightGBM split semantics, 10 Layer-2 golden inference vectors, `cb_moderate` 60m cross-market waterfall circuit breaker, `-800 bps` IOC catastrophic stop, `rolling_q50` anti-drift threshold, and PR1 clarifications for Rust `hft-strategy-gbdt-wick` parity.
 - References the 3.8 MB Layer-1 bar/feature/event golden fixture archive (`strategy_b_v2_layer1_golden_fixtures.json.gz`) **by SHA-256 only** (`2c1f4fe6240af9b12e3dffc7360a48a8dc5dd688aba2f14746939eaf00086660`). The compressed binary fixture is intentionally **not** committed into git; obtain it from the pinned research artifact store and verify its SHA-256 before running parity tests.

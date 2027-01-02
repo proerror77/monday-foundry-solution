@@ -903,7 +903,7 @@ append_hash_chained_snapshot(${JSON.stringify(dir)}, {
 test('Shock-window adaptive L2 recorder and strict-PIT Maker markout replay unit suite + JS hash-chain parity', () => {
   execFileSync(
     'python3',
-    ['-m', 'unittest', '-v', join(REPO_ROOT, 'research-pipeline/paper_engine/test_polymarket_shock_and_markout.py')],
+    ['-B', '-m', 'unittest', '-v', join(REPO_ROOT, 'research-pipeline/paper_engine/test_polymarket_shock_and_markout.py')],
     { encoding: 'utf8', stdio: 'pipe' },
   );
 
@@ -939,7 +939,7 @@ s.run_continuous_recorder(
     sleep_fn=lambda _: None,
 )
 `;
-    execFileSync('python3', ['-c', pyScript], { encoding: 'utf8' });
+    execFileSync('python3', ['-B', '-c', pyScript], { encoding: 'utf8' });
     const verified = loadVerifiedCombinatorialSnapshots(dir);
     assert.equal(verified.frameCount, 2);
     assert.equal(verified.latestFrame.shock_state.shock_active, true);

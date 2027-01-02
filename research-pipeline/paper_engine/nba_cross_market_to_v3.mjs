@@ -24,6 +24,7 @@ import {
   SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES,
   relateSubmittedBatches,
   resolveShadowSinkMode,
+  withoutMarketQuotes,
   writeShadowResearchEtlSnapshot,
 } from './shadow_etl_boundary.mjs';
 
@@ -74,17 +75,8 @@ export function decSigned(val, fallback = '0') {
 }
 
 function mapClockToRegimeState(clockWindow) {
-  switch (clockWindow) {
-    case 'pre_game_safe':
-    case 'live_dead_ball':
-    case 'live_in_play_blocked':
-    case 'InPlayLive':
-      return 'normal';
-    case 'pre_tipoff_freeze':
-    case 'TipoffFreeze':
-    default:
-      return 'illiquid';
-  }
+  // Tipoff freezes, blocked live action and unrecognized clocks stay non-tradable.
+  return clockWindow === 'pre_game_safe' || clockWindow === 'live_dead_ball' ? 'normal' : 'illiquid';
 }
 
 function mapRejectionReason(side, ruleVerdict, hasTwoSidedBook) {
@@ -867,6 +859,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   ];
 
   const shadowEtlBatches = [
+    // Preserve full quotes locally regardless of the Foundry publishing flags.
+    ['MarketRegimeSource', regimes],
     ['ExecutionReceiptSource', receipts],
     ['PortfolioSource', portfolios],
     ['MarginAccountSource', marginAccounts],
@@ -919,11 +913,14 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
 
 // Keep the complete research projection intact. A leg can only be published
 // alongside an eligible parent from this push, regardless of batch order.
-function liveNbaBatches(batches) {
+function liveNbaBatches(batches, pushFoundryMarketQuotes) {
   const eligible = ({ properties }) => properties.isBenchmark !== true && properties.riskState !== 'rejected';
   const opportunityIds = new Set(batches.flatMap(([source, rows]) =>
     source === 'OpportunitySource' ? rows.filter(eligible).map((row) => row.key) : []));
   return batches.map(([source, rows]) => {
+    if (source === 'MarketRegimeSource' && !pushFoundryMarketQuotes) {
+      return [source, rows.map(withoutMarketQuotes)];
+    }
     if (source === 'OpportunitySource') return [source, rows.filter(eligible)];
     if (source === 'OpportunityLegSource') {
       return [source, rows.filter((row) => eligible(row) && opportunityIds.has(row.properties.opportunityRef))];
@@ -946,6 +943,7 @@ export async function pushToLiveFoundry({
   fetchImpl = fetch,
   evaluateInEngine = true,
   pushFoundryTimeSeries = false,
+  pushFoundryMarketQuotes = false,
   etlDir = null,
 }) {
   for (const [source, rows] of built.orderedBatches || []) {
@@ -981,7 +979,7 @@ export async function pushToLiveFoundry({
 
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const submitted = [];
-  const batches = liveNbaBatches(built.orderedBatches);
+  const batches = liveNbaBatches(built.orderedBatches, pushFoundryMarketQuotes);
   for (const [source, rows] of batches) {
     if (!rows.length) continue;
     const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
@@ -1084,7 +1082,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (!stateDir) {
-    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--etl-dir=<dir>] [--push-foundry [--push-foundry-timeseries]] [--foundry-url <url>] [--token-file <file>]');
+    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--etl-dir=<dir>] [--push-foundry [--push-foundry-timeseries] [--push-foundry-market-quotes]] [--foundry-url <url>] [--token-file <file>]');
   }
 
   const loadedState = pullLocalNbaCrossMarketState({ stateDir });
@@ -1129,6 +1127,7 @@ export async function main(argv = process.argv.slice(2)) {
   const pushed = await pushToLiveFoundry({
     foundryUrl, token, built, org, ontology,
     pushFoundryTimeSeries: argv.includes('--push-foundry-timeseries'),
+    pushFoundryMarketQuotes: argv.includes('--push-foundry-market-quotes'),
   });
   console.log(JSON.stringify({
     ok: true,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -176,36 +176,60 @@ test('NBA routine clocks do not imply a price jump or toxic flow and quotes do n
   const dir = makeSampleSnapshotDir(nowMs);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
-  const [first, second] = loaded.latestFrame.games;
-  first.clock_window = 'pre_tipoff_freeze';
-  second.clock_window = 'live_in_play_blocked';
   const batches = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
   const markets = batches.get('MarketSource');
   for (const { properties } of markets) {
     assert.ok(!Object.hasOwn(properties, 'spreadBpsSeries'));
     if (properties.venueRef === 'src:market:polymarket') assert.ok(!Object.hasOwn(properties, 'feePpm'));
   }
-  const regimes = batches.get('MarketRegimeSource').filter((row) => row.key.startsWith('src:regime:polymarket:'));
-  assert.deepEqual(regimes.map((row) => row.properties.regimeState), ['illiquid', 'illiquid', 'normal', 'normal']);
+  for (const [clock, expected] of Object.entries({
+    pre_game_safe: 'normal', live_dead_ball: 'normal',
+    live_in_play_blocked: 'illiquid', InPlayLive: 'illiquid',
+    pre_tipoff_freeze: 'illiquid', TipoffFreeze: 'illiquid', unknown: 'illiquid',
+  })) {
+    for (const game of loaded.latestFrame.games) game.clock_window = clock;
+    const projected = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
+    const regimes = projected.get('MarketRegimeSource').filter((row) => row.key.startsWith('src:regime:polymarket:'));
+    assert.deepEqual(regimes.map((row) => row.properties.regimeState), Array(4).fill(expected), clock);
+  }
 });
 
-test('NBA CLI requires a separate time series opt-in in addition to --push-foundry', async (t) => {
+const quoteFields = ['bidPrice', 'askPrice', 'midPrice', 'spreadBps', 'pricingSurface'];
+
+test('NBA CLI retains full quotes in research ETL and opts in to live quotes and time series independently', async (t) => {
   const dir = makeSampleSnapshotDir(Date.now());
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tokenFile = join(dir, 'test-token');
   writeFileSync(tokenFile, 'test-token');
-  const args = ['--state-dir', dir, `--etl-dir=${dir}`, '--token-file', tokenFile, '--push-foundry'];
+  const args = ['--state-dir', dir, `--etl-dir=${dir}`, '--token-file', tokenFile];
   const ingested = [];
-  t.mock.method(console, 'log', () => {});
+  let submitted, result;
+  t.mock.method(console, 'log', (json) => { result = JSON.parse(json); });
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    if (url.endsWith('/ingest_time_series')) ingested.push(JSON.parse(init.body));
+    const body = JSON.parse(init.body);
+    if (body.source === 'MarketRegimeSource') submitted = body.rows;
+    if (url.endsWith('/ingest_time_series')) ingested.push(body);
     return Response.json({ id: 'tx', state: 'applied' });
   });
   await nbaMain(args);
-  assert.equal(ingested.length, 0);
-  await nbaMain([...args, '--push-foundry-timeseries']);
-  assert.equal(ingested.length, 12);
-  assert.ok(ingested.every((body) => body.sync === 'market-mid-price' && body.datasource === 'MarketSource'));
+  const snapshotRegimes = () => JSON.parse(readFileSync(result.shadowEtlReceipt.snapshotPath, 'utf8')).batches.MarketRegimeSource;
+  const local = snapshotRegimes();
+  assert.equal(local.length, 12);
+  const poly = local.find((row) => row.key.startsWith('src:regime:polymarket:'));
+  for (const key of quoteFields) assert.ok(Object.hasOwn(poly.properties, key), key);
+  for (const flags of [[], ['--push-foundry-timeseries'], ['--push-foundry-market-quotes']]) {
+    submitted = undefined;
+    ingested.length = 0;
+    await nbaMain([...args, '--push-foundry', ...flags]);
+    assert.deepEqual(snapshotRegimes(), local);
+    assert.equal(ingested.length, flags.includes('--push-foundry-timeseries') ? local.length : 0);
+    assert.ok(ingested.every((body) => body.sync === 'market-mid-price' && body.datasource === 'MarketSource'));
+    const expected = structuredClone(local);
+    if (!flags.includes('--push-foundry-market-quotes')) {
+      for (const { properties } of expected) for (const key of quoteFields) delete properties[key];
+    }
+    assert.deepEqual(submitted, expected);
+  }
 });
 
 test('NBA cross-market projector bounds relations by month, preserves missing books and enforces knownAt PIT checks', async () => {
@@ -257,6 +281,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
         'ExecutionReceiptSource',
         'ExecutionTelemetrySource',
         'MarginAccountSource',
+        'MarketRegimeSource',
         'PortfolioSource',
         'TradingMandateSource',
       ],
@@ -375,6 +400,11 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     }
     assert.ok(pushed.shadowEtlReceipt?.ok);
     assert.equal(pushed.shadowEtlReceipt.timeSeriesPointCount, 2);
+    const saved = JSON.parse(readFileSync(pushed.shadowEtlReceipt.snapshotPath, 'utf8'));
+    assert.deepEqual(saved.batches.MarketRegimeSource, regimes);
+    for (const row of submitted.get('MarketRegimeSource')) {
+      for (const key of quoteFields) assert.ok(!Object.hasOwn(row.properties, key), key);
+    }
     const streamSourcesPushed = calls
       .filter((c) => c.url.endsWith('/submit_stream_batch'))
       .map((c) => c.body.source);

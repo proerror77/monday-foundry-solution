@@ -161,6 +161,12 @@ export function partitionShadowBatchesByStorageBoundary(built) {
   };
 }
 
+// The original row, including its full quote, stays available for research ETL.
+export function withoutMarketQuotes(row) {
+  const { bidPrice, askPrice, midPrice, spreadBps, pricingSurface, ...properties } = row.properties;
+  return { ...row, properties };
+}
+
 /**
  * Sanitize shadow projector batches for `--sink=control-plane-v3`:
  * - Strictly drops all simulated virtual-money ledger sources (`MarginAccountSource`, `BalanceSource`,
@@ -185,10 +191,7 @@ export function buildSanitizedControlPlaneV3Batches(built, { pushFoundryMarketQu
     }
 
     if (source === 'MarketRegimeSource' && !pushFoundryMarketQuotes) {
-      controlPlaneBatches.push([source, rows.map((row) => {
-        const { bidPrice, askPrice, midPrice, spreadBps, pricingSurface, ...properties } = row.properties;
-        return { ...row, properties };
-      })]);
+      controlPlaneBatches.push([source, rows.map(withoutMarketQuotes)]);
       continue;
     }
 
