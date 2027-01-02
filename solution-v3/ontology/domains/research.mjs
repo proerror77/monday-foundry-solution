@@ -83,6 +83,7 @@ export const researchDomain = domain(
         'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
       ], ui('课题阶段', '课题目标', { prominent: true })),
       owner: field('课题负责人或发起智能体', text, true, ui('课题负责人', '课题目标')),
+      createdByActor: field('创建课题的认证主体，用于四眼审批校验', text, false, ui('课题创建人', '课题目标')),
       studySlug: valueField('规范化课题短代号（如 r007-fed-warsh-wallets，与目录/分支/Issue 命名同轨）', 'EntityKey', false, ui('课题短代号', '课题目标', { prominent: true })),
       stageKey: field('课题当前推进阶段编号（如 01-theory / 02-screening / 03-in-sample / 04-oos / 05-synthesis）', shortText, false, ui('阶段编号', '课题目标', { prominent: true })),
       branchRole: field('课题分支角色（主干研究 / 阶段子课题 / 假设分叉探索）', oneOf(

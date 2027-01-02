@@ -3738,6 +3738,7 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
 
   // 2. CanRecordProgramEvaluationAttestation enforces VerifyEvaluationCostIdentity under write lock
   const g = mockGraph({
+    'Study:gov:study:cost-test': { studyId: 'gov:study:cost-test' },
     'PlaybookProgram:gov:prog:cost-test': {
       programId: 'gov:prog:cost-test',
       title: 'Cost Guard Test Program',
@@ -3746,10 +3747,11 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-valid': {
       reportId: 'gov:eval:cost-valid',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
       metrics: {
-        tradeCount: 30,
+        tradeCount: 120, tStat: 4,
         grossAccountingBasis: 'pre_all_costs',
         grossReturnBps: 48.0,
         realizedSlippageBps: 2.0,
@@ -3759,10 +3761,11 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-double-deduct': {
       reportId: 'gov:eval:cost-double-deduct',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
       metrics: {
-        tradeCount: 30,
+        tradeCount: 120, tStat: 4,
         grossAccountingBasis: 'pre_all_costs',
         grossReturnBps: 48.0,
         realizedSlippageBps: 2.0,
@@ -3772,9 +3775,10 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-legacy-v35': {
       reportId: 'gov:eval:cost-legacy-v35',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
-      metrics: { tradeCount: 30, grossReturnBps: 46.0, netReturnBps: 38.0 },
+      metrics: { tradeCount: 120, tStat: 4, grossReturnBps: 46.0, netReturnBps: 38.0 },
       costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
     },
   });
@@ -14615,4 +14619,318 @@ test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test('All editable risk fields reach the guard. Only a Scenario can expand risk', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:guard' };
+  const caps = ['maxOrderNotionalUsd', 'maxSlippageBps', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
+    'maxSingleLegUnhedgedMs', 'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'maxPromotionsPerWindow'];
+  const floors = ['minMarginBufferRatio', 'promotionWindowDays', 'dailyKillSwitchPct'];
+  const prior = {
+    ...Object.fromEntries([...caps, ...floors].map(k => [k, k === 'maxInventorySkewRatio' ? 0.5 : 10])),
+    dailyKillSwitchPct: -3,
+    validFrom: '2026-01-01T00:00:00Z', validUntil: '2027-02-01T00:00:00Z', allowLiveExecution: true,
+  };
+  const action = model.action('UpdateRiskPolicy');
+  const criterion = action.submissionCriteria.find(c => c.function === 'CanUpdateRiskPolicy');
+  const fields = Object.keys(action.parameters.properties).filter(k => !['expectedRevision', 'version'].includes(k));
+  for (const k of fields) {
+    assert.deepEqual(criterion.arguments[k], { parameter: k });
+    assert.deepEqual(model.functions.get(criterion.function).parameters.properties[k], action.parameters.properties[k]);
+  }
+  const g = mockGraph({ 'RiskPolicy:gov:risk:guard': prior });
+  const check = (patch, ctx = {}) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, { ...g.context('portfolio-risk-agent'), ...ctx });
+  for (const k of [...caps, ...floors]) {
+    const delta = (floors.includes(k) ? -1 : 1) * (k === 'maxInventorySkewRatio' ? 0.1 : 1);
+    assert.equal(await check({ [k]: prior[k] + delta }), false, k);
+    assert.equal(await check({ [k]: prior[k] - delta }), true, k);
+  }
+  assert.equal(await check({ allowCrossOracleBasis: true }), false);
+  assert.equal(await check({ validUntil: '2027-03-01T00:00:00Z' }), false);
+  assert.equal(await check({ validFrom: '2025-01-01T00:00:00Z' }), false);
+  assert.equal(await check({ validUntil: '2027-01-01T00:00:00Z', allowLiveExecution: false, maxSlippageBps: 0 }), true);
+  assert.equal(await check({ maxSlippageBps: 20, allowLiveExecution: false }), false);
+  assert.equal(await check({ validUntil: prior.validFrom }, { scenarioEvaluation: {} }), false);
+  for (const value of [undefined, false]) {
+    g.records.get('RiskPolicy:gov:risk:guard').allowLiveExecution = value;
+    assert.equal(await check({ allowLiveExecution: true }), false);
+    assert.equal(await check({ allowLiveExecution: true }, { scenarioEvaluation: {} }), true);
+    assert.equal(await check({ allowLiveExecution: true }, { objects: { ...g.objects, model: { scenario: 'risk-review' } } }), true);
+  }
+});
+
+test('Signed daily kill switches tighten toward zero from an explicit or default loss threshold', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:daily-loss' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:daily-loss': {} });
+  const current = g.records.get('RiskPolicy:gov:risk:daily-loss');
+  const ctx = g.context('portfolio-risk-agent');
+  const scenario = { ...ctx, scenarioEvaluation: {} };
+  const check = (dailyKillSwitchPct, context = ctx) =>
+    guards.CanUpdateRiskPolicy({ riskPolicy, dailyKillSwitchPct }, context);
+  for (const prior of [undefined, null, -3]) {
+    current.dailyKillSwitchPct = prior;
+    for (const value of [-1, 0, -3]) assert.equal(await check(value), true, `${prior} -> ${value}`);
+    assert.equal(await check(-5), false);
+    assert.equal(await check(-5, scenario), true);
+  }
+  current.dailyKillSwitchPct = 0;
+  assert.equal(await check(-1), false, 'an explicit zero must not fall back to -3');
+  assert.equal(await check(-99.99, scenario), true);
+  for (const invalid of [0.01, -100, -101, NaN, Infinity, -Infinity, null]) {
+    assert.equal(await check(invalid), false);
+    assert.equal(await check(invalid, scenario), false);
+  }
+});
+
+test('Risk agents can introduce absent limits while disabling execution, but cannot relax them', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:emergency' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:emergency': { allowLiveExecution: true, maxSlippageBps: null } });
+  const ctx = g.context('portfolio-risk-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, context);
+  const tighten = { allowLiveExecution: false, minMarginBufferRatio: 1.5, maxSlippageBps: 0, promotionWindowDays: 7 };
+  assert.equal(await check(tighten), true);
+  for (const invalid of [{ maxSlippageBps: -1 }, { maxSlippageBps: Infinity }, { minMarginBufferRatio: 0 },
+    { promotionWindowDays: 0 }, { minMarginBufferRatio: NaN }]) {
+    assert.equal(await check(invalid), false);
+    assert.equal(await check(invalid, { ...ctx, scenarioEvaluation: {} }), false);
+  }
+  Object.assign(g.records.get('RiskPolicy:gov:risk:emergency'), tighten);
+  assert.equal(await check({ minMarginBufferRatio: 1.4 }), false);
+  assert.equal(await check({ maxSlippageBps: 1 }), false);
+  assert.equal(await check({ allowLiveExecution: true }), false);
+  assert.equal(await check({ minMarginBufferRatio: 2 }), true);
+});
+
+test('Unset risk limits respect every effective fallback and require review without a finite baseline', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:defaults' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:defaults': {} });
+  const current = g.records.get('RiskPolicy:gov:risk:defaults');
+  const ctx = g.context('portfolio-risk-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, context);
+  for (const missing of [undefined, null]) {
+    for (const [field, loose, tight] of [
+      ['maxSlippageBps', 25, 10], ['maxSlippageBps', 11, 0],
+      ['maxPromotionsPerWindow', 2, 1], ['promotionWindowDays', 6, 7],
+      ['maxSingleLegUnhedgedMs', 751, 750],
+    ]) {
+      current[field] = missing;
+      assert.equal(await check({ [field]: loose }), false, field);
+      assert.equal(await check({ [field]: tight }), true, field);
+      assert.equal(await check({ [field]: loose }, { ...ctx, scenarioEvaluation: {} }), true, field);
+    }
+    current.minMarginBufferRatio = missing;
+    assert.equal(await check({ minMarginBufferRatio: 2 }), true);
+    for (const field of ['maxOrderNotionalUsd', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
+      'maxInventorySkewRatio', 'maxEventJumpLossUsd']) {
+      current[field] = missing;
+      assert.equal(await check({ [field]: 1 }), false, field);
+      assert.equal(await check({ [field]: 1 }, { ...ctx, scenarioEvaluation: {} }), true, field);
+    }
+  }
+  // The XS compiler falls back to an existing order cap before using mandate capital.
+  current.maxOrderNotionalUsd = 500;
+  assert.equal(await check({ maxAbsDeltaUsd: 750 }), false);
+  assert.equal(await check({ maxAbsDeltaUsd: 500 }), true);
+  assert.equal(await check({ maxSingleSymbolNotionalUsd: 750 }), false);
+  current.maxSingleLegUnhedgedMs = 250;
+  assert.equal(await check({ maxSingleLegUnhedgedMs: 0 }), false, 'zero restores the longer default quote age');
+});
+
+test('Study plan approval separates the authenticated creator from the free-text owner', async () => {
+  const datasetFamily = 'monday.study_actor_test.v1';
+  const g = mockGraph(Object.fromEntries([makeBoundaryEntry(datasetFamily)]));
+  const creator = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_A } };
+  const other = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_B } };
+  const study = await edits.CreateStudy({ studyId: 'gov:study:actors', title: 'Actor separation', owner: 'research-agent',
+    paradigm: 'trend_alpha', hypothesisAxis: 'representation', researchAllocationMode: 'manual', datasetFamily }, creator);
+  const sp = (await g.objects.read(study)).properties;
+  assert.equal(sp.createdByActor, SHA_A);
+  sp.state = 'AwaitingPlanApproval';
+  for (const toState of ['Executing', 'RunningOnCloud']) {
+    assert.equal(await guards.StudyTransitionIsValid({ study, toState }, creator), false);
+    assert.equal(await guards.StudyTransitionIsValid({ study, toState }, other), true);
+  }
+  sp.createdByActor = 'org:monday';
+  assert.equal(await guards.StudyTransitionIsValid({ study, toState: 'Executing' }, other), false);
+});
+
+test('The last mandate editor cannot approve the edited configuration', async () => {
+  const mandate = { type: 'TradingMandate', id: 'gov:m:edited' };
+  const g = mockGraph({
+    'TradingMandate:gov:m:edited': { state: 'Draft', requestedBy: SHA_A, environment: 'shadow',
+      programRef: 'gov:p:ok', riskPolicyRef: 'gov:r:ok', configDigest: SHA_A },
+    'PlaybookProgram:gov:p:ok': { upstreamHealth: 'healthy' },
+    'RiskPolicy:gov:r:ok': { allowLiveExecution: false },
+  });
+  const editor = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_B } };
+  assert.ok(await guards.CanUpdateTradingMandateConfig({ mandate }, editor));
+  await edits.UpdateTradingMandateConfig({ mandate, expectedRevision: 1, configDigest: SHA_B }, editor);
+  const mp = (await g.objects.read(mandate)).properties;
+  assert.equal(mp.requestedBy, SHA_B);
+  mp.state = 'AwaitingApproval';
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate }, editor), false);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate }, g.context(SHA_A)), true);
+});
+
+test('Even a baseline anchor requires a verified report to meet objectives', async () => {
+  const program = { type: 'PlaybookProgram', id: 'gov:anchor' };
+  const g = mockGraph({ 'PlaybookProgram:gov:anchor': { isBaselineAnchor: true } });
+  const input = { program, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_A };
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation(input, g.context()), false);
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({ ...input, conclusion: 'inconclusive' }, g.context()), true);
+});
+
+function attestationFixture(metrics = {}) {
+  const study = { type: 'Study', id: 'gov:study:gate' };
+  const program = { type: 'PlaybookProgram', id: 'gov:prog:gate' };
+  const evaluationReport = { type: 'EvaluationReport', id: 'gov:eval:gate' };
+  const report = { reportId: evaluationReport.id, studyRef: study.id, programRef: program.id,
+    conclusion: 'meets_objectives', metrics: { tradeCount: 100, tStat: 4, ...metrics } };
+  const g = mockGraph({
+    ['Study:' + study.id]: { studyId: study.id, inputSnapshotResourceIds: ['snap:gate'] },
+    ['PlaybookProgram:' + program.id]: { isBaselineAnchor: true },
+    ['EvaluationReport:' + evaluationReport.id]: report,
+  }, { ['PlaybookProgram:' + program.id + ':evaluations']: [evaluationReport] });
+  const context = g.context('independent-evaluator');
+  return {
+    g, report, study, evaluationReport,
+    attest: ref => guards.CanRecordProgramEvaluationAttestation({
+      program, evaluationReport: ref, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_A,
+    }, context),
+    score: overrides => queries.EvaluateMultipleTestingGate({ study, evaluationReport, program, ...overrides }, context),
+  };
+}
+
+test('Implicit attestation deduplicates linked and queried reports and refuses competing reports', async () => {
+  const { g, report, evaluationReport, attest } = attestationFixture();
+  assert.equal(await attest(), true, 'one report reachable by both paths');
+  g.links.set('PlaybookProgram:' + report.programRef + ':evaluations', [{ properties: report }]);
+  assert.equal(await attest(), true, 'property-only report ID matches the queried reference');
+  const other = { type: 'EvaluationReport', id: 'gov:eval:other' };
+  g.records.set('EvaluationReport:' + other.id, { ...report, reportId: other.id, conclusion: 'does_not_meet' });
+  assert.equal(await attest(), false, 'a contradictory report must not be discarded');
+  assert.equal(await attest(evaluationReport), true);
+  assert.equal(await attest(other), false);
+  g.records.get('EvaluationReport:' + other.id).conclusion = 'meets_objectives';
+  assert.equal(await attest(), false, 'two positive reports still need an explicit selection');
+});
+
+test('Attestation uses the default multiple-testing sample and t-statistic floors regardless of query overrides', async () => {
+  for (const [metrics, reason] of [
+    [{ tradeCount: 40 }, 'insufficient_trade_count'], [{ tradeCount: 99 }, 'insufficient_trade_count'],
+    [{ tradeCount: undefined }, 'insufficient_trade_count'], [{ tStat: undefined }, 'missing_observed_t_stat'],
+    [{ tStat: 3 }, 't_stat_below_luck_bar'], [{ deflatedSharpe: 0 }, 'non_positive_deflated_sharpe'],
+  ]) {
+    const { score, attest, evaluationReport } = attestationFixture(metrics);
+    const gate = await score();
+    assert.equal(gate.minTrades, 100);
+    assert.deepEqual(gate.reasons, [reason]);
+    if (metrics.tradeCount === 40) assert.equal((await score({ minTrades: 40 })).pass, true);
+    assert.equal(await attest(evaluationReport), false, reason);
+  }
+  const { attest, score } = attestationFixture({ tStat: 3.01 });
+  assert.equal((await score()).pass, true);
+  assert.equal(await attest(), true);
+});
+
+test('Declared luck bars set the same strict t-statistic floor for scoring and attestation', async () => {
+  for (const [luckBarThreshold, tStat, expected] of [[4, 4, false], [4, 4.01, true], [4.00001, 4.00001, false]]) {
+    const { score, attest, evaluationReport } = attestationFixture({ tradeCount: 120, luckBarThreshold, tStat });
+    const gate = await score();
+    assert.equal(gate.requiredTStatFloor, luckBarThreshold);
+    assert.equal(gate.pass, expected);
+    assert.deepEqual(gate.reasons, expected ? [] : ['t_stat_below_luck_bar']);
+    assert.equal(await attest(evaluationReport), expected);
+  }
+  const metrics = { effectiveTrialCount: 10, tStat: 4 };
+  const { luckBarTStat } = await attestationFixture(metrics).score();
+  const understated = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat - 1.1e-6 });
+  assert.deepEqual((await understated.score()).reasons, ['reported_luck_bar_understated']);
+  assert.equal(await understated.attest(understated.evaluationReport), false);
+  const exact = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat });
+  assert.equal((await exact.score()).pass, true);
+  assert.equal(await exact.attest(exact.evaluationReport), true);
+});
+
+test('Scoring and attestation accept six-decimal factor factory bars and reject genuine understatement', async () => {
+  const metrics = { tradeCount: 120, effectiveTrialCount: 123, tStat: 5.5, deflatedSharpe: 0.997582 };
+  for (const [luckBarThreshold, expected] of [[2.602599, true], [2.600, false]]) {
+    const { score, attest, evaluationReport } = attestationFixture({ ...metrics, luckBarThreshold });
+    const gate = await score();
+    assert.deepEqual(gate.reasons, expected ? [] : ['reported_luck_bar_understated']);
+    assert.equal(gate.pass, expected);
+    assert.equal(await attest(evaluationReport), expected);
+  }
+});
+
+test('Rounding tolerance on the reported bar never lowers the canonical t-statistic floor', async () => {
+  // At 2,048 trials the factory rounds the canonical 3.45370044... down to 3.453700.
+  for (const [tStat, expected] of [[3.4537001, false], [3.453701, true]]) {
+    const { score, attest, evaluationReport } = attestationFixture({
+      effectiveTrialCount: 2048, luckBarThreshold: 3.453700, tStat,
+    });
+    const gate = await score();
+    assert.ok(gate.requiredTStatFloor > 3.4537001 && gate.requiredTStatFloor < 3.453701);
+    assert.deepEqual(gate.reasons, expected ? [] : ['t_stat_below_luck_bar']);
+    assert.equal(gate.pass, expected);
+    assert.equal(await attest(evaluationReport), expected);
+  }
+});
+
+test('Attestation counts same-lineage non-training splits when checking the reported luck bar', async () => {
+  const { g, study, score, attest, evaluationReport } = attestationFixture({ luckBarThreshold: 0 });
+  g.records.set('Study:related', { studyId: 'related', inputSnapshotResourceIds: ['snap:gate'] });
+  g.records.set('ValidationSplit:train', { studyRef: study.id, role: 'train' });
+  assert.equal((await score()).effectiveTrialCount, 1);
+  assert.equal(await attest(evaluationReport), true);
+  g.records.set('ValidationSplit:dev', { studyRef: 'related', role: 'inner_dev' });
+  const gate = await score();
+  assert.equal(gate.effectiveTrialCount, 2);
+  assert.deepEqual(gate.reasons, ['reported_luck_bar_understated']);
+  assert.equal(await attest(evaluationReport), false);
+});
+
+test('Multiple-testing lineage stays unmarked and requires the reported study to exist', async () => {
+  const { g, study, score, attest, evaluationReport } = attestationFixture();
+  g.records.set('ValidationSplit:sealed', { studyRef: study.id, role: 'sealed_holdout', markings: ['SEALED_HOLDOUT'] });
+  g.records.set('EvaluationReport:fold', { studyRef: study.id, markings: ['FOLD_VALIDATION'] });
+  assert.equal((await score()).effectiveTrialCount, 1);
+  assert.equal(await attest(evaluationReport), true);
+  assert.deepEqual(g.markedRowsRead, []);
+  g.records.delete('Study:' + study.id);
+  assert.deepEqual((await score()).reasons, ['study_not_found']);
+  assert.equal(await attest(evaluationReport), false);
+});
+
+test('Cost assumptions reject negative costs, source keys and unilateral coverage upgrades', async () => {
+  const opportunity = { type: 'Opportunity', id: 'gov:opp:1' };
+  const action = model.action('UpdateOpportunityCostAssumption');
+  assert.equal(action.parameters.properties.totalCostBps.minimum, 0);
+  assert.equal(action.submissionCriteria[0].function, 'CanUpdateOpportunityCostAssumption');
+  const g = mockGraph({ 'Opportunity:gov:opp:1': { costCoverage: 'partial' }, 'Opportunity:src:opp': { costCoverage: 'partial' } });
+  const ctx = g.context('market-intelligence-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateOpportunityCostAssumption(
+    { opportunity, totalCostBps: 0, coverage: 'partial', ...patch }, context);
+  assert.equal(await check({}), true);
+  assert.equal(await check({ totalCostBps: -1 }), false);
+  assert.equal(await check({ opportunity: { ...opportunity, id: 'src:opp' } }), false);
+  assert.equal(await check({ opportunity: { ...opportunity, id: 'absent' } }), false);
+  for (const coverage of ['partial', 'unknown']) {
+    g.records.get('Opportunity:gov:opp:1').costCoverage = coverage;
+    assert.equal(await check({ coverage: 'complete' }), false);
+    assert.equal(await check({ coverage: 'complete' }, g.context('operator')), true);
+    assert.equal(await check({ coverage: 'complete' }, { ...ctx, scenarioEvaluation: {} }), true);
+    assert.equal(await check({ coverage: 'complete' }, { ...ctx, principal: { actorOwner: SHA_A, owner: 'org:monday' } }), false);
+  }
+  await edits.RecordOpportunityTriage({ opportunity, totalCostBps: 3, riskState: 'rejected', rejectionReason: 'stale_quote' }, ctx);
+  const after = (await g.objects.read(opportunity)).properties;
+  assert.equal(after.costCoverage, 'unknown');
+  assert.notEqual(after.costBreakdown.coverage, 'complete');
+  g.records.set('Opportunity:gov:opp:1', { costCoverage: 'complete', costBreakdown: { coverage: 'partial' } });
+  assert.equal(await check({ coverage: 'complete' }), false);
+  assert.equal(await check({ coverage: 'complete' }, {
+    principal: { actorOwner: SHA_A, owner: 'org:monday' },
+    objects: { ...g.objects, model: { document: { id: 'MondayV3' } },
+      access: { allows: () => true, organizationRole: () => 'editor' } },
+  }), false);
 });

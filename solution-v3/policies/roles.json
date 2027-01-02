@@ -14,7 +14,8 @@
       "purpose": "跨场所市场体制诊断、全范式机会摩擦敏感性测算与异常复核开单（零下单权限）。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Risk", "Operations"],
-      "submits": ["Market", "Opportunity", "Risk", "Operations"],
+      "submits": [],
+      "ingestSources": [],
       "markings": [],
       "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RecordVenueApiNoticeTriage", "RelateV3DomainRecords"]
     },
@@ -22,7 +23,8 @@
       "purpose": "多云研究课题推进、遵守历史教训的可执行剧本登记（硬件级隔离 SEALED_HOLDOUT 盲测集）。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Strategy", "Risk", "Research"],
-      "submits": ["Strategy", "Research", "Risk"],
+      "submits": [],
+      "ingestSources": [],
       "markings": [],
       "actions": [
         "CreateStudy", "UpdateStudyPlan", "AdvanceStudyState", "RequestCexReplay", "PrecommitForwardReplication", "FreezeResearchReplication", "RecordCexReplayResult", "RegisterValidationSplit", "RegisterPlaybookProgram",
@@ -35,7 +37,8 @@
       "purpose": "在 GCP 隔离环境内访问 SEALED_HOLDOUT 出具独立盲测报告与无泄漏放行凭证，并完成研究方案/盲测四眼审批、P0/P1 投研复核处置与 DecisionLog 事后核验。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Strategy", "Research", "Risk"],
+      "submits": [],
+      "ingestSources": [],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
         "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "VerifyForwardReplicationInputs", "AttestResearchReplication", "ConfirmTradingDecisionOutcome",
@@ -50,7 +53,8 @@
       "purpose": "全范式组合风险聚合、隔离保证金与多腿头寸包监控、风控契约 Scenario 四眼审批（不直接触碰热路径硬限额）。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research", "Operations"],
-      "submits": ["Market", "Strategy", "Trading", "Risk", "Operations"],
+      "submits": [],
+      "ingestSources": [],
       "markings": [],
       "actions": [
         "ApproveMandate", "RejectMandate", "UpdateRiskPolicy", "UpdateTradingMandateConfig", "TransitionLearningDirectiveStatus",
@@ -64,7 +68,8 @@
       "purpose": "作战令编译打包与期望态/观测态生命周期流转及宿主机回执登记（零直接下单权限）。",
       "organizationRole": "editor",
       "reads": ["Market", "Strategy", "Trading", "Risk", "Research", "Operations"],
-      "submits": ["Market", "Strategy", "Risk", "Operations"],
+      "submits": [],
+      "ingestSources": [],
       "markings": [],
       "actions": [
         "CreateTradingMandate", "UpdateTradingMandateConfig", "TransitionTradingMandate", "RejectMandate", "ActivateMandate",
@@ -77,7 +82,8 @@
       "purpose": "账本对账排查、交易所公告运维分诊、Markout 毒流遥测分诊与多腿失衡应急复核。",
       "organizationRole": "editor",
       "reads": ["Market", "Strategy", "Trading", "Risk", "Operations"],
-      "submits": ["Market", "Trading", "Risk", "Operations"],
+      "submits": [],
+      "ingestSources": [],
       "markings": [],
       "actions": [
         "AdvancePositionGroup", "AdvanceOperationalReview", "RecordVenueApiNoticeTriage", "OpenOperationalReview",

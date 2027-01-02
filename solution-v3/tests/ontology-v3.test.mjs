@@ -1914,6 +1914,30 @@ test('MondayV3 3.12.0 Polymarket ontology extensions: ForecastAssessmentSpec PIT
     assessedAt: '2026-12-27T11:58:00.000Z',
   };
 
+  const triage = model.action('RecordOpportunityTriage');
+  assert.equal(triage.submissionCriteria[0].function, 'CanRecordOpportunityTriage');
+  const forward = { opportunity: { type: 'Opportunity', id: 'src:opp:pm:pit1' }, riskState: 'bounded',
+    rejectionReason: 'none', forecastAssessment: baseFa };
+  assert.equal(await guardHandlers.CanRecordOpportunityTriage(forward, makePitStore()), true);
+  const rejectPit = async (fixture, override = {}) => {
+    const input = { ...forward, forecastAssessment: { ...baseFa, ...override } };
+    assert.equal(await guardHandlers.CanRecordOpportunityTriage(input, fixture), false);
+    await assert.rejects(editHandlers.RecordOpportunityTriage(input, { edit: (_ref, fn) => fn(fixture.objects) }));
+    assert.equal((await fixture.objects.read(input.opportunity)).revision, 1);
+  };
+  for (const sourceCitationsJson of [undefined, '[]', '[{}]', 'bad', JSON.stringify([
+    { ...JSON.parse(validCitationsJson)[0], observedAtUtc: '2026-12-27T11:58:01.000Z' },
+  ])]) await rejectPit(makePitStore(), { sourceCitationsJson });
+  for (const riskCritiqueJson of [undefined, '{}', 'bad', vetoCritiqueJson]) await rejectPit(makePitStore(), { riskCritiqueJson });
+  for (const [key, status] of [
+    ['Market:src:mkt:poly:event1:yes', 'delisted'], ['Market:src:mkt:poly:event1:yes', 'halted'],
+    ['Instrument:src:inst:pm:event1:yes', 'settled'], ['Instrument:src:inst:pm:event1:yes', 'delisted'],
+  ]) {
+    const fixture = makePitStore();
+    fixture.store.get(key).properties.status = status;
+    await rejectPit(fixture);
+  }
+
   // Valid forward-only PIT social intel passes RecordOpportunityTriage + ValidatePredictionOpportunityTriage with executable=false
   const gOk = makePitStore();
   await editHandlers.RecordOpportunityTriage({
@@ -2111,7 +2135,7 @@ test('MondayV3 3.13.0 Research Lab Workflow: unified Study lineage, ApplyStudyPl
   assert.equal(roles.principals['independent-evaluator'].actions.includes('AdvanceOperationalReview'), true);
   assert.equal(roles.principals['independent-evaluator'].actions.includes('CreateStudy'), false);
   assert.equal(roles.principals['independent-evaluator'].actions.includes('UpdateStudyPlan'), false);
-  assert.equal(roles.principals['independent-evaluator'].submits.includes('Risk'), true);
+  assert.deepEqual(roles.principals['independent-evaluator'].submits, []);
 
   // 2. Runtime guard, edit, and QueryResearchLabIndex execution against compiled zero-import bundle
   const bundled = await import('../package/implementation.mjs');
