@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ import {
   assertShadowOntologyWriteBlocked,
   buildSanitizedControlPlaneV3Batches,
   normalizeBoundedLatestKey,
+  preflightRelationTargets,
   pushSanitizedControlPlaneToV3,
 } from '../research-pipeline/paper_engine/shadow_etl_boundary.mjs';
 import {
@@ -20,16 +21,40 @@ import {
   STREAM_NAME as R36_STREAM_NAME,
 } from '../research-pipeline/paper_engine/r36_tsmom_shadow_to_v3.mjs';
 import {
+  EXPECTED_SCHEMA,
   buildCombinatorialV3Batches,
   evaluateCombinatorialInLocalV3Engine,
   loadVerifiedCombinatorialSnapshots,
+  main as combinatorialMain,
+  sha256Canonical,
 } from '../research-pipeline/paper_engine/polymarket_combinatorial_to_v3.mjs';
-import { document as v3Document } from '../solution-v3/ontology/index.mjs';
+import { V3_DOMAIN_RELATIONS, document as v3Document } from '../solution-v3/ontology/index.mjs';
 import { queries as v3Queries } from '../solution-v3/handlers/queries.mjs';
 
 const v3Model = new Ontology(v3Document);
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+function assertScopedRelations(posted) {
+  const actions = posted.filter(({ body }) => body.action === 'RelateV3DomainRecords').map(({ body }) => body);
+  const submitted = posted.filter(({ url }) => url.endsWith('/submit_stream_batch')).map(({ body }) => body);
+  const expected = new Map();
+  for (const { source, rows } of submitted) {
+    const type = v3Document.dataSources.find((ds) => ds.apiName === source).objectType;
+    const relation = V3_DOMAIN_RELATIONS.find((r) => r.type === type);
+    if (relation) expected.set(type, { domain: relation.domain, keys: rows.map((r) => r.key) });
+  }
+  const seen = new Map();
+  assert.equal(new Set(actions.map((a) => a.requestId)).size, actions.length);
+  for (const { input } of actions) {
+    assert.equal(input.objectTypes?.length, 1);
+    const [type] = input.objectTypes;
+    assert.equal(input.domain, expected.get(type).domain);
+    assert.ok(input.objectIds.length > 0 && input.objectIds.length <= 32);
+    seen.set(type, [...(seen.get(type) || []), ...input.objectIds]);
+  }
+  for (const [type, { keys }] of expected) assert.deepEqual(seen.get(type), keys, type);
+}
 
 function makeSampleR36Built() {
   return buildR36TsmomShadowV3Batches(
@@ -187,6 +212,7 @@ test('Refined shadow_etl_boundary enforces 3-layer split: strips virtual ledger 
   const fakeFetch = async (url, init) => {
     const body = JSON.parse(init.body);
     posted.push({ url, body });
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
     if (url.endsWith('/submit_stream_batch')) {
       return { ok: true, status: 200, json: async () => ({ transactionId: `tx-${body.source}`, state: 'applied' }) };
     }
@@ -219,8 +245,170 @@ test('Refined shadow_etl_boundary enforces 3-layer split: strips virtual ledger 
     assert.equal(submittedSources.includes('BalanceSource'), false);
     assert.equal(submittedSources.includes('TradingMandateSource'), true);
     assert.deepEqual(Object.keys(res.relateSummary), ['Strategy']);
+    assertScopedRelations(posted);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('control-plane pushes stop at the first stream receipt without a transaction ID', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-v3-receipt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = makeSampleR36Built();
+  for (const response of [{}, { transactionId: ' ' }, { id: 9 }, { transaction: { id: 'nested' } }]) {
+    const paths = [];
+    await assert.rejects(pushSanitizedControlPlaneToV3({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: R36_STREAM_NAME, etlDir: dir, built,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/read_object')) return Response.json({ ref: JSON.parse(init.body).object });
+        paths.push(new URL(url).pathname);
+        return Response.json(url.endsWith('/submit_stream_batch') ? response : { state: 'applied' });
+      },
+    }), /transactionId|transaction ID/i);
+    assert.deepEqual(paths, ['/ontology/services/submit_stream_batch']);
+  }
+});
+
+test('standalone preflight resolves the declared target type for every shadow domain binding', async () => {
+  const bindings = V3_DOMAIN_RELATIONS.filter((r) => ['Market', 'Opportunity', 'Strategy'].includes(r.domain));
+  const expected = [];
+  const batches = bindings.map(({ type, key, to, many }) => {
+    const id = `external:${type}:${key}`;
+    expected.push({ type: to, id });
+    return [`${type}Source`, [{ key: `src:${type}:${key}`, properties: { [key]: many ? [id] : id } }]];
+  });
+  const reads = [];
+  await preflightRelationTargets({
+    batches, foundryUrl: 'https://foundry.invalid', token: 'test-token',
+    fetchImpl: async (url, init) => {
+      assert.ok(url.endsWith('/read_object'));
+      const { object } = JSON.parse(init.body);
+      reads.push(object);
+      return Response.json({ ref: object });
+    },
+  });
+  assert.deepEqual(reads, expected);
+});
+
+test('R36 checks external targets before any writes and resolves same-push targets locally', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-v3-prerequisites-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = makeSampleR36Built();
+  const policy = { type: 'RiskPolicy', id: 'gov:risk:shadow-readonly-default' };
+  const markets = new Map(built.orderedBatches).get('TradingMandateSource')[0].properties.targetMarketRefs;
+  const posted = [];
+  const push = (policyResponse, marketsPresent = true) => pushSanitizedControlPlaneToV3({
+    foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: R36_STREAM_NAME, etlDir: dir, built,
+    org: 'test-org', ontology: 'test-ontology',
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      posted.push({ url, body });
+      if (url.endsWith('/read_object')) {
+        assert.equal(body._organization, 'test-org');
+        assert.equal(body._ontology, 'test-ontology');
+        if (body.object.type === 'RiskPolicy') return policyResponse;
+        return marketsPresent ? Response.json({ ref: body.object }) : Response.json({}, { status: 404 });
+      }
+      return Response.json({ id: 'tx', state: 'applied' });
+    },
+  });
+  for (const response of [
+    Response.json({}, { status: 404 }),
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 503 }),
+    Response.json({ ref: { ...policy, id: 'wrong-id' } }),
+  ]) {
+    posted.length = 0;
+    await assert.rejects(push(response), /prerequisite.*RiskPolicy.*gov:risk:shadow-readonly-default/i);
+    assert.ok(posted.every(({ url }) => url.endsWith('/read_object')), 'no partial stream writes');
+  }
+  posted.length = 0;
+  await assert.rejects(push(Response.json({}, { status: 404 }), false),
+    (err) => [policy.id, ...markets].every((id) => err.message.includes(id)));
+  assert.ok(posted.every(({ url }) => url.endsWith('/read_object')));
+  posted.length = 0;
+  assert.equal((await push(Response.json({ ref: policy }))).ok, true);
+  const reads = posted.filter(({ url }) => url.endsWith('/read_object'));
+  assert.deepEqual(reads.map(({ body }) => body.object).sort((a, b) => a.id.localeCompare(b.id)), [
+    policy, ...markets.map((id) => ({ type: 'Market', id })),
+  ]);
+  assert.equal(posted.findIndex(({ url }) => url.endsWith('/submit_stream_batch')), reads.length);
+  assertScopedRelations(posted);
+});
+
+test('shadow relation batches respect the target budget for multi-market mandates and skip empty sources', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-v3-keys-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const targetMarketRefs = Array.from({ length: 36 }, (_, i) => `src:market:${i}`);
+  const mandates = Array.from({ length: 8 }, (_, i) => ({ key: `src:mandate:${i}`, properties: { targetMarketRefs } }));
+  const posted = [];
+  const push = (rows) => pushSanitizedControlPlaneToV3({
+    foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: 'shadow', etlDir: dir,
+    built: { orderedBatches: [['TradingMandateSource', rows], ['MarketSource', []]] },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      posted.push({ url, body });
+      if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+      return Response.json({ id: 'tx', state: 'applied' });
+    },
+  });
+  await assert.rejects(push([{ key: 'bad', properties: { targetMarketRefs: 'a' } }]), /Invalid relation targets/);
+  const oversized = Array.from({ length: 257 }, (_, i) => `src:market:${i}`);
+  await assert.rejects(push([{ key: 'large', properties: { targetMarketRefs: oversized } }]), /Too many relation targets/);
+  assert.equal(posted.length, 0);
+  await push(mandates);
+  assertScopedRelations(posted);
+  assert.equal(posted.filter(({ url }) => url.endsWith('/read_object')).length, 36, 'shared targets read once');
+  for (const { body } of posted.filter(({ body }) => body.action === 'RelateV3DomainRecords')) {
+    assert.ok(body.input.objectIds.length * targetMarketRefs.length <= 256);
+  }
+});
+
+test('Polymarket CLI keeps research quotes locally, scopes live relations and independently opts in to quotes and series', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'poly-live-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  const legs = Array.from({ length: 33 }, (_, i) => ({
+    market_id: `m${i}`, question: `Outcome ${i}`, book_timestamp_ms: now - 1000,
+    best_bid: 0.02, best_ask: 0.04, mid: 0.03, volume_24h_usd: 2500,
+  }));
+  const frame = {
+    schema_version: EXPECTED_SCHEMA, mode: 'SHADOW_ONLY_ZERO_REAL_MONEY', captured_utc_ms: now,
+    prev_frame_sha256: '0'.repeat(64), negrisk_baskets: [{ event_slug: 'basket', complete_exhaustive: true, legs }],
+  };
+  writeFileSync(join(dir, 'snapshots.jsonl'), JSON.stringify({ ...frame, frame_sha256: sha256Canonical(frame) }));
+  const posted = [];
+  let result;
+  t.mock.method(console, 'log', (json) => { result = JSON.parse(json); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    posted.push({ url, body: JSON.parse(init.body) });
+    return Response.json({ id: 'tx', state: 'applied' });
+  });
+  const env = { MONDAY_POLY_COMB_STATE_DIR: dir, SHADOW_ETL_DIR: dir, FOUNDRY_TOKEN: 'test-token' };
+  await combinatorialMain([], env);
+  assert.equal(result.etlReceipt.sink, 'research-etl');
+  assert.equal(posted.length, 0);
+  for (const flag of [null, '--push-foundry-timeseries', '--push-foundry-market-quotes']) {
+    posted.length = 0;
+    await combinatorialMain(['--sink=control-plane-v3', ...(flag ? [flag] : [])], env);
+    assertScopedRelations(posted);
+    const saved = JSON.parse(readFileSync(result.etlReceipt.snapshotPath, 'utf8'));
+    assert.equal(saved.timeSeriesPoints.length, legs.length);
+    assert.equal(result.localScan.scannedMarketCount, legs.length);
+    const series = posted.filter(({ url }) => url.endsWith('/ingest_time_series'));
+    assert.equal(series.length, flag === '--push-foundry-timeseries' ? legs.length : 0);
+    assert.ok(series.every(({ body }) => body.sync === 'market-mid-price'));
+    const regimes = posted.find(({ body }) => body.source === 'MarketRegimeSource').body.rows;
+    assert.equal(regimes.length, legs.length);
+    for (const [i, row] of regimes.entries()) {
+      const raw = saved.batches.MarketRegimeSource[i].properties;
+      for (const key of ['bidPrice', 'askPrice', 'midPrice', 'spreadBps', 'pricingSurface']) {
+        assert.ok(Object.hasOwn(raw, key));
+        assert.deepEqual(row.properties[key], flag === '--push-foundry-market-quotes' ? raw[key] : undefined);
+      }
+      assert.equal(row.properties.eventAt, new Date(now - 1000).toISOString());
+      v3Model.parseObject({ type: 'MarketRegime', id: row.key }, { ...row.properties, regimeId: row.key });
+    }
   }
 });
 
@@ -810,7 +998,7 @@ append_hash_chained_snapshot(${JSON.stringify(dir)}, {
 test('Shock-window adaptive L2 recorder and strict-PIT Maker markout replay unit suite + JS hash-chain parity', () => {
   execFileSync(
     'python3',
-    ['-m', 'unittest', '-v', join(REPO_ROOT, 'research-pipeline/paper_engine/test_polymarket_shock_and_markout.py')],
+    ['-B', '-m', 'unittest', '-v', join(REPO_ROOT, 'research-pipeline/paper_engine/test_polymarket_shock_and_markout.py')],
     { encoding: 'utf8', stdio: 'pipe' },
   );
 
@@ -846,7 +1034,7 @@ s.run_continuous_recorder(
     sleep_fn=lambda _: None,
 )
 `;
-    execFileSync('python3', ['-c', pyScript], { encoding: 'utf8' });
+    execFileSync('python3', ['-B', '-c', pyScript], { encoding: 'utf8' });
     const verified = loadVerifiedCombinatorialSnapshots(dir);
     assert.equal(verified.frameCount, 2);
     assert.equal(verified.latestFrame.shock_state.shock_active, true);
