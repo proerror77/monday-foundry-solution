@@ -1,21 +1,20 @@
 #!/usr/bin/env node
-// MDN-Apollo v0.7.0 release packager & native unified MDN Foundry SolutionPackage installer for MondayV3.
+// MDN-Apollo v0.10.0 / v0.11.0 release packager & unified MDN Foundry installer for MondayV3.
 //
 // 1. Verifies all 6 built MondayV3 package artifacts (`solution-v3/package/{manifest.json,mondayv3.package.json,
 //    implementation.mjs,roles.json,automate.json,operations.json}`) against their compiled digests.
 // 2. Seals an immutable `mdn-solution-package-v1` via `@mdn-foundry/engine`'s `packageSolution` and resolves
 //    an RLS-isolated `mdn-solution-overlay-v1` (`org: monday`, `ontology: MondayV3`) via `resolveSolutionForCustomer`.
-// 3. Packs a deterministic, content-addressed MDN-Apollo v0.7.0 `.tar.gz` release archive containing `release.json`
-//    (`kind: "solution"`, `migration: { mode: "online", reversible: false, minFromVersion: "2.5.0" }`),
+// 3. Packs a deterministic, content-addressed solution archive with `release.json`, `release-descriptor.json`,
 //    `solution-package.json`, `solution-overlay.json`, `apollo-release-manifest.json`, and `package/*`.
 // 4. Installs, prepares an upgrade for, or read-only verifies `MondayV3` on a unified MDN Foundry endpoint
 //    (and supports MDN-Apollo Site Rollout Adapter invocation: `--apollo-adapter <apply|verify> <target> <sha256> <tar.gz>`).
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import pg from 'pg';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
@@ -65,23 +64,23 @@ export const V3_APOLLO_COMPATIBILITY = Object.freeze({
   foundry: '>=0.20.2 <1.0.0',
   node: '>=22.13.0',
   postgres: '>=17.0.0',
-  apollo: '>=0.5.0 <1.0.0',
+  apollo: '>=0.10.0 <1.0.0',
 });
 
 export const USAGE = `npm run -s install:v3 -- [options]
 npm run -s pack:apollo:v3 -- [options]
 
-Packages MondayV3 into an MDN-Apollo v0.7.0 content-addressed release archive or installs/verifies
+Packages MondayV3 for MDN-Apollo v0.10.0 / v0.11.0 or installs/verifies
 the sealed SolutionPackage on a unified MDN Foundry endpoint inside its own RLS-isolated namespace.
 
 Options:
-${UNIFIED_TARGET_USAGE.replace('default: MondayV2', 'default: MondayV3')}
+${UNIFIED_TARGET_USAGE}
   --customer <slug>            SolutionOverlay customerId (or FOUNDRY_CUSTOMER; default: monday)
   --solution-id <slug>         SolutionPackage solutionId (default: monday-v3)
   --package-dir <path>         built V3 package directory (default: solution-v3/package)
   --channel <dev|rc|release>   MDN-Apollo release channel metadata (default: dev)
-  --source <sha>               explicit source commit SHA for Apollo release.json (default: git HEAD)
-  --pack <dir>                 build deterministic MDN-Apollo v0.7.0 .tar.gz archive + release.json into <dir>
+  --source <sha>               40-hex source commit SHA for Apollo release.json (default: git HEAD)
+  --pack <dir>                 build a deterministic native solution .tar.gz + release.json into <dir>
   --mode <auto|install|upgrade> auto installs or prepares upgrade on digest change (default: auto)
   --activate-upgrade           evaluate static bundle gate and activate prepared upgrade in-place
   --apply-roles                reconcile MondayV3 roles.json grants, enforce restrictedFunctions & revoke stale grants
@@ -101,8 +100,8 @@ ${UNIFIED_TARGET_USAGE.replace('default: MondayV2', 'default: MondayV3')}
   --skip-operations            skip operations.json (Dynamic Object Sets / ComputeEndpoints / DataHealthChecks) provisioning & verification
   --dry-run                    validate package, seal SolutionPackage, resolve overlay & emit manifest without calling Foundry
   --verify-only                read-only verification of installed package digest, namespace, Automate parity & live action probe
-  --apollo-adapter <op> <target> <sha256> <archive.tar.gz>
-                               MDN-Apollo Site Rollout Adapter contract mode (op: apply|verify)
+  --apollo-adapter <apply|verify> <target> <sha256> <archive.tar.gz> [online] [solution]
+                               verify archive, member digests and configured namespace before accessing Foundry
   --out <file.json>            write deterministic manifest or pack receipt JSON
   --env-project <name>         local Compose test-harness fallback (default: MONDAY_PROJECT or monday-foundry-v3)
   --port <number>              local Compose test-harness port fallback (default: MONDAY_PORT or 3313)
@@ -209,7 +208,17 @@ export function parseV3InstallArgs(argv, env = process.env) {
         if (!/^[a-f0-9]{64}$/.test(archiveSha256)) {
           throw new Error(`Invalid archive SHA-256: ${archiveSha256}`);
         }
-        options.apolloAdapter = { op, target, archiveSha256, archivePath };
+        const positional = () => argv[i + 1] && !argv[i + 1].startsWith('-') ? next() : undefined;
+        const mode = positional();
+        const kind = positional();
+        if ([mode, env.MDN_MIGRATION_MODE].some(v => v && v !== V3_APOLLO_MIGRATION.mode)
+            || [kind, env.MDN_PRODUCT_KIND].some(v => v && v !== 'solution')) {
+          throw new Error('MondayV3 Apollo adapter requires online migration and product kind solution');
+        }
+        options.apolloAdapter = {
+          op, target, archiveSha256, archivePath,
+          product: env.MDN_PRODUCT_NAME, version: env.MDN_PRODUCT_VERSION,
+        };
         break;
       }
       case '--mode': {
@@ -250,6 +259,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
       default: throw new Error(`Unknown option: ${arg}`);
     }
   }
+  if (options.apolloAdapter && options.packDir) throw new Error('Cannot combine --pack and --apollo-adapter');
   return options;
 }
 
@@ -258,12 +268,17 @@ export function parseV3InstallArgs(argv, env = process.env) {
  */
 export function loadBuiltMondayV3Package(packageDir = DEFAULT_V3_PACKAGE_DIR) {
   const dir = resolve(packageDir);
+  return parseBuiltMondayV3Package(readPackageFiles(dir), dir);
+}
+
+function readPackageFiles(dir) {
+  return Object.fromEntries(REQUIRED_V3_PACKAGE_FILES.map(name => [name, readFileSync(join(dir, name))]));
+}
+
+function parseBuiltMondayV3Package(buffers, dir) {
   const files = {};
-  const buffers = {};
   for (const name of REQUIRED_V3_PACKAGE_FILES) {
-    const absPath = resolve(dir, name);
-    const bytes = readFileSync(absPath);
-    buffers[name] = bytes;
+    const bytes = buffers[name];
     files[name] = { path: name, bytes: bytes.length, sha256: sha256Hex(bytes) };
   }
 
@@ -352,7 +367,7 @@ export function normalizeRestrictedFunctionsSpec(roles, model = null) {
     throw new Error('roles.json restrictedFunctions must be a plain object mapping functionName -> principal[]');
   }
   const normalized = {};
-  for (const fnName of Object.keys(raw).sort((a, b) => a.localeCompare(b))) {
+  for (const fnName of Object.keys(raw).sort((a, b) => a.localeCompare(b, 'en'))) {
     const allowedPrincipals = raw[fnName];
     if (model && !model.functions.has(fnName)) {
       throw new Error(`roles.json restrictedFunctions names an unknown function: ${fnName}`);
@@ -365,7 +380,7 @@ export function normalizeRestrictedFunctionsSpec(roles, model = null) {
         throw new Error(`roles.json restrictedFunctions[${fnName}] names an unknown principal: ${pName}`);
       }
     }
-    normalized[fnName] = [...new Set(allowedPrincipals)].sort((a, b) => a.localeCompare(b));
+    normalized[fnName] = [...new Set(allowedPrincipals)].sort((a, b) => a.localeCompare(b, 'en'));
   }
   return normalized;
 }
@@ -381,7 +396,7 @@ export function computeRestrictedFunctionsDigest(roles, model = null) {
  * Compiles the full least-privilege MondayV3 RBAC plan (`resource_grants`, `restrictedFunctions`
  * allowlists & revocation rules, `object_policies`, `security_memberships`, and `organization_members`)
  * scoped to `ontologyId` and `organizationId` — matching `docker/bootstrap.mjs` 1:1 while preserving
- * coexisting Ontologies (`Monday`, `MondayV2`) in unified multi-ontology Foundry schemas.
+ * any remaining grants for retired Ontologies (`Monday`, `MondayV2`) in shared Foundry schemas.
  */
 export function computeMondayV3RoleGrants({
   model,
@@ -575,11 +590,14 @@ export function buildMondayV3Overlay({
   };
 }
 
-/**
- * Builds an MDN-Apollo v0.7.0 `release.json` manifest conforming to `MDN-Apollo/docs/contracts.md` §1
- * and directly accepted by `MDN-Apollo/fleet.mjs register-release --release-manifest=...`.
- */
-export function buildApolloV3ContractManifest({
+const jsonBytes = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+
+/** MDN-Apollo contracts §1, consumed by fleet.mjs register-release --release-manifest. */
+export function buildApolloV3ContractManifest(input) {
+  return buildApolloV3Metadata(input).release;
+}
+
+function buildApolloV3Metadata({
   loaded,
   pkg,
   overlay,
@@ -588,12 +606,38 @@ export function buildApolloV3ContractManifest({
   sourceSha = readGitHeadSha(),
   foundryVersion = readInstalledFoundryVersion(),
 }) {
-  const solutionTreeDigest = digest(
-    Object.values(loaded.files)
-      .sort((a, b) => a.path.localeCompare(b.path))
-      .map((f) => [f.path, f.sha256]),
-  );
-  return {
+  if (!['dev', 'rc', 'release'].includes(channel)) throw new Error('Invalid Apollo release channel');
+  if (typeof sourceSha !== 'string' || !/^[a-f0-9]{40}$/i.test(sourceSha)) throw new Error('Invalid Apollo source SHA');
+  if (typeof foundryVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/.test(foundryVersion)) {
+    throw new Error('Invalid Apollo Foundry version');
+  }
+  // Both native adapters select solution-package.json first. Point it at the full
+  // descriptor so v0.10 sees payload and v0.11 reads payload.package and payload.overlay.
+  // v0.11 normalizes the v0.10 operation name to install_solution_package.
+  const descriptor = {
+    kind: 'solution',
+    solution: pkg.solutionId,
+    solutionVersion: pkg.version,
+    source: sourceSha,
+    channel,
+    foundry: { version: foundryVersion },
+    operation: 'install_solution',
+    definitionDigest: resolved.resolvedOntologyDigest,
+    overlayDigest: resolved.overlayDigest,
+    overlayConfigDigest: resolved.solutionConfigDigest,
+    migration: V3_APOLLO_MIGRATION,
+  };
+  const plan = buildApolloV3ReleaseManifest({
+    loaded, pkg, overlay, resolved, target: { foundryUrl: 'apollo://managed-spoke' }, action: 'pack',
+  });
+  const metadata = {
+    'release-descriptor.json': jsonBytes({ ...descriptor, package: pkg, overlay }),
+    'solution-package.json': jsonBytes({ ...descriptor, payloadFile: 'release-descriptor.json' }),
+    'solution-overlay.json': jsonBytes(overlay),
+    'apollo-release-manifest.json': jsonBytes(plan),
+  };
+  const { files, digests, restrictedFunctions, views, automateRuleNames } = plan;
+  const release = {
     format: 'monday-apollo-solution-v1',
     solutionId: pkg.solutionId,
     solutionVersion: pkg.version,
@@ -601,7 +645,7 @@ export function buildApolloV3ContractManifest({
     channel,
     source: sourceSha,
     foundry: { version: foundryVersion },
-    solution: solutionTreeDigest,
+    solution: digest(files.map(f => [f.path, f.sha256])),
     ontology: {
       id: resolved.resolvedDocument.id,
       version: resolved.resolvedDocument.version,
@@ -616,24 +660,21 @@ export function buildApolloV3ContractManifest({
       customerId: overlay.customerId,
       organizationId: overlay.organizationId ?? null,
       ontologyId: resolved.resolvedDocument.id,
+      // Legacy isolation metadata only. Both namespaces are retired.
       coexistsWith: ['Monday', 'MondayV2'],
     },
-    digests: {
-      ontologyDefinitionDigest: resolved.resolvedOntologyDigest,
-      implementationSha256: loaded.files['implementation.mjs'].sha256,
-      rolesSha256: loaded.files['roles.json'].sha256,
-      restrictedFunctionsSha256: computeRestrictedFunctionsDigest(loaded.roles, loaded.model),
-      automateSha256: loaded.files['automate.json'].sha256,
-      operationsSha256: loaded.files['operations.json'].sha256,
-      packageDigest: pkg.packageDigest,
-      overlayDigest: resolved.overlayDigest,
-      solutionConfigDigest: resolved.solutionConfigDigest,
-    },
-    restrictedFunctions: normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model),
-    files: Object.values(loaded.files).sort((a, b) => a.path.localeCompare(b.path)),
-    views: resolved.views.map((v) => v.id).sort(),
-    automateRuleNames: loaded.automateSpecs.map((spec) => spec.rule.name).sort(),
+    // The pinned archive SHA covers release.json itself. It indexes all other members.
+    memberSha256: Object.fromEntries([
+      ...files.map(f => [`package/${f.path}`, f.sha256]),
+      ...Object.entries(metadata).map(([name, bytes]) => [name, sha256Hex(bytes)]),
+    ]),
+    digests,
+    restrictedFunctions,
+    files,
+    views,
+    automateRuleNames,
   };
+  return { release, metadata: { ...metadata, 'release.json': jsonBytes(release) } };
 }
 
 /**
@@ -681,7 +722,7 @@ export function buildApolloV3ReleaseManifest({
       solutionConfigDigest: resolved.solutionConfigDigest,
     },
     restrictedFunctions: normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model),
-    files: Object.values(loaded.files).sort((a, b) => a.path.localeCompare(b.path)),
+    files: Object.keys(loaded.files).sort().map(name => loaded.files[name]),
     requiredPolicies: resolved.requiredPolicies,
     views: resolved.views.map((v) => v.id).sort(),
     automateRuleNames: loaded.automateSpecs.map((spec) => spec.rule.name).sort(),
@@ -704,8 +745,73 @@ export function buildApolloV3ReleaseManifest({
   };
 }
 
+// A fixed set of short, regular USTAR files. No host uid, mtimes, PAX records,
+// directory entries or filesystem extraction. Only the size varies for each name.
+const APOLLO_MEMBERS = [
+  'release.json', 'release-descriptor.json', 'solution-package.json', 'solution-overlay.json',
+  'apollo-release-manifest.json', ...REQUIRED_V3_PACKAGE_FILES.map(name => `package/${name}`),
+].sort();
+const TAR_BLOCK = 512;
+const TAR_END = Buffer.alloc(2 * TAR_BLOCK);
+const MAX_TAR_BYTES = 64 * 1024 * 1024;
+const tarPadding = size => (TAR_BLOCK - size % TAR_BLOCK) % TAR_BLOCK;
+
+function regularFileHeader(name, size) {
+  const header = Buffer.alloc(TAR_BLOCK);
+  const octal = (pos, width, n) => header.write(n.toString(8).padStart(width - 1, '0'), pos);
+  header.write(name);
+  octal(100, 8, 0o644);
+  octal(108, 8, 0); // uid
+  octal(116, 8, 0); // gid
+  octal(124, 12, size);
+  octal(136, 12, 0); // mtime
+  header.fill(0x20, 148, 156); // checksum field is spaces while summing
+  header.write('0', 156);
+  header.write('ustar', 257);
+  header.write('00', 263);
+  octal(148, 7, header.reduce((sum, byte) => sum + byte, 0));
+  header[154] = 0;
+  return header;
+}
+
+function packApolloArchive(members) {
+  const blocks = APOLLO_MEMBERS.flatMap(name => {
+    const data = members[name];
+    return [regularFileHeader(name, data.length), data, Buffer.alloc(tarPadding(data.length))];
+  });
+  blocks.push(TAR_END);
+  if (blocks.reduce((n, block) => n + block.length, 0) > MAX_TAR_BYTES) {
+    throw new Error('Apollo release exceeds expanded archive size limit');
+  }
+  return gzipSync(Buffer.concat(blocks));
+}
+
+function readApolloArchive(archive) {
+  const tar = gunzipSync(archive, { maxOutputLength: MAX_TAR_BYTES });
+  const members = {};
+  let offset = 0;
+  for (const name of APOLLO_MEMBERS) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK);
+    const size = Number.parseInt(header.toString('ascii', 124, 135), 8);
+    // Compare the entire expected header, including type, name, link, prefix and checksum.
+    if (!Number.isSafeInteger(size) || !header.equals(regularFileHeader(name, size))) {
+      throw new Error(`Unsafe or unexpected Apollo archive member: expected regular file ${name}`);
+    }
+    offset += TAR_BLOCK;
+    members[name] = tar.subarray(offset, offset + size);
+    offset += size;
+    const end = offset + tarPadding(size);
+    if (end > tar.length || tar.subarray(offset, end).some(byte => byte !== 0)) {
+      throw new Error(`Invalid Apollo archive member length or padding: ${name}`);
+    }
+    offset = end;
+  }
+  if (!tar.subarray(offset).equals(TAR_END)) throw new Error('Invalid Apollo archive end or extra members');
+  return members;
+}
+
 /**
- * Packs a deterministic MDN-Apollo v0.7.0 `.tar.gz` release archive for MondayV3.
+ * Packs a deterministic MDN-Apollo v0.10.0 / v0.11.0 `.tar.gz` release for MondayV3.
  * Output directory receives:
  *  - `<solutionId>-<version>.tar.gz` (content-addressed by outer archive SHA-256)
  *  - `release.json` (Apollo `register-release --release-manifest` input)
@@ -723,87 +829,55 @@ export function packApolloV3Release({
   foundryVersion = readInstalledFoundryVersion(),
 }) {
   if (!outDir) throw new Error('packApolloV3Release requires outDir');
-  const loaded = loadBuiltMondayV3Package(packageDir);
-  const pkg = buildMondayV3SolutionPackage({ loaded, solutionId });
-  const overlay = buildMondayV3Overlay({ loaded, customerId, organizationId, ontologyId });
-  const resolved = resolveSolutionForCustomer(pkg, overlay);
-  const releaseManifest = buildApolloV3ContractManifest({
-    loaded, pkg, overlay, resolved, channel, sourceSha, foundryVersion,
+  const buffers = readPackageFiles(packageDir);
+  const loaded = parseBuiltMondayV3Package(buffers, packageDir);
+  const solution = resolveMondayV3Solution(loaded, {
+    solutionId, customer: customerId, org: organizationId, ontology: ontologyId,
   });
-  const apolloReleaseManifest = buildApolloV3ReleaseManifest({
-    loaded,
-    pkg,
-    overlay,
-    resolved,
-    target: { foundryUrl: 'apollo://managed-spoke' },
-    action: 'pack',
+  const { pkg } = solution;
+  const { release: releaseManifest, metadata } = buildApolloV3Metadata({
+    ...solution, channel, sourceSha, foundryVersion,
   });
-
+  const archiveBytes = packApolloArchive({
+    ...metadata,
+    ...Object.fromEntries(REQUIRED_V3_PACKAGE_FILES.map(name => [`package/${name}`, buffers[name]])),
+  });
+  const archiveSha256 = sha256Hex(archiveBytes);
   const absOut = resolve(outDir);
   mkdirSync(absOut, { recursive: true });
+  const archiveName = `${pkg.solutionId}-${pkg.version}.tar.gz`;
+  const archivePath = join(absOut, archiveName);
+  const releaseJsonPath = join(absOut, 'release.json');
+  writeFileSync(archivePath, archiveBytes);
+  writeFileSync(releaseJsonPath, metadata['release.json']);
 
-  const stageDir = mkdtempSync(join(tmpdir(), 'monday-v3-apollo-pack-'));
-  try {
-    mkdirSync(join(stageDir, 'package'), { recursive: true });
-    writeFileSync(join(stageDir, 'release.json'), JSON.stringify(releaseManifest, null, 2) + '\n');
-    writeFileSync(join(stageDir, 'solution-package.json'), JSON.stringify(pkg, null, 2) + '\n');
-    writeFileSync(join(stageDir, 'solution-overlay.json'), JSON.stringify(overlay, null, 2) + '\n');
-    writeFileSync(join(stageDir, 'apollo-release-manifest.json'), JSON.stringify(apolloReleaseManifest, null, 2) + '\n');
-    for (const name of REQUIRED_V3_PACKAGE_FILES) {
-      copyFileSync(resolve(loaded.packageDir, name), join(stageDir, 'package', name));
-    }
-
-    // Clamp file mtimes to UNIX epoch so archive bytes are deterministic across machines.
-    const epoch = new Date(0);
-    const stagedEntries = [
-      'release.json',
-      'solution-package.json',
-      'solution-overlay.json',
-      'apollo-release-manifest.json',
-      ...REQUIRED_V3_PACKAGE_FILES.map((name) => `package/${name}`),
-    ];
-    for (const rel of stagedEntries) {
-      utimesSync(join(stageDir, rel), epoch, epoch);
-    }
-
-    const archiveName = `${pkg.solutionId}-${pkg.version}.tar.gz`;
-    const archivePath = join(absOut, archiveName);
-    execFileSync('tar', ['-czf', archivePath, '-C', stageDir, ...stagedEntries], {
-      env: { ...process.env, COPYFILE_DISABLE: '1', TZ: 'UTC' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    const archiveBytes = readFileSync(archivePath);
-    const archiveSha256 = sha256Hex(archiveBytes);
-    const releaseJsonPath = join(absOut, 'release.json');
-    writeFileSync(releaseJsonPath, JSON.stringify(releaseManifest, null, 2) + '\n');
-
-    const receipt = {
-      format: 'mdn-apollo-pack-receipt-v1',
-      solutionId: pkg.solutionId,
-      solutionVersion: pkg.version,
-      kind: 'solution',
-      channel,
-      archiveName,
-      archivePath,
-      archiveSha256,
-      archiveBytes: archiveBytes.length,
-      releaseJsonPath,
-      ontology: releaseManifest.ontology,
-      compatibility: releaseManifest.compatibility,
-      migration: releaseManifest.migration,
-      digests: releaseManifest.digests,
-      apolloCommands: {
-        sign: `node signing.mjs sign --solution=${pkg.solutionId} --version=${pkg.version} --kind=solution --channel=${channel} --foundry-version=${foundryVersion} --archive=${archivePath} --dependencies='${JSON.stringify(releaseManifest.dependencies)}' --compatibility='${JSON.stringify(releaseManifest.compatibility)}' --migration='${JSON.stringify(releaseManifest.migration)}' --sign-key=/path/to/publisher.priv.pem`,
-        register: `node fleet.mjs register-release <fleet-db> --publisher-public-key=/path/to/publisher.pub.pem --release-manifest=${releaseJsonPath} --digest=${archiveSha256} --signature-file=<signature.json>`,
-      },
-    };
-    const receiptPath = join(absOut, `${pkg.solutionId}-${pkg.version}.pack-receipt.json`);
-    writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n');
-    return receipt;
-  } finally {
-    rmSync(stageDir, { recursive: true, force: true });
-  }
+  const quotePath = path => `'${path.replaceAll("'", "'\\''")}'`;
+  const registerFlags = `--publisher-public-key=/path/to/publisher.pub.pem --release-manifest=${quotePath(releaseJsonPath)} --digest=${archiveSha256} --signature-file=signature.json`;
+  const receipt = {
+    format: 'mdn-apollo-pack-receipt-v1',
+    solutionId: pkg.solutionId,
+    solutionVersion: pkg.version,
+    kind: 'solution',
+    channel,
+    archiveName,
+    archivePath,
+    archiveSha256,
+    archiveBytes: archiveBytes.length,
+    releaseJsonPath,
+    ontology: releaseManifest.ontology,
+    compatibility: releaseManifest.compatibility,
+    migration: releaseManifest.migration,
+    digests: releaseManifest.digests,
+    apolloCommands: {
+      sign: `node signing.mjs sign --solution=${pkg.solutionId} --version=${pkg.version} --kind=solution --channel=${channel} --foundry-version=${foundryVersion} --archive=${quotePath(archivePath)} --dependencies='${JSON.stringify(releaseManifest.dependencies)}' --compatibility='${JSON.stringify(releaseManifest.compatibility)}' --migration='${JSON.stringify(releaseManifest.migration)}' --sign-key=/path/to/publisher.priv.pem > signature.json`,
+      // v0.11 reads APOLLO_DATABASE_URL from the environment. Only v0.10 takes a positional DB path.
+      register: `node fleet.mjs register-release ${registerFlags}`,
+      registerV010: `node fleet.mjs register-release /path/to/fleet.db ${registerFlags}`,
+    },
+  };
+  const receiptPath = join(absOut, `${pkg.solutionId}-${pkg.version}.pack-receipt.json`);
+  writeFileSync(receiptPath, jsonBytes(receipt));
+  return receipt;
 }
 
 /**
@@ -1237,7 +1311,7 @@ export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_mon
       'count', count(*)::int,
       'items', coalesce(json_agg(row_to_json(revoked) ORDER BY revoked.resource, revoked.subject), '[]'::json)
     )::text AS payload FROM revoked;`,
-    // 2. Reconcile ontology-scoped grants for managed principals STRICTLY on plan.ontologyId (preserving Monday / MondayV2 and unchanged V3 grants).
+    // 2. Reconcile only plan.ontologyId. Preserve retired Monday / MondayV2 and unchanged V3 grants.
     `WITH revoked_managed AS (
       DELETE FROM ${s}.resource_grants g
       WHERE g.subject IN (SELECT jsonb_array_elements_text(${managedSubjectsJsonLit}::jsonb))
@@ -3765,10 +3839,23 @@ export async function verifyRestrictedFunctionsRbac({
   };
 }
 
-/**
- * Installs, prepares/activates an upgrade for, reconciles RBAC grants for, or verifies MondayV3 on a unified MDN Foundry endpoint.
- */
-export async function installMondayV3(opts, {
+function resolveMondayV3Solution(loaded, opts) {
+  const pkg = buildMondayV3SolutionPackage({ loaded, solutionId: opts.solutionId });
+  const overlay = buildMondayV3Overlay({
+    loaded,
+    customerId: opts.customer,
+    organizationId: opts.org,
+    ontologyId: opts.ontology,
+  });
+  return { loaded, pkg, overlay, resolved: resolveSolutionForCustomer(pkg, overlay) };
+}
+
+/** Install, prepare/activate, reconcile RBAC or verify MondayV3 on a unified Foundry endpoint. */
+export async function installMondayV3(opts, deps) {
+  return installResolvedMondayV3(opts, resolveMondayV3Solution(loadBuiltMondayV3Package(opts.packageDir), opts), deps);
+}
+
+async function installResolvedMondayV3(opts, { loaded, pkg, overlay, resolved }, {
   getClient,
   getPrincipalClient,
   getHealth,
@@ -3778,15 +3865,6 @@ export async function installMondayV3(opts, {
   beforeRecovery,
   actionProbe = DEFAULT_V3_ACTION_PROBE,
 } = {}) {
-  const loaded = loadBuiltMondayV3Package(opts.packageDir);
-  const pkg = buildMondayV3SolutionPackage({ loaded, solutionId: opts.solutionId });
-  const overlay = buildMondayV3Overlay({
-    loaded,
-    customerId: opts.customer,
-    organizationId: opts.org,
-    ontologyId: opts.ontology,
-  });
-  const resolved = resolveSolutionForCustomer(pkg, overlay);
   const normalizedRestricted = normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model);
   const hasRestrictedFunctions = Object.keys(normalizedRestricted).length > 0;
 
@@ -4290,55 +4368,58 @@ export async function installMondayV3(opts, {
   });
 }
 
-/**
- * Executes the MDN-Apollo Site Rollout Adapter contract (`docs/contracts.md` §6):
- * Verifies archive SHA-256, extracts `package/*` & `release.json`, runs apply/verify against Foundry,
- * and returns the standard `{ target, digest, installation }` receipt.
- */
+/** MDN-Apollo v0.11.0 contracts §7. Verify and consume one immutable snapshot before any I/O to Foundry. */
 export async function runApolloAdapter(opts, deps = {}) {
-  const { op, target, archiveSha256, archivePath } = opts.apolloAdapter;
-  const actualSha = sha256Hex(readFileSync(archivePath));
+  const { op, target, archiveSha256, archivePath, product, version } = opts.apolloAdapter;
+  const archive = readFileSync(archivePath, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+  const actualSha = sha256Hex(archive);
   if (actualSha !== archiveSha256) {
     throw new Error(`Apollo archive SHA-256 mismatch: expected=${archiveSha256} actual=${actualSha}`);
   }
-  const extractDir = mkdtempSync(join(tmpdir(), 'monday-v3-apollo-extract-'));
-  try {
-    execFileSync('tar', ['-xzf', archivePath, '-C', extractDir], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const releaseManifest = JSON.parse(readFileSync(join(extractDir, 'release.json'), 'utf8'));
-    if (releaseManifest.format !== 'monday-apollo-solution-v1') {
-      throw new Error(`Unexpected release.json format in archive: ${releaseManifest.format}`);
-    }
-    const manifest = await installMondayV3({
-      ...opts,
-      packageDir: join(extractDir, 'package'),
-      solutionId: releaseManifest.solutionId ?? opts.solutionId,
-      ontology: releaseManifest.ontology?.id ?? opts.ontology,
-      verifyOnly: op === 'verify',
-    }, deps);
-    if (manifest.verification && !manifest.verification.ok) {
-      throw new Error(`Apollo ${op} verification failed: ${JSON.stringify(manifest.verification.checks)}`);
-    }
-    return {
-      target,
-      digest: archiveSha256,
-      installation: {
-        instance: target,
-        storage: manifest.target.organizationId ?? 'personal',
-        release: manifest.installation?.ontologyRelease ?? manifest.digests.ontologyDefinitionDigest,
-        projection: manifest.target.ontologyId,
-        bindings: manifest.digests.implementationSha256,
-        runtime: manifest.solutionVersion,
-        overlayDigest: manifest.digests.overlayDigest,
-        overlayConfigDigest: manifest.digests.solutionConfigDigest,
-        components: {
-          [manifest.solutionId]: manifest.solutionVersion,
-        },
-      },
-      manifest,
-    };
-  } finally {
-    rmSync(extractDir, { recursive: true, force: true });
+  const members = readApolloArchive(archive);
+  const release = JSON.parse(members['release.json']);
+  if ((product && product !== release.solutionId) || (version && version !== release.solutionVersion)) {
+    throw new Error('Apollo product or version does not match release.json');
   }
+  for (const name of APOLLO_MEMBERS) {
+    if (name !== 'release.json' && release.memberSha256?.[name] !== sha256Hex(members[name])) {
+      throw new Error(`Apollo archive member SHA-256 mismatch: ${name}`);
+    }
+  }
+
+  // Re-seal from the verified package bytes and the configured target. Even a rewritten
+  // digest index must agree with the native descriptor, overlay and installation plan.
+  const buffers = Object.fromEntries(REQUIRED_V3_PACKAGE_FILES.map(name => [name, members[`package/${name}`]]));
+  const solution = resolveMondayV3Solution(parseBuiltMondayV3Package(buffers), opts);
+  const { metadata } = buildApolloV3Metadata({
+    ...solution, channel: release.channel, sourceSha: release.source, foundryVersion: release.foundry?.version,
+  });
+  if (!members['release.json'].equals(metadata['release.json'])) {
+    throw new Error('Apollo release.json does not match the sealed MondayV3 package and configured target');
+  }
+  const manifest = await installResolvedMondayV3({ ...opts, verifyOnly: op === 'verify' }, solution, deps);
+  if (manifest.verification && !manifest.verification.ok) {
+    throw new Error(`Apollo ${op} verification failed: ${JSON.stringify(manifest.verification.checks)}`);
+  }
+  return {
+    target,
+    digest: archiveSha256,
+    installation: {
+      instance: target,
+      storage: manifest.target.organizationId ?? 'personal',
+      release: manifest.installation?.ontologyRelease ?? manifest.digests.ontologyDefinitionDigest,
+      projection: manifest.target.ontologyId,
+      definitionDigest: manifest.digests.ontologyDefinitionDigest,
+      bindings: manifest.digests.implementationSha256,
+      runtime: manifest.solutionVersion,
+      overlayDigest: manifest.digests.overlayDigest,
+      overlayConfigDigest: manifest.digests.solutionConfigDigest,
+      components: {
+        [manifest.solutionId]: manifest.solutionVersion,
+      },
+    },
+    manifest,
+  };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
