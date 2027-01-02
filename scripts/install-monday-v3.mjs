@@ -27,6 +27,7 @@ import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
   resolveFoundryClient, unifiedClient, UNIFIED_TARGET_USAGE,
 } from '../lib/foundry-target.mjs';
+import { redactText } from '../lib/redact.mjs';
 import {
   probeActionValidation,
   provisionAutomateRules,
@@ -82,7 +83,7 @@ ${UNIFIED_TARGET_USAGE}
   --source <sha>               40-hex source commit SHA for Apollo release.json (default: git HEAD)
   --pack <dir>                 build a deterministic native solution .tar.gz + release.json into <dir>
   --mode <auto|install|upgrade> auto installs or prepares upgrade on digest change (default: auto)
-  --activate-upgrade           evaluate static bundle gate and activate prepared upgrade in-place
+  --activate-upgrade           evaluate the bundle gate and activate (required for Apollo upgrades)
   --apply-roles                reconcile MondayV3 roles.json grants, enforce restrictedFunctions & revoke stale grants
   --skip-roles                 skip roles.json grant reconciliation (rejected when activating restrictedFunctions)
   --no-apply-roles             alias for --skip-roles
@@ -101,7 +102,7 @@ ${UNIFIED_TARGET_USAGE}
   --dry-run                    validate package, seal SolutionPackage, resolve overlay & emit manifest without calling Foundry
   --verify-only                read-only verification of installed package digest, namespace, Automate parity & live action probe
   --apollo-adapter <apply|verify> <target> <sha256> <archive.tar.gz> [online] [solution]
-                               verify archive, member digests and configured namespace before accessing Foundry
+                               verify archive and namespace. Apply requires live verification and rejects --dry-run
   --out <file.json>            write deterministic manifest or pack receipt JSON
   --env-project <name>         local Compose test-harness fallback (default: MONDAY_PROJECT or monday-foundry-v3)
   --port <number>              local Compose test-harness port fallback (default: MONDAY_PORT or 3313)
@@ -190,7 +191,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
       case '--channel': {
         const ch = next();
         if (!['dev', 'rc', 'release'].includes(ch)) {
-          throw new Error(`Invalid --channel "${ch}": expected dev, rc, or release`);
+          throw new Error('Invalid --channel: expected dev, rc, or release');
         }
         options.channel = ch;
         break;
@@ -203,10 +204,10 @@ export function parseV3InstallArgs(argv, env = process.env) {
         const archiveSha256 = next();
         const archivePath = resolve(next());
         if (!['apply', 'verify'].includes(op)) {
-          throw new Error(`Invalid --apollo-adapter op "${op}": expected apply or verify`);
+          throw new Error('Invalid --apollo-adapter op: expected apply or verify');
         }
         if (!/^[a-f0-9]{64}$/.test(archiveSha256)) {
-          throw new Error(`Invalid archive SHA-256: ${archiveSha256}`);
+          throw new Error('Invalid archive SHA-256: expected 64 lowercase hex characters');
         }
         const positional = () => argv[i + 1] && !argv[i + 1].startsWith('-') ? next() : undefined;
         const mode = positional();
@@ -224,7 +225,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
       case '--mode': {
         const mode = next();
         if (!['auto', 'install', 'upgrade'].includes(mode)) {
-          throw new Error(`Invalid --mode "${mode}": expected auto, install, or upgrade`);
+          throw new Error('Invalid --mode: expected auto, install, or upgrade');
         }
         options.mode = mode;
         break;
@@ -256,7 +257,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
         options.explicitEnvProject = true;
         break;
       case '--port': options.port = Number(next()); break;
-      default: throw new Error(`Unknown option: ${arg}`);
+      default: throw new Error(`Unknown option: ${arg.match(/^--?[\w-]+/)?.[0] ?? '[argument]'}`);
     }
   }
   if (options.apolloAdapter && options.packDir) throw new Error('Cannot combine --pack and --apollo-adapter');
@@ -677,6 +678,26 @@ function buildApolloV3Metadata({
   return { release, metadata: { ...metadata, 'release.json': jsonBytes(release) } };
 }
 
+// Keep the original URL for transport. Receipts identify only the endpoint.
+function publicEndpoint(value) {
+  const url = URL.parse(value);
+  if (!url?.host) return '[invalid URL]';
+  if (!url.username && !url.password && !/[?#]/.test(value)) return value;
+  return `${url.protocol}//${url.host}${url.pathname}`;
+}
+
+// A provider error may also appear inside verification checks or recovery details.
+function stripDiagnosticUrls(value) {
+  if (typeof value === 'string') {
+    return value.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"<>]+/gi, publicEndpoint);
+  }
+  if (Array.isArray(value)) return value.map(stripDiagnosticUrls);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, stripDiagnosticUrls(item)]));
+  }
+  return value;
+}
+
 /**
  * Emits a deterministic SHA-256 installation/upgrade manifest compatible with MDN-Apollo tracking.
  */
@@ -705,7 +726,7 @@ export function buildApolloV3ReleaseManifest({
     compatibility: { ...V3_APOLLO_COMPATIBILITY },
     action,
     target: {
-      foundryUrl: target.foundryUrl ?? `http://127.0.0.1:${target.port}`,
+      foundryUrl: target.foundryUrl ? publicEndpoint(target.foundryUrl) : `http://127.0.0.1:${target.port}`,
       organizationId: overlay.organizationId ?? null,
       ontologyId: resolved.resolvedDocument.id,
       customerId: overlay.customerId,
@@ -737,7 +758,7 @@ export function buildApolloV3ReleaseManifest({
     ...(roleGrants ? { roleGrants } : {}),
     automate,
     operations,
-    verification,
+    verification: stripDiagnosticUrls(verification),
   };
   return {
     ...body,
@@ -3995,6 +4016,10 @@ async function installResolvedMondayV3(opts, { loaded, pkg, overlay, resolved },
   const willUpgrade = Boolean(current && current.solutionConfigDigest !== resolved.solutionConfigDigest);
   const willActivateUpgrade = Boolean(willUpgrade && opts.activateUpgrade);
   const willPrepareOnly = Boolean(willUpgrade && !opts.activateUpgrade);
+  // Spokes checkpoint a successful apply immediately. Leave staging to the direct installer.
+  if (willPrepareOnly && opts.apolloAdapter?.op === 'apply') {
+    throw new Error('Apollo apply requires --activate-upgrade to change an existing installation');
+  }
   const isActivatingRestrictedRelease = Boolean(hasRestrictedFunctions && (willFreshInstall || willActivateUpgrade));
 
   let baselineRawDef = null;
@@ -4398,14 +4423,18 @@ export async function runApolloAdapter(opts, deps = {}) {
     throw new Error('Apollo release.json does not match the sealed MondayV3 package and configured target');
   }
   const manifest = await installResolvedMondayV3({ ...opts, verifyOnly: op === 'verify' }, solution, deps);
-  if (manifest.verification && !manifest.verification.ok) {
-    throw new Error(`Apollo ${op} verification failed: ${JSON.stringify(manifest.verification.checks)}`);
+  if (!manifest.verification?.ok) {
+    throw new Error(`Apollo ${op} verification failed: ${JSON.stringify(manifest.verification?.checks ?? [])}`);
   }
+  if (op === 'apply' && manifest.verification.installation?.state !== 'installed') {
+    throw new Error('Apollo apply requires a verified active installation and cannot use --dry-run');
+  }
+  const publicTarget = stripDiagnosticUrls(target);
   return {
-    target,
+    target: publicTarget,
     digest: archiveSha256,
     installation: {
-      instance: target,
+      instance: publicTarget,
       storage: manifest.target.organizationId ?? 'personal',
       release: manifest.installation?.ontologyRelease ?? manifest.digests.ontologyDefinitionDigest,
       projection: manifest.target.ontologyId,
@@ -4467,9 +4496,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         recovery: error.recovery,
         verification: error.verification ?? { ok: false, checks: [] },
       };
-      console.error(JSON.stringify(errBody, null, 2));
+      console.error(JSON.stringify(stripDiagnosticUrls(errBody), null, 2));
     } else {
-      console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`ERROR: ${redactText(stripDiagnosticUrls(message))}`);
     }
     process.exit(1);
   }
