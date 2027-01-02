@@ -140,8 +140,8 @@ export const strategyDomain = domain(
         '授权市场中最新体制为毒流、拥堵或结算前跳变的数量',
         count,
         {
-          op: 'linked', path: [{ link: 'targetMarkets' }, { link: 'lastRegime' }], aggregate: 'count',
-          where: { op: 'in', field: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
+          op: 'linked', path: [{ link: 'targetMarkets' }], aggregate: 'count',
+          where: { op: 'in', field: 'lastRegimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
         },
         ui('最新异常体制数', '风控与毒流监测'),
       ),

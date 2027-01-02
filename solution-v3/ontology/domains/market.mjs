@@ -7,6 +7,10 @@ import {
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
+const regimeStates = oneOf(
+  'normal', 'trending', 'mean_reverting', 'toxic_flow_spike', 'chain_congested', 'pre_resolution_jump', 'illiquid',
+);
+
 export const marketDomain = domain(
   'Market',
   '标的、合约与交易市场',
@@ -179,6 +183,10 @@ export const marketDomain = domain(
       baseUnitRef: ref('SettlementUnit', 'baseMarkets', '基础资产实际托管载体', 'MarketBaseSettlementUnit', ui('基础资产载体', '关联关系')),
       quoteUnitRef: ref('SettlementUnit', 'quoteMarkets', '计价资产实际托管载体', 'MarketQuoteSettlementUnit', ui('计价结算载体', '关联关系')),
       lastRegimeRef: ref('MarketRegime', 'latestForMarkets', '按事件时间选取的最新市场体制快照，历史快照通过 marketRef 检索', 'MarketLastRegime', ui('最新市场体制', '关联关系')),
+      // A source key may be reused. Its current payload cannot prove the time
+      // or state of a previously accepted observation after a late delivery.
+      lastRegimeEventAt: valueField('最新已确认市场体制的事件时间', 'UtcTimestamp', false, ui('最新体制事件时间', '时间与证据')),
+      lastRegimeState: field('最新已确认市场体制状态，晚到快照不得覆盖', regimeStates, false, ui('最新体制状态', '体制与盘口截面')),
       venueSymbol: field('场所原生交易对代号（如 1000PEPEUSDT、ETH-USDT-SWAP、WBNB/USDT-100ppm）', text, false, ui('交易所原生代号', '盘口信息', { prominent: true })),
       status: field('市场可交易状态', oneOf('trading', 'halted', 'delisted', 'unknown'), false, ui('盘口状态', '盘口信息', { prominent: true })),
       marketMechanism: field('交易与定价微观机制', oneOf('order_book', 'clmm', 'cpmm', 'amm', 'ctf_clob', 'hybrid', 'rfq', 'other'), false, ui('微观撮合机制', '盘口信息')),
@@ -216,9 +224,7 @@ export const marketDomain = domain(
     entity('MarketRegime', '市场体制快照', '大脑对各市场的实时物理体制诊断（趋势/均值回归/高频毒流/链拥堵/临近裁决）及多维定价面锚点，用于动态调度前线作战令', {
       id: 'regimeId',
       marketRef: { ...history('Market', '被诊断的具体市场或流动性池', 'MarketRegimeMarket', ui('所属市场盘口', '关联锚点')), required: true },
-      regimeState: field('当前市场物理体制分类', oneOf(
-        'normal', 'trending', 'mean_reverting', 'toxic_flow_spike', 'chain_congested', 'pre_resolution_jump', 'illiquid',
-      ), true, ui('当前市场体制', '体制与盘口截面', { prominent: true })),
+      regimeState: field('当前市场物理体制分类', regimeStates, true, ui('当前市场体制', '体制与盘口截面', { prominent: true })),
       midPrice: valueField('截面精确中间价或池子现价', 'DecimalString', false, ui('中间价', '体制与盘口截面')),
       bidPrice: valueField('买一价', 'DecimalString', false, ui('买一价 (Bid)', '体制与盘口截面')),
       askPrice: valueField('卖一价', 'DecimalString', false, ui('卖一价 (Ask)', '体制与盘口截面')),

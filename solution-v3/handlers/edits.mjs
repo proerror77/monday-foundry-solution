@@ -4,7 +4,7 @@
 import { precommitForward, verifyForward } from './forward-replication.mjs';
 import { freezeReplication, attestReplication, replicationMode } from './replication.mjs';
 import { CEX_REPLAY_FAMILIES, cexReplayActor } from './cex-replay.mjs';
-import { latestRegimeByEventAt, assertForwardTriage, replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
+import { latestMarketRegimes, latestRegimeByEventAt, regressedRegime, assertForwardTriage, replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
@@ -1188,7 +1188,10 @@ export function createEdits({ domainRelations }) {
         async function reconcile(row, spec, knownTarget) {
           const raw = row.properties?.[spec.key];
           const ids = spec.many ? (Array.isArray(raw) ? raw : []) : (raw == null ? [] : [raw]);
-          if (!ids.length && (additionsOnly || (spec.many && !pruneMany))) return;
+          // Mandate subscriptions and account grants are authoritative snapshots.
+          // The shadow ETL submits just objectIds, without an explicit prune flag.
+          const exact = !spec.many || pruneMany || (!additionsOnly && spec.type === 'TradingMandate');
+          if (!ids.length && (additionsOnly || !exact)) return;
           if (selected) {
             remainingTargets -= ids.length;
             if (remainingTargets < 0 || !ids.every(relationKey)) {
@@ -1196,7 +1199,7 @@ export function createEdits({ domainRelations }) {
             }
           }
           // Foundry masks unreadable cells as null. Only a visible empty key
-          // authorizes removal of a previously established singleton.
+          // authorizes removal of previously established links.
           if (raw == null && graph.access?.cell && !graph.access.cell(graph.model, spec.type, spec.key, row.properties)) {
             unresolved(spec);
             return;
@@ -1207,7 +1210,7 @@ export function createEdits({ domainRelations }) {
           }
           const current = await graph.follow(row.ref, spec.name);
           const desired = new Set(ids);
-          const stale = !spec.many || pruneMany ? current.filter(item => !desired.has(item.ref.id)) : [];
+          const stale = exact ? current.filter(item => !desired.has(item.ref.id)) : [];
           if (additionsOnly && stale.length) throw new Error('Conflicting single-valued relation in additionsOnly batch');
           const existing = new Set(current.map(item => item.ref.id));
           const ready = [];
@@ -1241,43 +1244,56 @@ export function createEdits({ domainRelations }) {
           // Scalar-only Opportunity batches are still valid source receipts.
           // A bulk sweep has no reason to walk that history.
           if (!selected && bindings.every(spec => spec.history && !spec.pointer)) continue;
-          let rows;
+          const regime = bindings.find(spec => spec.pointer);
+          const rows = [];
           if (selected) {
-            rows = [];
             for (const id of [...objectIds].sort()) rows.push(await readRelationObject(graph, { type, id }));
-          } else {
-            rows = await queryAll(graph, { type, limit: 100 });
           }
-          for (const spec of bindings) {
-            if (spec.pointer) {
-              // A late observation must never move a market's pointer backwards.
-              const byMarket = Map.groupBy(rows, row => row.properties.marketRef);
-              for (const [marketId, observations] of byMarket) {
-                if (!marketId) {
-                  unresolved(spec, observations.length);
-                  continue;
-                }
-                const market = await target(spec, { type: 'Market', id: marketId });
-                if (!market) continue;
-                const previousId = market.properties.lastRegimeRef;
-                if (previousId && !observations.some(r => r.ref.id === previousId)) {
-                  const previous = await target(pointer, { type, id: previousId });
-                  // A bulk query may omit a restricted current observation.
-                  if (!previous) continue;
-                  if (previous.properties.marketRef === marketId) observations.push(previous);
-                }
-                const latest = latestRegimeByEventAt(observations);
-                if (previousId !== latest.ref.id) {
-                  if (additionsOnly && previousId) throw new Error('Conflicting single-valued relation in additionsOnly batch');
-                  const patch = { lastRegimeRef: latest.ref.id };
-                  if (additionsOnly) pointerUpdates.push({ market, patch });
-                  else await graph.edit(market.ref, market.revision, patch);
-                }
-                await reconcile({ ...market, properties: { lastRegimeRef: latest.ref.id } }, pointer, latest);
-              }
-            } else if (!spec.history) {
-              for (const row of rows) await reconcile(row, spec);
+          if (!regime) {
+            const sources = selected ? rows : await queryAll(graph, { type, limit: 100 });
+            for (const spec of bindings) {
+              if (!spec.history) for (const row of sources) await reconcile(row, spec);
             }
+            continue;
+          }
+
+          // Selected keys identify markets, not an exhaustive slice of history.
+          // A bulk upgrade folds every cursor page once, keeping one row per market.
+          const winners = selected ? new Map() : await latestMarketRegimes(graph);
+          for (const [marketId, batch] of Map.groupBy(rows, row => row.properties.marketRef)) {
+            if (!marketId) {
+              unresolved(regime, batch.length);
+              continue;
+            }
+            const latest = await latestMarketRegimes(graph, marketId, latestRegimeByEventAt(batch));
+            winners.set(marketId, latest.get(marketId));
+          }
+          for (const [marketId, winner] of winners) {
+            const market = await target(regime, { type: 'Market', id: marketId });
+            if (!market) continue;
+            const previousId = market.properties.lastRegimeRef;
+            let latest = winner;
+            if (previousId && previousId !== latest.ref.id) {
+              const previous = await target(pointer, { type, id: previousId });
+              // Never replace a restricted current observation on partial evidence.
+              if (!previous) continue;
+              if (previous.properties.marketRef === marketId) latest = latestRegimeByEventAt([latest, previous]);
+            }
+            // A reused source key may have lost its former event time and state.
+            if (regressedRegime(market, latest)) continue;
+            if (additionsOnly && previousId && previousId !== latest.ref.id) {
+              throw new Error('Conflicting single-valued relation in additionsOnly batch');
+            }
+            const patch = {
+              lastRegimeRef: latest.ref.id,
+              lastRegimeEventAt: latest.properties.eventAt ?? latest.properties.observedAt,
+              lastRegimeState: latest.properties.regimeState,
+            };
+            if (Object.entries(patch).some(([key, value]) => market.properties[key] !== value)) {
+              if (additionsOnly) pointerUpdates.push({ market, patch });
+              else await graph.edit(market.ref, market.revision, patch);
+            }
+            await reconcile({ ...market, properties: { ...market.properties, ...patch } }, pointer, latest);
           }
         }
         // Check the whole additions-only batch before changing pointers or links.

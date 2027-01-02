@@ -6117,7 +6117,7 @@ function latestRegimeByEventAt(regimes) {
   let latest = null;
   let latestTs = Number.NEGATIVE_INFINITY;
   for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt;
+    const raw = reg?.properties?.eventAt ?? reg?.properties?.observedAt;
     const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
     const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
     if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
@@ -6128,22 +6128,84 @@ function latestRegimeByEventAt(regimes) {
   return latest;
 }
 
-// The standing pointer is for current reads only. Point-in-time scanners
-// filter history by both event and arrival time before picking their winner.
-const currentMarketRegime = async (objects, market) => {
+// Stored comparisons are lexical. Include the entire boundary second (with
+// or without fractions). Non-UTC spellings can differ by up to a day, so use
+// a wider bound for those and retain the exact Date.parse check in each reader.
+function regimeWindowFilter(fromMs, throughMs) {
+  const second = ms => new Date(ms).toISOString().slice(0, 19);
+  const bounds = padding => [
+    { op: 'gte', property: 'eventAt', value: second(fromMs - padding) },
+    ...(throughMs === undefined ? [] : [
+      { op: 'lt', property: 'eventAt', value: second(throughMs + padding + 1000) },
+    ]),
+  ];
+  return { op: 'any', predicates: [
+    { op: 'all', predicates: bounds(0) },
+    { op: 'all', predicates: [
+      { op: 'not', predicate: { op: 'contains', property: 'eventAt', value: 'Z' } },
+      ...bounds(86_400_000),
+    ] },
+  ] };
+}
+
+// Plain stored queries use keyset cursors. Fold one page at a time so a full
+// upgrade retains one winner per market, independently of the history length.
+const regimePages = async function* (objects, spec) {
+  let cursor;
+  do {
+    const page = await objects.query({ type: 'MarketRegime', ...spec, limit: 100, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page?.items) || (page.cursor && page.cursor === cursor)) {
+      throw new Error('Incomplete MarketRegime query');
+    }
+    yield page.items;
+    cursor = page.cursor;
+  } while (cursor);
+};
+
+const latestMarketRegimes = async (objects, marketRef, candidate) => {
+  const latest = new Map();
+  const spec = marketRef ? { where: { marketRef } } : {};
+  if (candidate) {
+    latest.set(marketRef, candidate);
+    const floor = Date.parse(candidate.properties.eventAt ?? candidate.properties.observedAt);
+    if (Number.isFinite(floor)) spec.filter = regimeWindowFilter(floor);
+  }
+  try {
+    for await (const page of regimePages(objects, spec)) {
+      for (const row of page) {
+        const key = row.properties.marketRef;
+        if (!key || (marketRef && marketRef !== key)) throw new Error('Invalid MarketRegime market key');
+        const previous = latest.get(key);
+        latest.set(key, previous ? latestRegimeByEventAt([previous, row]) : row);
+      }
+    }
+  } catch (err) {
+    // Even the narrowed interval can contain over 10,000 observations. A
+    // simple indexed equality query does not use the extended candidate set.
+    if (!spec.filter || err.code !== 'LIMIT_EXCEEDED') throw err;
+    return latestMarketRegimes(objects, marketRef);
+  }
+  return latest;
+};
+
+function regressedRegime(market, latest) {
+  const accepted = market.properties?.lastRegimeEventAt;
+  if (!accepted) return false;
+  const eventTime = Date.parse(latest?.properties?.eventAt ?? latest?.properties?.observedAt);
+  return !(eventTime >= Date.parse(accepted));
+}
+
+// Approval and readiness must also see a newer fact awaiting relation repair.
+// Capacity can read the standing pointer directly once it has been populated.
+const currentMarketRegime = async (objects, market, verifyHistory = true) => {
   const marketRef = market.ref.id;
   const id = market.properties?.lastRegimeRef;
-  if (id) {
-    const current = await tryReadGuard(objects, { type: 'MarketRegime', id });
-    // An unreadable current observation must not be replaced by an older,
-    // less restricted one when deciding whether a mandate can run.
-    return current?.properties?.marketRef === marketRef ? current : null;
-  }
-  // Older projections may not have been reconciled yet. Never substitute a
-  // different market or accept a partial page as evidence of recovery.
-  const history = await queryAllGuard(objects, { type: 'MarketRegime', where: { marketRef } }, 1000, true);
-  if (!history) throw new Error('Incomplete MarketRegime history');
-  return latestRegimeByEventAt(history);
+  const current = id ? await tryReadGuard(objects, { type: 'MarketRegime', id }) : null;
+  if (id && current?.properties?.marketRef !== marketRef) return null;
+  const latest = current && !verifyHistory
+    ? current
+    : (await latestMarketRegimes(objects, marketRef, current)).get(marketRef);
+  return regressedRegime(market, latest) ? null : latest;
 };
 
 async function tryReadGuard(objects, ref) {
@@ -6525,7 +6587,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       const latestReg = await currentMarketRegime(objects, mkt);
-      if (mkt.properties?.lastRegimeRef && !latestReg) return false;
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) return false;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {
@@ -10574,7 +10636,8 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
   const fallback = [];
   for (let i = 0; i < unique.length; i += 100) {
     const values = unique.slice(i, i + 100);
-    const filter = { op: 'in', property, values };
+    const membership = { op: 'in', property, values };
+    const filter = extraSpec.filter ? { op: 'all', predicates: [membership, extraSpec.filter] } : membership;
     const chunk = await queryAllQuery(objects, { ...extraSpec, type, filter });
     for (const item of chunk) {
       const id = item?.ref?.id;
@@ -10586,6 +10649,29 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
     }
   }
   return [...byId.values(), ...fallback];
+}
+
+async function queryRegimeWindow(objects, marketIds, refMs, maxAgeMs) {
+  const fromMs = refMs - maxAgeMs;
+  try {
+    return await queryAllByIn(objects, 'MarketRegime', 'marketRef', marketIds, {
+      filter: regimeWindowFilter(fromMs, refMs),
+    });
+  } catch (err) {
+    // A dense window can itself exceed the extended-query candidate limit.
+    // Fall back to plain keyset pagination and discard stale rows per page.
+    if (err.code !== 'LIMIT_EXCEEDED') throw err;
+    const rows = [];
+    for (const marketRef of new Set(marketIds.filter(Boolean))) {
+      for await (const page of regimePages(objects, { where: { marketRef } })) {
+        for (const row of page) {
+          const time = Date.parse(row.properties.eventAt);
+          if (time >= fromMs && time <= refMs) rows.push(row);
+        }
+      }
+    }
+    return rows;
+  }
 }
 
 function scenarioSafe(fn) {
@@ -14737,7 +14823,7 @@ const queries = {
         if (pp?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       }
       const latestReg = await currentMarketRegime(objects, mkt);
-      if (mkt.properties?.lastRegimeRef && !latestReg) toxicOrBlockedRegimeCount += 1;
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) toxicOrBlockedRegimeCount += 1;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
@@ -15440,7 +15526,7 @@ const queries = {
       (!m.properties.status || m.properties.status === 'trading')
       && instrumentById.get(m.properties.instrumentRef)?.properties.productKind === 'perpetual'
     ).map(([id]) => id);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', fundingMarketIds);
+    const regimes = await queryRegimeWindow(objects, fundingMarketIds, refMs, maxAgeMs);
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const rp = reg.properties ?? {};
@@ -16139,7 +16225,7 @@ const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -16414,7 +16500,7 @@ const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -16650,7 +16736,7 @@ const queries = {
         // Expanding a standing NBA instrument to all markets would bring back stale anchors.
         markets = frame.scoped ? legMarkets : await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
         const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+        regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
       }
     } else if (input.underlying) {
       const [uDoc, allVenues] = await Promise.all([
@@ -16665,7 +16751,7 @@ const queries = {
       const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
       markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     } else {
       const [predInsts, allVenues] = await Promise.all([
         queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
@@ -16682,7 +16768,7 @@ const queries = {
       underlyings = uRows;
       markets = mktRows;
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
@@ -17029,7 +17115,7 @@ const queries = {
 
     const latestRegimeByMarket = new Map();
     if (riskState === 'bounded') {
-      const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', legs.map(leg => leg.properties?.marketRef));
+      const regimes = await queryRegimeWindow(objects, legs.map(leg => leg.properties?.marketRef), refMs, 3600_000);
       for (const reg of regimes) {
         const rp = reg.properties ?? {};
         const mktId = rp.marketRef;
@@ -18862,7 +18948,7 @@ const queries = {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryReadQuery(objects, mktRef);
       if (!mkt) continue;
-      const latestReg = await currentMarketRegime(objects, mkt);
+      const latestReg = await currentMarketRegime(objects, mkt, false);
       const vol24h = Number(latestReg?.properties?.pricingSurface?.volume24hUsd ?? 0);
       const spreadBps = Number(latestReg?.properties?.spreadBps ?? 0);
       if (Number.isFinite(vol24h) && vol24h > 0) {
@@ -19018,7 +19104,7 @@ const queries = {
       })
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
+    const regimes = await queryRegimeWindow(objects, matchingMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -22906,7 +22992,10 @@ function createEdits({ domainRelations }) {
         async function reconcile(row, spec, knownTarget) {
           const raw = row.properties?.[spec.key];
           const ids = spec.many ? (Array.isArray(raw) ? raw : []) : (raw == null ? [] : [raw]);
-          if (!ids.length && (additionsOnly || (spec.many && !pruneMany))) return;
+          // Mandate subscriptions and account grants are authoritative snapshots.
+          // The shadow ETL submits just objectIds, without an explicit prune flag.
+          const exact = !spec.many || pruneMany || (!additionsOnly && spec.type === 'TradingMandate');
+          if (!ids.length && (additionsOnly || !exact)) return;
           if (selected) {
             remainingTargets -= ids.length;
             if (remainingTargets < 0 || !ids.every(relationKey)) {
@@ -22914,7 +23003,7 @@ function createEdits({ domainRelations }) {
             }
           }
           // Foundry masks unreadable cells as null. Only a visible empty key
-          // authorizes removal of a previously established singleton.
+          // authorizes removal of previously established links.
           if (raw == null && graph.access?.cell && !graph.access.cell(graph.model, spec.type, spec.key, row.properties)) {
             unresolved(spec);
             return;
@@ -22925,7 +23014,7 @@ function createEdits({ domainRelations }) {
           }
           const current = await graph.follow(row.ref, spec.name);
           const desired = new Set(ids);
-          const stale = !spec.many || pruneMany ? current.filter(item => !desired.has(item.ref.id)) : [];
+          const stale = exact ? current.filter(item => !desired.has(item.ref.id)) : [];
           if (additionsOnly && stale.length) throw new Error('Conflicting single-valued relation in additionsOnly batch');
           const existing = new Set(current.map(item => item.ref.id));
           const ready = [];
@@ -22959,43 +23048,56 @@ function createEdits({ domainRelations }) {
           // Scalar-only Opportunity batches are still valid source receipts.
           // A bulk sweep has no reason to walk that history.
           if (!selected && bindings.every(spec => spec.history && !spec.pointer)) continue;
-          let rows;
+          const regime = bindings.find(spec => spec.pointer);
+          const rows = [];
           if (selected) {
-            rows = [];
             for (const id of [...objectIds].sort()) rows.push(await readRelationObject(graph, { type, id }));
-          } else {
-            rows = await queryAllEdit(graph, { type, limit: 100 });
           }
-          for (const spec of bindings) {
-            if (spec.pointer) {
-              // A late observation must never move a market's pointer backwards.
-              const byMarket = Map.groupBy(rows, row => row.properties.marketRef);
-              for (const [marketId, observations] of byMarket) {
-                if (!marketId) {
-                  unresolved(spec, observations.length);
-                  continue;
-                }
-                const market = await target(spec, { type: 'Market', id: marketId });
-                if (!market) continue;
-                const previousId = market.properties.lastRegimeRef;
-                if (previousId && !observations.some(r => r.ref.id === previousId)) {
-                  const previous = await target(pointer, { type, id: previousId });
-                  // A bulk query may omit a restricted current observation.
-                  if (!previous) continue;
-                  if (previous.properties.marketRef === marketId) observations.push(previous);
-                }
-                const latest = latestRegimeByEventAt(observations);
-                if (previousId !== latest.ref.id) {
-                  if (additionsOnly && previousId) throw new Error('Conflicting single-valued relation in additionsOnly batch');
-                  const patch = { lastRegimeRef: latest.ref.id };
-                  if (additionsOnly) pointerUpdates.push({ market, patch });
-                  else await graph.edit(market.ref, market.revision, patch);
-                }
-                await reconcile({ ...market, properties: { lastRegimeRef: latest.ref.id } }, pointer, latest);
-              }
-            } else if (!spec.history) {
-              for (const row of rows) await reconcile(row, spec);
+          if (!regime) {
+            const sources = selected ? rows : await queryAllEdit(graph, { type, limit: 100 });
+            for (const spec of bindings) {
+              if (!spec.history) for (const row of sources) await reconcile(row, spec);
             }
+            continue;
+          }
+
+          // Selected keys identify markets, not an exhaustive slice of history.
+          // A bulk upgrade folds every cursor page once, keeping one row per market.
+          const winners = selected ? new Map() : await latestMarketRegimes(graph);
+          for (const [marketId, batch] of Map.groupBy(rows, row => row.properties.marketRef)) {
+            if (!marketId) {
+              unresolved(regime, batch.length);
+              continue;
+            }
+            const latest = await latestMarketRegimes(graph, marketId, latestRegimeByEventAt(batch));
+            winners.set(marketId, latest.get(marketId));
+          }
+          for (const [marketId, winner] of winners) {
+            const market = await target(regime, { type: 'Market', id: marketId });
+            if (!market) continue;
+            const previousId = market.properties.lastRegimeRef;
+            let latest = winner;
+            if (previousId && previousId !== latest.ref.id) {
+              const previous = await target(pointer, { type, id: previousId });
+              // Never replace a restricted current observation on partial evidence.
+              if (!previous) continue;
+              if (previous.properties.marketRef === marketId) latest = latestRegimeByEventAt([latest, previous]);
+            }
+            // A reused source key may have lost its former event time and state.
+            if (regressedRegime(market, latest)) continue;
+            if (additionsOnly && previousId && previousId !== latest.ref.id) {
+              throw new Error('Conflicting single-valued relation in additionsOnly batch');
+            }
+            const patch = {
+              lastRegimeRef: latest.ref.id,
+              lastRegimeEventAt: latest.properties.eventAt ?? latest.properties.observedAt,
+              lastRegimeState: latest.properties.regimeState,
+            };
+            if (Object.entries(patch).some(([key, value]) => market.properties[key] !== value)) {
+              if (additionsOnly) pointerUpdates.push({ market, patch });
+              else await graph.edit(market.ref, market.revision, patch);
+            }
+            await reconcile({ ...market, properties: { ...market.properties, ...patch } }, pointer, latest);
           }
         }
         // Check the whole additions-only batch before changing pointers or links.

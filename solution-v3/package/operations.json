@@ -485,6 +485,8 @@
         "marketMechanism",
         "timeRegime",
         "feePpm",
+        "lastRegimeEventAt",
+        "lastRegimeState",
         "contractSpec",
         "poolId",
         "precisionSpec",
@@ -1550,6 +1552,7 @@
         "op": "query",
         "query": {
           "type": "TradingMandate",
+          "where": {},
           "filter": {
             "op": "all",
             "predicates": [
@@ -1620,10 +1623,6 @@
                   "frozen",
                   "margin_warning",
                   "restricted",
-                  "unknown",
-                  "mismatch",
-                  "reconciled",
-                  "pending",
                   "Opening",
                   "BalancedActive",
                   "LegImbalanced",
@@ -1638,6 +1637,30 @@
                   "SuspensionRequested",
                   "RetirementRequested",
                   "ActivationFailed"
+                ]
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "MarginAccount",
+              "where": {
+                "status": "unknown"
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "Position",
+              "filter": {
+                "op": "in",
+                "property": "side",
+                "values": [
+                  "long",
+                  "short",
+                  "lp_range"
                 ]
               }
             }

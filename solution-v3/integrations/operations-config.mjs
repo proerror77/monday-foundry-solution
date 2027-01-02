@@ -137,7 +137,7 @@ export function buildV3OperationsSpec() {
       type: 'Market',
       title: '交易市场与盘口规格视图',
       properties: [
-        'venueSymbol', 'status', 'marketMechanism', 'timeRegime', 'feePpm',
+        'venueSymbol', 'status', 'marketMechanism', 'timeRegime', 'feePpm', 'lastRegimeEventAt', 'lastRegimeState',
         'contractSpec', 'poolId', 'precisionSpec', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
       ],
       links: [
@@ -614,16 +614,20 @@ export function buildV3OperationsSpec() {
       expression: {
         op: 'union',
         sets: [
-          // Standing portfolio, account, position, group and mandate states.
-          // No Opportunity state belongs to this interface-level allowlist.
+          // Position maps its reconciliation status to riskState. Reconciliation
+          // alone cannot distinguish a live position from a historical flat one.
           { op: 'query', query: { type: 'RiskBearing', filter: {
             op: 'in', property: 'riskState', values: [
-              'active', 'frozen', 'margin_warning', 'restricted', 'unknown', 'mismatch', 'reconciled', 'pending',
+              'active', 'frozen', 'margin_warning', 'restricted',
               'Opening', 'BalancedActive', 'LegImbalanced', 'RebalancingMargin', 'Unwinding',
               'ShadowProbing', 'PaperSimulating', 'Authorized', 'Activating', 'LiveGuarded',
               'PausedByRegimeOrRisk', 'SuspensionRequested', 'RetirementRequested', 'ActivationFailed',
             ],
           } } },
+          { op: 'query', query: { type: 'MarginAccount', where: { status: 'unknown' } } },
+          { op: 'query', query: {
+            type: 'Position', filter: { op: 'in', property: 'side', values: ['long', 'short', 'lp_range'] },
+          } },
           { op: 'query', query: {
             type: 'Opportunity', where: { executable: true, isBenchmark: false, riskState: 'bounded' },
             filter: noOpportunityRejection,

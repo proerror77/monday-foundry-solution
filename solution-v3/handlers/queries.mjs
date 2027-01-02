@@ -2,7 +2,7 @@
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
 import {
-  currentMarketRegime, latestRegimeByEventAt, compiledMaxCexAgeMs, evaluateMultipleTestingGate, factorWindowsAllowed, inspectCexReplay, compareTrials,
+  currentMarketRegime, latestRegimeByEventAt, regimePages, regimeWindowFilter, compiledMaxCexAgeMs, evaluateMultipleTestingGate, factorWindowsAllowed, inspectCexReplay, compareTrials,
   isValidDailyKillSwitchPct, MEV_FALLBACK_FEE_BPS, RISK_POLICY_DEFAULTS, UNMARKED_SQL_FILTER_GUARD,
 } from './guards.mjs';
 import { inspectReplication, replicationMode } from './replication.mjs';
@@ -54,7 +54,8 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
   const fallback = [];
   for (let i = 0; i < unique.length; i += 100) {
     const values = unique.slice(i, i + 100);
-    const filter = { op: 'in', property, values };
+    const membership = { op: 'in', property, values };
+    const filter = extraSpec.filter ? { op: 'all', predicates: [membership, extraSpec.filter] } : membership;
     const chunk = await queryAll(objects, { ...extraSpec, type, filter });
     for (const item of chunk) {
       const id = item?.ref?.id;
@@ -66,6 +67,29 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
     }
   }
   return [...byId.values(), ...fallback];
+}
+
+async function queryRegimeWindow(objects, marketIds, refMs, maxAgeMs) {
+  const fromMs = refMs - maxAgeMs;
+  try {
+    return await queryAllByIn(objects, 'MarketRegime', 'marketRef', marketIds, {
+      filter: regimeWindowFilter(fromMs, refMs),
+    });
+  } catch (err) {
+    // A dense window can itself exceed the extended-query candidate limit.
+    // Fall back to plain keyset pagination and discard stale rows per page.
+    if (err.code !== 'LIMIT_EXCEEDED') throw err;
+    const rows = [];
+    for (const marketRef of new Set(marketIds.filter(Boolean))) {
+      for await (const page of regimePages(objects, { where: { marketRef } })) {
+        for (const row of page) {
+          const time = Date.parse(row.properties.eventAt);
+          if (time >= fromMs && time <= refMs) rows.push(row);
+        }
+      }
+    }
+    return rows;
+  }
 }
 
 function scenarioSafe(fn) {
@@ -4217,7 +4241,7 @@ export const queries = {
         if (pp?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       }
       const latestReg = await currentMarketRegime(objects, mkt);
-      if (mkt.properties?.lastRegimeRef && !latestReg) toxicOrBlockedRegimeCount += 1;
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) toxicOrBlockedRegimeCount += 1;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
@@ -4920,7 +4944,7 @@ export const queries = {
       (!m.properties.status || m.properties.status === 'trading')
       && instrumentById.get(m.properties.instrumentRef)?.properties.productKind === 'perpetual'
     ).map(([id]) => id);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', fundingMarketIds);
+    const regimes = await queryRegimeWindow(objects, fundingMarketIds, refMs, maxAgeMs);
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const rp = reg.properties ?? {};
@@ -5619,7 +5643,7 @@ export const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -5894,7 +5918,7 @@ export const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -6130,7 +6154,7 @@ export const queries = {
         // Expanding a standing NBA instrument to all markets would bring back stale anchors.
         markets = frame.scoped ? legMarkets : await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
         const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+        regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
       }
     } else if (input.underlying) {
       const [uDoc, allVenues] = await Promise.all([
@@ -6145,7 +6169,7 @@ export const queries = {
       const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
       markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     } else {
       const [predInsts, allVenues] = await Promise.all([
         queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
@@ -6162,7 +6186,7 @@ export const queries = {
       underlyings = uRows;
       markets = mktRows;
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
@@ -6509,7 +6533,7 @@ export const queries = {
 
     const latestRegimeByMarket = new Map();
     if (riskState === 'bounded') {
-      const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', legs.map(leg => leg.properties?.marketRef));
+      const regimes = await queryRegimeWindow(objects, legs.map(leg => leg.properties?.marketRef), refMs, 3600_000);
       for (const reg of regimes) {
         const rp = reg.properties ?? {};
         const mktId = rp.marketRef;
@@ -8342,7 +8366,7 @@ export const queries = {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryRead(objects, mktRef);
       if (!mkt) continue;
-      const latestReg = await currentMarketRegime(objects, mkt);
+      const latestReg = await currentMarketRegime(objects, mkt, false);
       const vol24h = Number(latestReg?.properties?.pricingSurface?.volume24hUsd ?? 0);
       const spreadBps = Number(latestReg?.properties?.spreadBps ?? 0);
       if (Number.isFinite(vol24h) && vol24h > 0) {
@@ -8498,7 +8522,7 @@ export const queries = {
       })
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
+    const regimes = await queryRegimeWindow(objects, matchingMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));

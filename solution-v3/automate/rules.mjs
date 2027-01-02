@@ -7,6 +7,7 @@
 // A still-running mandate with a pending suspension remains protected.
 export const activeRegimeAlertQuery = {
   type: 'TradingMandate',
+  where: {},
   filter: {
     op: 'all',
     predicates: [
@@ -51,7 +52,7 @@ export const V3_AUTOMATE_RULES = [
   },
   {
     name: 'ReviewPartialCostOpportunity',
-    description: '仅对非基准、未拒绝且风险有界或待核实成本的候选机会开出成本补全复核单',
+    description: '对非基准且未被明确拒绝的候选机会开出成本补全复核单，包含尚未分诊的资金费率机会',
     workflow: {
       name: 'ReviewPartialCostOpportunityWorkflow',
       description: '保持 Opportunity 不可变（executable=false），通过多态 Reviewable 接口自动挂载成本核查工单',
@@ -73,10 +74,8 @@ export const V3_AUTOMATE_RULES = [
       query: {
         type: 'Opportunity',
         where: { costCoverage: 'partial', executable: false, isBenchmark: false },
-        filter: { op: 'all', predicates: [
-          { op: 'in', property: 'riskState', values: ['bounded', 'partial_cost_unverified'] },
-          noOpportunityRejection,
-        ] },
+        // Funding candidates can arrive before risk triage.
+        filter: { op: 'ne', property: 'riskState', value: 'rejected' },
       },
       enabled: true,
     },

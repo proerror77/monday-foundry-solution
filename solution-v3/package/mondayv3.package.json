@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.3",
-  "digest": "3d4a0cf2b006eb48d43ae5b794340a3d43e78c1d9a2bbad4790ed441e951db5a",
+  "digest": "530f94846384428ff371fa6de708a86b96f8894e0bda2f0d6d53c31c73de134e",
   "document": {
     "id": "MondayV3",
     "version": "3.20.3",
@@ -3305,7 +3305,8 @@
               "eventAt": "asOf",
               "knownAt": "knownAt",
               "evidenceDigest": "evidenceDigest",
-              "sourceSystem": "sourceSystem"
+              "sourceSystem": "sourceSystem",
+              "objectKey": "corridorId"
             },
             "links": {},
             "actions": {}
@@ -3898,7 +3899,8 @@
           "ExecutionSurface": {
             "properties": {
               "timeRegime": "timeRegime",
-              "status": "status"
+              "status": "status",
+              "objectKey": "venueId"
             },
             "links": {},
             "actions": {}
@@ -4065,6 +4067,39 @@
               "backingLink": "MarketLastRegime",
               "label": "最新市场体制",
               "group": "关联关系"
+            }
+          },
+          "lastRegimeEventAt": {
+            "description": "最新已确认市场体制的事件时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "最新体制事件时间",
+              "group": "时间与证据"
+            }
+          },
+          "lastRegimeState": {
+            "description": "最新已确认市场体制状态，晚到快照不得覆盖",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "trending",
+                "mean_reverting",
+                "toxic_flow_spike",
+                "chain_congested",
+                "pre_resolution_jump",
+                "illiquid"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "最新体制状态",
+              "group": "体制与盘口截面"
             }
           },
           "venueSymbol": {
@@ -4366,7 +4401,8 @@
           "ExecutionSurface": {
             "properties": {
               "timeRegime": "timeRegime",
-              "status": "status"
+              "status": "status",
+              "objectKey": "marketId"
             },
             "links": {},
             "actions": {}
@@ -4640,7 +4676,8 @@
               "eventAt": "eventAt",
               "knownAt": "knownAt",
               "evidenceDigest": "evidenceDigest",
-              "sourceSystem": "sourceSystem"
+              "sourceSystem": "sourceSystem",
+              "objectKey": "regimeId"
             },
             "links": {},
             "actions": {}
@@ -5099,7 +5136,8 @@
             "properties": {
               "evidenceDigest": "evidenceDigest",
               "sourceSystem": "sourceSystem",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "opportunityId"
             },
             "links": {},
             "actions": {}
@@ -5860,7 +5898,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "codeDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "programId"
             },
             "links": {},
             "actions": {}
@@ -6075,7 +6114,8 @@
             "properties": {
               "evidenceDigest": "payloadDigest",
               "sourceSystem": "verifiedSource",
-              "knownAt": "observedAt"
+              "knownAt": "observedAt",
+              "objectKey": "receiptId"
             },
             "links": {},
             "actions": {}
@@ -6509,15 +6549,12 @@
               "path": [
                 {
                   "link": "targetMarkets"
-                },
-                {
-                  "link": "lastRegime"
                 }
               ],
               "aggregate": "count",
               "where": {
                 "op": "in",
-                "field": "regimeState",
+                "field": "lastRegimeState",
                 "values": [
                   "toxic_flow_spike",
                   "chain_congested",
@@ -7326,7 +7363,8 @@
             "properties": {
               "reconciliationStatus": "reconciliationStatus",
               "asOf": "asOf",
-              "nativeSource": "nativeSource"
+              "nativeSource": "nativeSource",
+              "objectKey": "accountId"
             },
             "links": {},
             "actions": {}
@@ -7526,7 +7564,8 @@
             "properties": {
               "reconciliationStatus": "reconciliationStatus",
               "asOf": "asOf",
-              "nativeSource": "nativeSource"
+              "nativeSource": "nativeSource",
+              "objectKey": "balanceId"
             },
             "links": {},
             "actions": {}
@@ -8065,7 +8104,8 @@
             "properties": {
               "reconciliationStatus": "reconciliationStatus",
               "asOf": "asOf",
-              "nativeSource": "nativeSource"
+              "nativeSource": "nativeSource",
+              "objectKey": "positionId"
             },
             "links": {},
             "actions": {}
@@ -8340,7 +8380,8 @@
               "eventAt": "windowTo",
               "knownAt": "knownAt",
               "evidenceDigest": "evidenceDigest",
-              "sourceSystem": "sourceSystem"
+              "sourceSystem": "sourceSystem",
+              "objectKey": "telemetryId"
             },
             "links": {},
             "actions": {}
@@ -10344,7 +10385,8 @@
             "properties": {
               "evidenceDigest": "indexSha256",
               "sourceSystem": "sourceSystem",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "sourceId"
             },
             "links": {},
             "actions": {}
@@ -11023,7 +11065,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "evidenceDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "reportId"
             },
             "links": {},
             "actions": {}
@@ -11490,7 +11533,8 @@
           "Observable": {
             "properties": {
               "eventAt": "observedAt",
-              "sourceSystem": "sourceSystem"
+              "sourceSystem": "sourceSystem",
+              "objectKey": "id"
             },
             "links": {},
             "actions": {}
@@ -12318,7 +12362,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "canonicalDefinitionDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "factorId"
             },
             "links": {},
             "actions": {}
@@ -12935,7 +12980,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "immutabilityDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "factorVersionId"
             },
             "links": {},
             "actions": {}
@@ -13561,7 +13607,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "requestSha256",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "runId"
             },
             "links": {},
             "actions": {}
@@ -14048,7 +14095,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "runDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "factoryRunId"
             },
             "links": {},
             "actions": {}
@@ -14290,7 +14338,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "configDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "versionId"
             },
             "links": {},
             "actions": {}
@@ -14797,7 +14846,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "trajectoryDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "trajectoryId"
             },
             "links": {},
             "actions": {}
@@ -15269,7 +15319,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "efficiencyDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "efficiencyId"
             },
             "links": {},
             "actions": {}
@@ -15571,7 +15622,8 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "decisionDigest",
-              "knownAt": "knownAt"
+              "knownAt": "knownAt",
+              "objectKey": "decisionId"
             },
             "links": {},
             "actions": {}
@@ -15864,7 +15916,8 @@
             "properties": {
               "evidenceDigest": "lastObservedDigest",
               "sourceSystem": "sourceSystem",
-              "knownAt": "lastCheckedAt"
+              "knownAt": "lastCheckedAt",
+              "objectKey": "surfaceId"
             },
             "links": {},
             "actions": {}
@@ -16224,7 +16277,8 @@
               "eventAt": "publishedAt",
               "knownAt": "detectedAt",
               "evidenceDigest": "evidenceDigest",
-              "sourceSystem": "sourceSystem"
+              "sourceSystem": "sourceSystem",
+              "objectKey": "noticeId"
             },
             "links": {},
             "actions": {}
@@ -18221,6 +18275,13 @@
         "apiName": "ExecutionSurface",
         "description": "【可执行交易面】统一抽象 CEX 订单簿、链上 AMM/CLMM 池与预测市场 CTF 盘口的时间体制与交易状态",
         "properties": {
+          "objectKey": {
+            "description": "对象主键",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
           "timeRegime": {
             "description": "时间体制（连续毫秒撮合 vs 离散区块 Slot）",
             "schema": {
@@ -18262,6 +18323,13 @@
         "apiName": "Observable",
         "description": "【可观测截面】任何锚定物理事件发生时间（eventAt）的市场体制、执行遥测或决策观测事实",
         "properties": {
+          "objectKey": {
+            "description": "对象主键",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
           "eventAt": {
             "description": "Shared property",
             "schema": {},
@@ -18302,6 +18370,13 @@
         "apiName": "EvidenceBacked",
         "description": "【不可变证据锚定】任何绑定 SHA-256 原始证据摘要与获知时间（knownAt）的事实、剧本、回执或评估报告",
         "properties": {
+          "objectKey": {
+            "description": "对象主键",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
           "evidenceDigest": {
             "description": "Shared property",
             "schema": {},
@@ -18364,6 +18439,13 @@
         "apiName": "Reconcilable",
         "description": "【可对账账本实体】跨 CEX 托管账本与多链自托管钱包参与实时账实一致性核对的保证金池、余额或头寸",
         "properties": {
+          "objectKey": {
+            "description": "对象主键",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
           "reconciliationStatus": {
             "description": "Shared property",
             "schema": {},
@@ -20403,7 +20485,7 @@
         "renderHints": {
           "category": "observation"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "interfaceTypes": [
             "Observable"
@@ -20411,7 +20493,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"eventAt\", \"knownAt\", \"sourceSystem\" FROM \"Observable\" ORDER BY \"eventAt\" DESC LIMIT 200",
+          "sql": "SELECT \"eventAt\", \"knownAt\", \"sourceSystem\" FROM \"Observable\" ORDER BY \"eventAt\" DESC, \"$objectType\" ASC, \"objectKey\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20449,7 +20531,7 @@
         "renderHints": {
           "category": "provenance"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "interfaceTypes": [
             "EvidenceBacked"
@@ -20457,7 +20539,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"evidenceDigest\", \"sourceSystem\", \"knownAt\" FROM \"EvidenceBacked\" ORDER BY \"knownAt\" DESC LIMIT 200",
+          "sql": "SELECT \"evidenceDigest\", \"sourceSystem\", \"knownAt\" FROM \"EvidenceBacked\" ORDER BY \"knownAt\" DESC, \"$objectType\" ASC, \"objectKey\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20495,7 +20577,7 @@
         "renderHints": {
           "category": "reconciliation"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "interfaceTypes": [
             "Reconcilable"
@@ -20503,7 +20585,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"reconciliationStatus\", \"asOf\", \"nativeSource\" FROM \"Reconcilable\" WHERE \"reconciliationStatus\" != 'reconciled' ORDER BY \"asOf\" DESC LIMIT 200",
+          "sql": "SELECT \"reconciliationStatus\", \"asOf\", \"nativeSource\" FROM \"Reconcilable\" WHERE \"reconciliationStatus\" != 'reconciled' ORDER BY \"asOf\" DESC, \"$objectType\" ASC, \"objectKey\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20541,7 +20623,7 @@
         "renderHints": {
           "category": "market"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "interfaceTypes": [
             "ExecutionSurface"
@@ -20549,7 +20631,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"timeRegime\", \"status\" FROM \"ExecutionSurface\" LIMIT 200",
+          "sql": "SELECT \"timeRegime\", \"status\" FROM \"ExecutionSurface\" ORDER BY \"$objectType\" ASC, \"objectKey\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20587,7 +20669,7 @@
         "renderHints": {
           "category": "machinery"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "interfaceTypes": [
             "ProcessLog"
@@ -20595,7 +20677,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"processId\", \"property\", \"oldState\", \"newState\", \"actor\", \"action\", \"timestamp\" FROM \"ProcessLog\" ORDER BY \"timestamp\" DESC LIMIT 200",
+          "sql": "SELECT \"processId\", \"property\", \"oldState\", \"newState\", \"actor\", \"action\", \"timestamp\" FROM \"ProcessLog\" ORDER BY \"timestamp\" DESC, \"$objectType\" ASC, \"id\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20633,7 +20715,7 @@
         "renderHints": {
           "category": "trading"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "TradingMandate"
@@ -20641,7 +20723,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"mandateId\", \"title\", \"environment\", \"state\", \"desiredState\", \"observedState\", \"syncDriftStatus\", \"heartbeatAgeSeconds\", \"lastReceiptRef\", \"lastTelemetryRef\", \"programRef\", \"computeEndpointResourceId\", \"configDigest\" FROM \"TradingMandate\" WHERE \"desiredState\" = 'active' LIMIT 100",
+          "sql": "SELECT \"mandateId\", \"title\", \"environment\", \"state\", \"desiredState\", \"observedState\", \"syncDriftStatus\", \"heartbeatAgeSeconds\", \"lastReceiptRef\", \"lastTelemetryRef\", \"programRef\", \"computeEndpointResourceId\", \"configDigest\" FROM \"TradingMandate\" WHERE \"desiredState\" = 'active' ORDER BY \"mandateId\" ASC LIMIT 100",
           "maxRows": 100
         }
       },
@@ -20679,7 +20761,7 @@
         "renderHints": {
           "category": "opportunity"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
@@ -20687,7 +20769,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"costCoverage\", \"executable\", \"detectedAt\" FROM \"Opportunity\" WHERE \"executable\" = false ORDER BY \"detectedAt\" DESC LIMIT 200",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"costCoverage\", \"executable\", \"detectedAt\" FROM \"Opportunity\" WHERE \"executable\" = false ORDER BY \"detectedAt\" DESC, \"opportunityId\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20725,7 +20807,7 @@
         "renderHints": {
           "category": "opportunity"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
@@ -20733,7 +20815,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"horizonKind\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"netEdgeBps\", \"costCoverage\", \"riskState\", \"rejectionReason\", \"executable\", \"legCount\", \"detectedAt\" FROM \"Opportunity\" WHERE \"paradigm\" = 'prediction_parity' ORDER BY \"netEdgeBps\" DESC, \"detectedAt\" DESC LIMIT 200",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"horizonKind\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"netEdgeBps\", \"costCoverage\", \"riskState\", \"rejectionReason\", \"executable\", \"legCount\", \"detectedAt\" FROM \"Opportunity\" WHERE \"paradigm\" = 'prediction_parity' ORDER BY \"netEdgeBps\" DESC, \"detectedAt\" DESC, \"opportunityId\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20771,7 +20853,7 @@
         "renderHints": {
           "category": "market"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "MarketRegime"
@@ -20779,7 +20861,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"regimeId\", \"marketRef\", \"fundingRateBpsPerHour\", \"fundingIntervalHours\", \"fundingAprPct\", \"nextFundingAt\", \"spreadBps\", \"eventAt\" FROM \"MarketRegime\" WHERE \"fundingRateBpsPerHour\" IS NOT NULL ORDER BY \"fundingRateBpsPerHour\" DESC LIMIT 200",
+          "sql": "SELECT \"regimeId\", \"marketRef\", \"fundingRateBpsPerHour\", \"fundingIntervalHours\", \"fundingAprPct\", \"nextFundingAt\", \"spreadBps\", \"eventAt\" FROM \"MarketRegime\" WHERE \"fundingRateBpsPerHour\" IS NOT NULL ORDER BY \"fundingRateBpsPerHour\" DESC, \"regimeId\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20817,7 +20899,7 @@
         "renderHints": {
           "category": "operations"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "VenueApiChangeNotice"
@@ -20825,7 +20907,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"impactScope\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC LIMIT 200",
+          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"impactScope\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC, \"noticeId\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20863,7 +20945,7 @@
         "renderHints": {
           "category": "research"
         },
-        "version": "2.2.0",
+        "version": "2.3.0",
         "dependencies": {
           "objectTypes": [
             "LearningDirective"
@@ -20871,7 +20953,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"directiveId\", \"title\", \"scope\", \"summary\", \"falsifiedClaim\", \"recordedBy\", \"recordedAt\" FROM \"LearningDirective\" WHERE \"status\" = 'active' ORDER BY \"recordedAt\" DESC LIMIT 200",
+          "sql": "SELECT \"directiveId\", \"title\", \"scope\", \"summary\", \"falsifiedClaim\", \"recordedBy\", \"recordedAt\" FROM \"LearningDirective\" WHERE \"status\" = 'active' ORDER BY \"recordedAt\" DESC, \"directiveId\" ASC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -30310,7 +30392,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 可在非 additionsOnly 模式下清理陈旧多值边，遇到冲突的单值关联则取消整批。回执 id 为 JSON，包含 linked、unlinked、missingTargetsCount 和 missingTargetsSample。",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联且遇到单值冲突则取消整批。其余模式按作战令当前目标市场与保证金账户清除陈旧关联，pruneMany 可对其他多值关联执行同样清理。回执 id 为 JSON，包含 linked、unlinked、missingTargetsCount 和 missingTargetsSample。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -37490,7 +37572,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域（默认仅扫描只读源投影类型以隔离机密标签）或显式指定 objectTypes（含 Study/LearningDirective/DecisionLog/OperationalReview 等治理类型）的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象；可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 清理陈旧多值边，遇到冲突的单值关联则取消整批。",
+        "description": "幂等补齐业务域（默认仅扫描只读源投影类型以隔离机密标签）或显式指定 objectTypes（含 Study/LearningDirective/DecisionLog/OperationalReview 等治理类型）的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象；可用 relationNames 指定关联名，additionsOnly 只补缺失关联且遇到单值冲突则取消整批。其余模式按作战令当前目标市场与保证金账户清除陈旧关联，pruneMany 可对其他多值关联执行同样清理。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -41685,7 +41767,6 @@
           "instrumentRef": "properties.instrumentRef",
           "baseUnitRef": "properties.baseUnitRef",
           "quoteUnitRef": "properties.quoteUnitRef",
-          "lastRegimeRef": "properties.lastRegimeRef",
           "venueSymbol": "properties.venueSymbol",
           "status": "properties.status",
           "marketMechanism": "properties.marketMechanism",

@@ -895,7 +895,7 @@ export function latestRegimeByEventAt(regimes) {
   let latest = null;
   let latestTs = Number.NEGATIVE_INFINITY;
   for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt;
+    const raw = reg?.properties?.eventAt ?? reg?.properties?.observedAt;
     const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
     const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
     if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
@@ -906,22 +906,84 @@ export function latestRegimeByEventAt(regimes) {
   return latest;
 }
 
-// The standing pointer is for current reads only. Point-in-time scanners
-// filter history by both event and arrival time before picking their winner.
-export const currentMarketRegime = async (objects, market) => {
+// Stored comparisons are lexical. Include the entire boundary second (with
+// or without fractions). Non-UTC spellings can differ by up to a day, so use
+// a wider bound for those and retain the exact Date.parse check in each reader.
+export function regimeWindowFilter(fromMs, throughMs) {
+  const second = ms => new Date(ms).toISOString().slice(0, 19);
+  const bounds = padding => [
+    { op: 'gte', property: 'eventAt', value: second(fromMs - padding) },
+    ...(throughMs === undefined ? [] : [
+      { op: 'lt', property: 'eventAt', value: second(throughMs + padding + 1000) },
+    ]),
+  ];
+  return { op: 'any', predicates: [
+    { op: 'all', predicates: bounds(0) },
+    { op: 'all', predicates: [
+      { op: 'not', predicate: { op: 'contains', property: 'eventAt', value: 'Z' } },
+      ...bounds(86_400_000),
+    ] },
+  ] };
+}
+
+// Plain stored queries use keyset cursors. Fold one page at a time so a full
+// upgrade retains one winner per market, independently of the history length.
+export const regimePages = async function* (objects, spec) {
+  let cursor;
+  do {
+    const page = await objects.query({ type: 'MarketRegime', ...spec, limit: 100, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page?.items) || (page.cursor && page.cursor === cursor)) {
+      throw new Error('Incomplete MarketRegime query');
+    }
+    yield page.items;
+    cursor = page.cursor;
+  } while (cursor);
+};
+
+export const latestMarketRegimes = async (objects, marketRef, candidate) => {
+  const latest = new Map();
+  const spec = marketRef ? { where: { marketRef } } : {};
+  if (candidate) {
+    latest.set(marketRef, candidate);
+    const floor = Date.parse(candidate.properties.eventAt ?? candidate.properties.observedAt);
+    if (Number.isFinite(floor)) spec.filter = regimeWindowFilter(floor);
+  }
+  try {
+    for await (const page of regimePages(objects, spec)) {
+      for (const row of page) {
+        const key = row.properties.marketRef;
+        if (!key || (marketRef && marketRef !== key)) throw new Error('Invalid MarketRegime market key');
+        const previous = latest.get(key);
+        latest.set(key, previous ? latestRegimeByEventAt([previous, row]) : row);
+      }
+    }
+  } catch (err) {
+    // Even the narrowed interval can contain over 10,000 observations. A
+    // simple indexed equality query does not use the extended candidate set.
+    if (!spec.filter || err.code !== 'LIMIT_EXCEEDED') throw err;
+    return latestMarketRegimes(objects, marketRef);
+  }
+  return latest;
+};
+
+export function regressedRegime(market, latest) {
+  const accepted = market.properties?.lastRegimeEventAt;
+  if (!accepted) return false;
+  const eventTime = Date.parse(latest?.properties?.eventAt ?? latest?.properties?.observedAt);
+  return !(eventTime >= Date.parse(accepted));
+}
+
+// Approval and readiness must also see a newer fact awaiting relation repair.
+// Capacity can read the standing pointer directly once it has been populated.
+export const currentMarketRegime = async (objects, market, verifyHistory = true) => {
   const marketRef = market.ref.id;
   const id = market.properties?.lastRegimeRef;
-  if (id) {
-    const current = await tryRead(objects, { type: 'MarketRegime', id });
-    // An unreadable current observation must not be replaced by an older,
-    // less restricted one when deciding whether a mandate can run.
-    return current?.properties?.marketRef === marketRef ? current : null;
-  }
-  // Older projections may not have been reconciled yet. Never substitute a
-  // different market or accept a partial page as evidence of recovery.
-  const history = await queryAll(objects, { type: 'MarketRegime', where: { marketRef } }, 1000, true);
-  if (!history) throw new Error('Incomplete MarketRegime history');
-  return latestRegimeByEventAt(history);
+  const current = id ? await tryRead(objects, { type: 'MarketRegime', id }) : null;
+  if (id && current?.properties?.marketRef !== marketRef) return null;
+  const latest = current && !verifyHistory
+    ? current
+    : (await latestMarketRegimes(objects, marketRef, current)).get(marketRef);
+  return regressedRegime(market, latest) ? null : latest;
 };
 
 async function tryRead(objects, ref) {
@@ -1303,7 +1365,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
 
       const latestReg = await currentMarketRegime(objects, mkt);
-      if (mkt.properties?.lastRegimeRef && !latestReg) return false;
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) return false;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {

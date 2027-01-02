@@ -288,15 +288,36 @@ test('All declarative SQL queries execute in SQLite against their declared model
     for (const fn of document.functionTypes.filter(f => f.implementation?.kind === 'ontology_sql')) {
       const { sql, maxRows } = fn.implementation;
       const [, table] = sql.match(/FROM "([^"]+)"/);
-      const fields = Object.keys((model.interfaces.get(table) ?? model.object(table)).properties);
+      const iface = model.interfaces.get(table);
+      const fields = Object.keys((iface ?? model.object(table)).properties);
+      // The DataFusion kernel appends this discriminator to interface views.
+      if (iface) fields.push('$objectType');
+      const pk = iface ? (table === 'ProcessLog' ? 'id' : 'objectKey') : model.object(table).primaryKey;
+      if (iface) {
+        for (const type of model.concreteTypes(table)) {
+          assert.equal(model.propertyName(type, table, pk), model.object(type).primaryKey, table + '/' + type);
+        }
+      }
       const examples = {
         status: 'active', desiredState: 'active', paradigm: 'prediction_parity', executable: 0,
         reconciliationStatus: 'mismatch', mitigationStatus: 'open', fundingRateBpsPerHour: 1,
       };
       db.exec(`DROP TABLE IF EXISTS "${table}"; CREATE TABLE "${table}" (${fields.map(f => '"' + f + '"').join(',')})`);
       const insert = db.prepare(`INSERT INTO "${table}" VALUES (${fields.map(() => '?').join(',')})`);
-      for (let n = 0; n <= maxRows; n++) insert.run(...fields.map(field => examples[field] ?? null));
-      assert.equal(db.prepare(sql).all().length, maxRows, fn.apiName);
+      const run = reverse => {
+        db.exec('DELETE FROM "' + table + '"');
+        const rows = Array.from({ length: maxRows + 4 }, (_, n) => ({
+          ...examples, [pk]: 'k' + String(iface ? n >> 1 : n).padStart(4, '0'),
+          $objectType: n % 2 ? 'TypeB' : 'TypeA',
+        }));
+        for (const row of reverse ? rows.reverse() : rows) insert.run(...fields.map(field => row[field] ?? null));
+        assert.equal(db.prepare(sql).all().length, maxRows, fn.apiName);
+        // Read ordering keys without changing the public columns of the query.
+        const keys = (iface ? '"$objectType", ' : '') + '"' + pk + '"';
+        return db.prepare(sql.replace(/^SELECT /, 'SELECT ' + keys + ', ')).all();
+      };
+      assert.deepEqual(run(false), run(true), fn.apiName + ' tie membership changed');
+      assert.ok(sql.endsWith('"' + pk + '" ASC LIMIT ' + maxRows), fn.apiName);
     }
   } finally {
     db.close();
@@ -485,11 +506,17 @@ test('MondayV3 3.5.4 invariants: OperationalReview org scope, Scenario approval 
   const toxicRule = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewToxicFlowRegime').rule.query;
   assert.deepEqual(toxicSet.expression, { op: 'query', query: toxicRule });
   assert.equal(toxicRule.type, 'TradingMandate');
+  assert.deepEqual(toxicRule.where, {}, 'bootstrap defaults must match the saved rule on replay');
+  const marketSource = document.dataSources.find(s => s.apiName === 'MarketSource');
+  for (const field of ['lastRegimeRef', 'lastRegimeEventAt', 'lastRegimeState']) {
+    assert.ok(model.object('Market').properties[field]);
+    assert.equal(Object.hasOwn(marketSource.properties, field), false, 'only reconciliation writes ' + field);
+  }
   const count = model.object('TradingMandate').properties.blockingRegimeCount.derived;
-  assert.deepEqual(count.path, [{ link: 'targetMarkets' }, { link: 'lastRegime' }]);
+  assert.deepEqual(count.path, [{ link: 'targetMarkets' }]);
   assert.equal(count.aggregate, 'count');
   assert.deepEqual(count.where, {
-    op: 'in', field: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'],
+    op: 'in', field: 'lastRegimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'],
   });
 });
 
@@ -580,12 +607,14 @@ test('Cost reviews and risk sets exclude non-actionable predictions before mater
   assert.ok(matches(query, candidate));
   assert.ok(matches(query, { ...candidate, rejectionReason: 'none' }));
   assert.ok(matches(query, { ...candidate, riskState: 'partial_cost_unverified' }));
+  const funding = { costCoverage: 'partial', executable: false, isBenchmark: false, opportunityFamily: 'funding_arb' };
+  assert.ok(matches(query, funding));
+  for (const riskState of [undefined, null, 'rule_basis_exposed']) assert.ok(matches(query, { ...funding, riskState }));
   for (const patch of [
-    { isBenchmark: true }, { riskState: 'rejected' }, { riskState: 'rule_basis_exposed' },
-    { executable: true }, { costCoverage: 'complete' }, { rejectionReason: 'stale_quote' },
+    { isBenchmark: true }, { riskState: 'rejected' }, { executable: true }, { costCoverage: 'complete' },
   ]) assert.equal(matches(query, { ...candidate, ...patch }), false);
   const { expression } = buildV3OperationsSpec().savedObjectSets.find(s => s.name.includes('RiskBearing'));
-  const risk = p => expression.sets.some(({ query: q }) => matches(q, p));
+  const risk = p => expression.sets.some(({ query: q }) => ['RiskBearing', 'Opportunity'].includes(q.type) && matches(q, p));
   for (const riskState of model.object('Opportunity').properties.riskState.schema.enum) {
     assert.equal(risk({ ...candidate, riskState }), false);
   }
@@ -595,6 +624,18 @@ test('Cost reviews and risk sets exclude non-actionable predictions before mater
   assert.equal(risk({ riskState: 'LiveGuarded' }), true);
   assert.equal(risk({ riskState: 'LegImbalanced' }), true);
   assert.equal(risk({ riskState: 'Retired' }), false);
+});
+
+test('RiskBearing includes active positions and excludes historical flat reconciled ones', () => {
+  const { expression } = buildV3OperationsSpec().savedObjectSets.find(s => s.name.includes('RiskBearing'));
+  const inRisk = side => expression.sets.some(({ query }) => {
+    if (!['Position', 'RiskBearing'].includes(query.type)) return false;
+    const props = { side, reconciliationStatus: 'reconciled', riskState: 'reconciled' };
+    return Object.entries(query.where ?? {}).every(([k, v]) => props[k] === v)
+      && (!query.filter || matchesPredicate(query.filter, props));
+  });
+  assert.equal(inRisk('flat'), false);
+  for (const side of ['long', 'short', 'lp_range']) assert.equal(inRisk(side), true);
 });
 
 test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {
@@ -1090,7 +1131,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
     objects.query = async (spec) => {
       const { items } = await query(spec);
       const filter = spec.filter;
-      return { items: filter ? items.filter(row => filter.values.includes(row.properties[filter.property])) : items };
+      return { items: filter ? items.filter(row => matchesPredicate(filter, row.properties)) : items };
     };
     const sensitivity = () => queryHandlers.SimulateOpportunitySensitivity({ opportunity, costMultiplier: 1 }, { objects });
     const evaluate = () => queryHandlers.EvaluateSportsInPlayReversal({ opportunity, asOf }, { objects });
