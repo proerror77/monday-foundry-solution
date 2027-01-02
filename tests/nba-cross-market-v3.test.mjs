@@ -3,8 +3,11 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { streamBatchSchema } from '@mdn-foundry/engine/packages/runtime/inbound-listeners.js';
+import { Indexing } from '@mdn-foundry/engine/packages/runtime/indexing.js';
 
 import {
   buildNbaCrossMarketV3Batches,
@@ -207,6 +210,7 @@ test('NBA CLI retains full quotes in research ETL and opts in to live quotes and
   t.mock.method(console, 'log', (json) => { result = JSON.parse(json); });
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const body = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
     if (body.source === 'MarketRegimeSource') submitted = body.rows;
     if (url.endsWith('/ingest_time_series')) ingested.push(body);
     return Response.json({ id: 'tx', state: 'applied' });
@@ -229,6 +233,68 @@ test('NBA CLI retains full quotes in research ETL and opts in to live quotes and
       for (const { properties } of expected) for (const key of quoteFields) delete properties[key];
     }
     assert.deepEqual(submitted, expected);
+  }
+});
+
+test('NBA stream tombstones clear a previously actionable signal and both legs, including an absent anchor', async (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+
+  // Use the pinned Foundry stream parser and indexer with an in-memory graph
+  // sink. Run the published SQL against its rows, without a freshness filter.
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE objects (type TEXT, id TEXT, props TEXT, PRIMARY KEY (type, id))');
+  const fields = Object.keys(model.object('Opportunity').properties)
+    .map((key) => `json_extract(props, '$.${key}') AS "${key}"`);
+  db.exec(`CREATE VIEW Opportunity AS SELECT ${fields.join(', ')} FROM objects WHERE type = 'Opportunity'`);
+  const parity = db.prepare(document.functionTypes.find((f) => f.apiName === 'QueryPredictionParityOpportunities').implementation.sql);
+  const legs = db.prepare("SELECT id FROM objects WHERE type = 'OpportunityLeg' ORDER BY id");
+  const upsert = db.prepare('INSERT OR REPLACE INTO objects VALUES (?, ?, ?)');
+  const remove = db.prepare('DELETE FROM objects WHERE type = ? AND id = ?');
+  const indexing = new Indexing({ query: (sql) => db.exec(sql) });
+  const batchIds = new Set();
+  const graph = {
+    model,
+    async lockWrites() {},
+    async ingestBatch(changes) {
+      for (const { ref, properties } of changes) {
+        if (properties === null) remove.run(ref.type, ref.id);
+        else upsert.run(ref.type, ref.id, JSON.stringify(properties));
+      }
+    },
+  };
+  const fetchImpl = async (url, init) => {
+    const { _organization, _ontology, ...body } = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+    if (url.endsWith('/submit_stream_batch') && body.source.startsWith('Opportunity')) {
+      const input = streamBatchSchema.parse(body);
+      assert.ok(!batchIds.has(input.batchId), 'distinct frames must not reuse the same stream batch ID');
+      batchIds.add(input.batchId);
+      const count = await indexing.applyWithRowQuarantine(graph, input, input.batchId);
+      assert.equal(count, input.rows.length + input.deleted.length);
+    }
+    return Response.json({ id: 'tx', state: 'applied' });
+  };
+  const push = (time) => pushToLiveFoundry({
+    foundryUrl: 'https://foundry.invalid', token: 'test-token', fetchImpl, evaluateInEngine: false,
+    built: buildNbaCrossMarketV3Batches(loaded, time),
+  });
+
+  // Three never-published outcomes are already ineligible on the first frame.
+  await push(nowMs);
+  assert.deepEqual(parity.all().map((r) => r.opportunityId), ['src:opp:nba:2026-12-23:OKC-NOP:OKC']);
+  assert.equal(legs.all().length, 2);
+  const away = loaded.latestFrame.games[0].away_report;
+  away.action = 'no_trade';
+  away.kalshi_mid = null;
+  for (const offset of [250, 500]) {
+    const { submitted } = await push(nowMs + offset);
+    assert.deepEqual(submitted.filter((b) => b.source.startsWith('Opportunity')).map((b) => b.deletedCount), [4, 8]);
+    assert.deepEqual(parity.all(), []);
+    assert.deepEqual(legs.all(), [], 'deleting absent keys again must be harmless');
   }
 });
 
@@ -353,6 +419,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     const fakeFetch = async (url, init) => {
       const body = JSON.parse(init.body);
       calls.push({ url, body });
+      if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
       if (url.endsWith('/submit_stream_batch')) {
         return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
       }
@@ -386,6 +453,11 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.deepEqual(submitted.get('OpportunitySource'), [opportunities[0]]);
     assert.deepEqual(submitted.get('OpportunityLegSource').map((r) => r.properties.opportunityRef),
       [opportunities[0].key, opportunities[0].key]);
+    const opportunityBatches = () => calls.filter(({ body }) => body.source?.startsWith('Opportunity')).map(({ body }) => body);
+    const allLegs = new Map(builtA.orderedBatches).get('OpportunityLegSource');
+    assert.deepEqual(opportunityBatches().map((b) => b.deleted), [
+      opportunities.slice(1).map((r) => r.key), allLegs.slice(2).map((r) => r.key),
+    ]);
     assert.equal(opportunities.length, 4, 'filtering live submissions must not mutate the research projection');
     const actions = calls.filter((c) => c.body.action === 'RelateV3DomainRecords').map((c) => c.body.input);
     const expected = {
@@ -417,7 +489,11 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     calls.length = 0;
     opportunities[0].properties.riskState = 'rejected';
     await pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built: builtA, fetchImpl: fakeFetch });
-    assert.ok(!calls.some(({ body }) => body.source?.startsWith('Opportunity') || body.input?.domain === 'Opportunity'));
+    assert.deepEqual(opportunityBatches().map(({ rows, deleted }) => ({ rows, deleted })), [
+      { rows: [], deleted: opportunities.map((r) => r.key) },
+      { rows: [], deleted: allLegs.map((r) => r.key) },
+    ]);
+    assert.ok(!calls.some(({ body }) => body.input?.domain === 'Opportunity'));
 
     // Fail-closed: attempting to sneak simulated shadow batches into orderedBatches must throw before any HTTP request
     await assert.rejects(

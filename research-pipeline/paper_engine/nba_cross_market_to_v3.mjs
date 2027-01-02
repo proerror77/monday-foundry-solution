@@ -22,6 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES,
+  preflightRelationTargets,
   relateSubmittedBatches,
   resolveShadowSinkMode,
   withoutMarketQuotes,
@@ -911,8 +912,8 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
   return payload;
 }
 
-// Keep the complete research projection intact. A leg can only be published
-// alongside an eligible parent from this push, regardless of batch order.
+// Keep the complete research projection intact. Stream omission leaves a
+// standing signal live, so send rejected keys as tombstones, never as rows.
 function liveNbaBatches(batches, pushFoundryMarketQuotes) {
   const eligible = ({ properties }) => properties.isBenchmark !== true && properties.riskState !== 'rejected';
   const opportunityIds = new Set(batches.flatMap(([source, rows]) =>
@@ -921,11 +922,23 @@ function liveNbaBatches(batches, pushFoundryMarketQuotes) {
     if (source === 'MarketRegimeSource' && !pushFoundryMarketQuotes) {
       return [source, rows.map(withoutMarketQuotes)];
     }
-    if (source === 'OpportunitySource') return [source, rows.filter(eligible)];
-    if (source === 'OpportunityLegSource') {
-      return [source, rows.filter((row) => eligible(row) && opportunityIds.has(row.properties.opportunityRef))];
+    if (source !== 'OpportunitySource' && source !== 'OpportunityLegSource') return [source, rows];
+    const active = [];
+    const deleted = new Set();
+    for (const row of rows) {
+      const excludedParent = source === 'OpportunityLegSource' && !opportunityIds.has(row.properties.opportunityRef);
+      if (eligible(row) && !excludedParent) {
+        active.push(row);
+        continue;
+      }
+      deleted.add(row.key);
+      // The optional Kalshi anchor (slot 1) may have vanished since the last
+      // frame. Retire it with the required Polymarket leg (slot 0).
+      if (excludedParent && row.key.startsWith('src:oppleg:nba:') && row.key.endsWith(':0')) {
+        deleted.add(row.key.replace(/:0$/, ':1'));
+      }
     }
-    return [source, rows];
+    return [source, active, [...deleted]];
   });
 }
 
@@ -977,11 +990,12 @@ export async function pushToLiveFoundry({
     );
   }
 
-  const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const runTag = built.nowIso.replace(/[-:.]/g, '');
   const submitted = [];
   const batches = liveNbaBatches(built.orderedBatches, pushFoundryMarketQuotes);
-  for (const [source, rows] of batches) {
-    if (!rows.length) continue;
+  await preflightRelationTargets({ batches, foundryUrl, token, org, ontology, fetchImpl });
+  for (const [source, rows, deleted = []] of batches) {
+    if (!rows.length && !deleted.length) continue;
     const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
       source,
       stream: STREAM_NAME,
@@ -989,12 +1003,12 @@ export async function pushToLiveFoundry({
       mode: 'stream',
       observedAt: built.nowIso,
       rows,
-      deleted: [],
+      deleted,
       _organization: org,
       ...(ontology ? { _ontology: ontology } : {}),
     }, fetchImpl);
     const txId = res.transactionId || res.id || res.transaction?.id;
-    submitted.push({ source, count: rows.length, txId, state: res.state });
+    submitted.push({ source, count: rows.length, deletedCount: deleted.length, txId, state: res.state });
   }
 
   for (const item of submitted) {

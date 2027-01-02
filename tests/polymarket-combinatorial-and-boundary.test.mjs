@@ -13,6 +13,7 @@ import {
   assertShadowOntologyWriteBlocked,
   buildSanitizedControlPlaneV3Batches,
   normalizeBoundedLatestKey,
+  preflightRelationTargets,
   pushSanitizedControlPlaneToV3,
 } from '../research-pipeline/paper_engine/shadow_etl_boundary.mjs';
 import {
@@ -211,6 +212,7 @@ test('Refined shadow_etl_boundary enforces 3-layer split: strips virtual ledger 
   const fakeFetch = async (url, init) => {
     const body = JSON.parse(init.body);
     posted.push({ url, body });
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
     if (url.endsWith('/submit_stream_batch')) {
       return { ok: true, status: 200, json: async () => ({ transactionId: `tx-${body.source}`, state: 'applied' }) };
     }
@@ -249,21 +251,96 @@ test('Refined shadow_etl_boundary enforces 3-layer split: strips virtual ledger 
   }
 });
 
+test('standalone preflight resolves the declared target type for every shadow domain binding', async () => {
+  const bindings = V3_DOMAIN_RELATIONS.filter((r) => ['Market', 'Opportunity', 'Strategy'].includes(r.domain));
+  const expected = [];
+  const batches = bindings.map(({ type, key, to, many }) => {
+    const id = `external:${type}:${key}`;
+    expected.push({ type: to, id });
+    return [`${type}Source`, [{ key: `src:${type}:${key}`, properties: { [key]: many ? [id] : id } }]];
+  });
+  const reads = [];
+  await preflightRelationTargets({
+    batches, foundryUrl: 'https://foundry.invalid', token: 'test-token',
+    fetchImpl: async (url, init) => {
+      assert.ok(url.endsWith('/read_object'));
+      const { object } = JSON.parse(init.body);
+      reads.push(object);
+      return Response.json({ ref: object });
+    },
+  });
+  assert.deepEqual(reads, expected);
+});
+
+test('R36 checks external targets before any writes and resolves same-push targets locally', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-v3-prerequisites-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = makeSampleR36Built();
+  const policy = { type: 'RiskPolicy', id: 'gov:risk:shadow-readonly-default' };
+  const markets = new Map(built.orderedBatches).get('TradingMandateSource')[0].properties.targetMarketRefs;
+  const posted = [];
+  const push = (policyResponse, marketsPresent = true) => pushSanitizedControlPlaneToV3({
+    foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: R36_STREAM_NAME, etlDir: dir, built,
+    org: 'test-org', ontology: 'test-ontology',
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      posted.push({ url, body });
+      if (url.endsWith('/read_object')) {
+        assert.equal(body._organization, 'test-org');
+        assert.equal(body._ontology, 'test-ontology');
+        if (body.object.type === 'RiskPolicy') return policyResponse;
+        return marketsPresent ? Response.json({ ref: body.object }) : Response.json({}, { status: 404 });
+      }
+      return Response.json({ id: 'tx', state: 'applied' });
+    },
+  });
+  for (const response of [
+    Response.json({}, { status: 404 }),
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 503 }),
+    Response.json({ ref: { ...policy, id: 'wrong-id' } }),
+  ]) {
+    posted.length = 0;
+    await assert.rejects(push(response), /prerequisite.*RiskPolicy.*gov:risk:shadow-readonly-default/i);
+    assert.ok(posted.every(({ url }) => url.endsWith('/read_object')), 'no partial stream writes');
+  }
+  posted.length = 0;
+  await assert.rejects(push(Response.json({}, { status: 404 }), false),
+    (err) => [policy.id, ...markets].every((id) => err.message.includes(id)));
+  assert.ok(posted.every(({ url }) => url.endsWith('/read_object')));
+  posted.length = 0;
+  assert.equal((await push(Response.json({ ref: policy }))).ok, true);
+  const reads = posted.filter(({ url }) => url.endsWith('/read_object'));
+  assert.deepEqual(reads.map(({ body }) => body.object).sort((a, b) => a.id.localeCompare(b.id)), [
+    policy, ...markets.map((id) => ({ type: 'Market', id })),
+  ]);
+  assert.equal(posted.findIndex(({ url }) => url.endsWith('/submit_stream_batch')), reads.length);
+  assertScopedRelations(posted);
+});
+
 test('shadow relation batches respect the target budget for multi-market mandates and skip empty sources', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'cp-v3-keys-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const targetMarketRefs = Array.from({ length: 36 }, (_, i) => `src:market:${i}`);
   const mandates = Array.from({ length: 8 }, (_, i) => ({ key: `src:mandate:${i}`, properties: { targetMarketRefs } }));
   const posted = [];
-  await pushSanitizedControlPlaneToV3({
+  const push = (rows) => pushSanitizedControlPlaneToV3({
     foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: 'shadow', etlDir: dir,
-    built: { orderedBatches: [['TradingMandateSource', mandates], ['MarketSource', []]] },
+    built: { orderedBatches: [['TradingMandateSource', rows], ['MarketSource', []]] },
     fetchImpl: async (url, init) => {
-      posted.push({ url, body: JSON.parse(init.body) });
+      const body = JSON.parse(init.body);
+      posted.push({ url, body });
+      if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
       return Response.json({ id: 'tx', state: 'applied' });
     },
   });
+  await assert.rejects(push([{ key: 'bad', properties: { targetMarketRefs: 'a' } }]), /Invalid relation targets/);
+  const oversized = Array.from({ length: 257 }, (_, i) => `src:market:${i}`);
+  await assert.rejects(push([{ key: 'large', properties: { targetMarketRefs: oversized } }]), /Too many relation targets/);
+  assert.equal(posted.length, 0);
+  await push(mandates);
   assertScopedRelations(posted);
+  assert.equal(posted.filter(({ url }) => url.endsWith('/read_object')).length, 36, 'shared targets read once');
   for (const { body } of posted.filter(({ body }) => body.action === 'RelateV3DomainRecords')) {
     assert.ok(body.input.objectIds.length * targetMarketRefs.length <= 256);
   }

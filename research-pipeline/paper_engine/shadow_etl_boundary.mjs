@@ -63,19 +63,29 @@ const ALL_SHADOW_FORBIDDEN_SET = new Set(SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES);
 const HOURLY_BUCKET_SUFFIX_RE = /:\d{4}-\d{2}-\d{2}T\d{2}$/;
 const DIGEST_BOUNDED_RECEIPT_TELEMETRY_RE = /^(src:(?:receipt|telemetry):.+):[a-f0-9]{12,64}$/i;
 
-// Only source types with outgoing MondayV3 bindings accept a key-scoped relate.
-// Keep the standalone shadow runners independent of the Foundry engine package.
-const RELATION_DOMAINS = new Map([
-  ['UnderlyingSource', 'Market'],
-  ['SettlementUnitSource', 'Market'],
-  ['TransferCorridorSource', 'Market'],
-  ['InstrumentSource', 'Market'],
-  ['MarketSource', 'Market'],
-  ['MarketRegimeSource', 'Market'],
-  ['OpportunitySource', 'Opportunity'],
-  ['OpportunityLegSource', 'Opportunity'],
-  ['PlaybookProgramSource', 'Strategy'],
-  ['TradingMandateSource', 'Strategy'],
+// Mirror the outgoing V3_DOMAIN_RELATIONS for these standalone runners without
+// requiring the engine package. History and time-series refs are not bindings.
+const RELATIONS = new Map([
+  ['UnderlyingSource', { domain: 'Market', targets: { mutuallyExclusiveRefs: 'Underlying', impliesRefs: 'Underlying' } }],
+  ['SettlementUnitSource', { domain: 'Market', targets: { underlyingRef: 'Underlying', custodyVenueRef: 'ExecutionVenue' } }],
+  ['TransferCorridorSource', { domain: 'Market', targets: { fromUnitRef: 'SettlementUnit', toUnitRef: 'SettlementUnit' } }],
+  ['InstrumentSource', { domain: 'Market', targets: {
+    underlyingRef: 'Underlying', quoteUnderlyingRef: 'Underlying', componentInstrumentRefs: 'Instrument', parityPeerRefs: 'Instrument',
+  } }],
+  ['MarketSource', { domain: 'Market', targets: {
+    venueRef: 'ExecutionVenue', instrumentRef: 'Instrument', baseUnitRef: 'SettlementUnit', quoteUnitRef: 'SettlementUnit',
+  } }],
+  ['MarketRegimeSource', { domain: 'Market', targets: { marketRef: 'Market' } }],
+  ['OpportunitySource', { domain: 'Opportunity', targets: { mandateRef: 'TradingMandate', programRef: 'PlaybookProgram' } }],
+  ['OpportunityLegSource', { domain: 'Opportunity', targets: { opportunityRef: 'Opportunity', marketRef: 'Market' } }],
+  ['PlaybookProgramSource', { domain: 'Strategy', targets: {
+    studyRef: 'Study', baselineProgramRef: 'PlaybookProgram', primaryEvaluationRef: 'EvaluationReport',
+    targetUnderlyingRefs: 'Underlying', addressedDirectiveRefs: 'LearningDirective',
+  } }],
+  ['TradingMandateSource', { domain: 'Strategy', targets: {
+    programRef: 'PlaybookProgram', portfolioRef: 'Portfolio', marginAccountRefs: 'MarginAccount', targetMarketRefs: 'Market',
+    riskPolicyRef: 'RiskPolicy', lastReceiptRef: 'ExecutionReceipt', lastTelemetryRef: 'ExecutionTelemetry',
+  } }],
 ]);
 
 function sha256Json(value) {
@@ -393,20 +403,71 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
   return payload;
 }
 
+function relationTargets(source, properties) {
+  const targets = [];
+  for (const [field, type] of Object.entries(RELATIONS.get(source).targets)) {
+    const value = properties?.[field];
+    if (!value) continue;
+    const ids = field.endsWith('Refs') ? value : [value];
+    if (!Array.isArray(ids)) throw new Error(`Invalid relation targets for ${source}.${field}`);
+    for (const id of ids) targets.push({ type, id });
+  }
+  return targets;
+}
+
+// Selected-key reconciliation requires every referenced object to be readable.
+// Resolve forward references across the entire sanitized push before any writes.
+export async function preflightRelationTargets({ batches, foundryUrl, token, org, ontology, fetchImpl }) {
+  const supplied = new Set();
+  for (const [source, rows] of batches) {
+    for (const { key } of rows) supplied.add(`${source}:${key}`);
+  }
+  const external = new Map();
+  for (const [source, rows] of batches) {
+    if (!RELATIONS.has(source)) continue;
+    for (const { key, properties } of rows) {
+      const targets = relationTargets(source, properties);
+      if (targets.length > 256) throw new Error(`Too many relation targets for ${source}(${key})`);
+      for (const target of targets) {
+        const ref = `${target.type}Source:${target.id}`;
+        if (!supplied.has(ref)) external.set(ref, target);
+      }
+    }
+  }
+  const check = async (object) => {
+    const label = `${object.type}(${object.id})`;
+    try {
+      const result = await defaultFoundryPost(foundryUrl, token, '/ontology/services/read_object', {
+        object, _organization: org, ...(ontology ? { _ontology: ontology } : {}),
+      }, fetchImpl);
+      if (result?.ref?.type !== object.type || result.ref.id !== object.id) return label;
+    } catch (err) {
+      if (err.status === 403 || err.status === 404) return `${label} (HTTP ${err.status})`;
+      throw new Error(`Cannot verify Foundry prerequisite ${label}`, { cause: err });
+    }
+  };
+  // A large universe can share many external markets across mandates.
+  const objects = [...external.values()];
+  const missing = [];
+  for (let i = 0; i < objects.length; i += 8) {
+    const results = await Promise.all(objects.slice(i, i + 8).map(check));
+    missing.push(...results.filter(Boolean));
+  }
+  if (missing.length) {
+    throw new Error(`Missing or inaccessible Foundry prerequisites: ${missing.join(', ')}`);
+  }
+}
+
 // The handler allows 32 unique sources and 256 targets per action. A single
 // shadow mandate can reference dozens of markets, so bound both dimensions.
-function* relationKeyChunks(rows) {
+function* relationKeyChunks(source, rows) {
   const seen = new Set();
   let keys = [];
   let targets = 0;
   for (const { key, properties } of rows) {
     if (typeof key !== 'string' || !key.trim() || seen.has(key)) continue;
     seen.add(key);
-    let count = 0;
-    for (const [name, value] of Object.entries(properties ?? {})) {
-      if (name.endsWith('Ref') && typeof value === 'string') count += 1;
-      if (name.endsWith('Refs') && Array.isArray(value)) count += value.length;
-    }
+    const count = relationTargets(source, properties).length;
     if (keys.length && (keys.length === 32 || targets + count > 256)) {
       yield keys;
       keys = [];
@@ -421,10 +482,10 @@ function* relationKeyChunks(rows) {
 export async function relateSubmittedBatches({ batches, foundryUrl, token, org, ontology, stream, fetchImpl }) {
   const relateSummary = {};
   for (const [source, rows] of batches) {
-    const domain = RELATION_DOMAINS.get(source);
+    const domain = RELATIONS.get(source)?.domain;
     if (!domain) continue;
     const type = source.slice(0, -'Source'.length);
-    for (const objectIds of relationKeyChunks(rows)) {
+    for (const objectIds of relationKeyChunks(source, rows)) {
       const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
         action: 'RelateV3DomainRecords',
         input: { domain, objectTypes: [type], objectIds },
@@ -460,6 +521,9 @@ export async function pushSanitizedControlPlaneToV3({
   assertControlPlaneV3Sanitized(sanitized, { stream });
 
   const etlReceipt = writeShadowResearchEtlSnapshot(built, { stream, etlDir, host });
+  await preflightRelationTargets({
+    batches: sanitized.controlPlaneBatches, foundryUrl, token, org, ontology, fetchImpl,
+  });
   const nowIso = built?.nowIso || new Date().toISOString();
   const runTag = nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const submitted = [];
