@@ -384,7 +384,7 @@ export function writeShadowResearchEtlSnapshot(built, { stream, etlDir, host = n
   };
 }
 
-async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
+export async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
   const res = await fetchImpl(`${baseUrl}${path}`, {
     method: 'POST',
     headers: {
@@ -401,6 +401,54 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
     throw err;
   }
   return payload;
+}
+
+// Confirm each dependent deletion before submitting the next one. Independent
+// upserts may queue together, but all must be indexed before reconciliation.
+export async function submitIndexedBatches({
+  batches, tombstones = [], batchPrefix, observedAt, stream, foundryUrl, token, org, ontology, fetchImpl,
+}) {
+  const scope = { _organization: org, ...(ontology ? { _ontology: ontology } : {}) };
+  const submit = async (source, rows, deleted) => {
+    const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
+      source, stream, mode: 'stream', observedAt, rows, deleted, ...scope,
+      batchId: `${batchPrefix}-${source}${deleted.length ? '-delete' : ''}`,
+    }, fetchImpl);
+    const txId = res?.transactionId || res?.id;
+    if (typeof txId !== 'string' || !txId.trim()) {
+      throw new Error(`submit_stream_batch for ${source} returned no valid transactionId or id`);
+    }
+    return { source, count: rows.length, deletedCount: deleted.length, txId, state: res.state };
+  };
+  const confirm = async (item) => {
+    let state;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const last = await defaultFoundryPost(foundryUrl, token, '/ontology/services/index_status', {
+        id: item.txId, ...scope,
+      }, fetchImpl);
+      state = last?.state || last?.status;
+      if (!state || state === 'applied' || state === 'failed' || state === 'canceled') break;
+      await delay(300);
+    }
+    if (state !== 'applied') {
+      throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state || 'unknown'}`);
+    }
+    item.finalState = state;
+  };
+
+  const retired = [];
+  for (const [source, keys] of tombstones) {
+    if (!keys.length) continue;
+    const item = await submit(source, [], keys);
+    await confirm(item);
+    retired.push(item);
+  }
+  const upserts = [];
+  for (const [source, rows] of batches) {
+    if (rows.length) upserts.push(await submit(source, rows, []));
+  }
+  for (const item of upserts) await confirm(item);
+  return [...retired, ...upserts];
 }
 
 function relationTargets(source, properties) {
@@ -526,43 +574,10 @@ export async function pushSanitizedControlPlaneToV3({
   });
   const nowIso = built?.nowIso || new Date().toISOString();
   const runTag = nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  const submitted = [];
-
-  for (const [source, rows] of sanitized.controlPlaneBatches) {
-    if (!rows.length) continue;
-    const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
-      source,
-      stream,
-      batchId: `${stream}-cp-${runTag}-${source}`,
-      mode: 'stream',
-      observedAt: nowIso,
-      rows,
-      deleted: [],
-      _organization: org,
-      ...(ontology ? { _ontology: ontology } : {}),
-    }, fetchImpl);
-    const txId = res.transactionId || res.id || res.transaction?.id;
-    submitted.push({ source, count: rows.length, txId, state: res.state });
-  }
-
-  for (const item of submitted) {
-    if (!item.txId) continue;
-    let state = item.state || 'pending';
-    for (let attempt = 0; attempt < 80; attempt += 1) {
-      const last = await defaultFoundryPost(foundryUrl, token, '/ontology/services/index_status', {
-        id: item.txId,
-        _organization: org,
-        ...(ontology ? { _ontology: ontology } : {}),
-      }, fetchImpl);
-      state = last.state || last.status || state;
-      if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-      await delay(300);
-    }
-    if (state !== 'applied') {
-      throw new Error(`Control-plane batch ${item.source} (${item.txId}) ended in state=${state}`);
-    }
-    item.finalState = state;
-  }
+  const submitted = await submitIndexedBatches({
+    batches: sanitized.controlPlaneBatches, batchPrefix: `${stream}-cp-${runTag}`, observedAt: nowIso,
+    stream, foundryUrl, token, org, ontology, fetchImpl,
+  });
 
   let timeSeriesIngested = 0;
   for (const pt of sanitized.marketTimeSeriesPoints) {

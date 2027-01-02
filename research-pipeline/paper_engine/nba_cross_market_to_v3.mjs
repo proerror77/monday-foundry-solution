@@ -18,13 +18,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES,
+  defaultFoundryPost,
   preflightRelationTargets,
   relateSubmittedBatches,
   resolveShadowSinkMode,
+  submitIndexedBatches,
   withoutMarketQuotes,
   writeShadowResearchEtlSnapshot,
 } from './shadow_etl_boundary.mjs';
@@ -78,6 +79,10 @@ export function decSigned(val, fallback = '0') {
 function mapClockToRegimeState(clockWindow) {
   // Tipoff freezes, blocked live action and unrecognized clocks stay non-tradable.
   return clockWindow === 'pre_game_safe' || clockWindow === 'live_dead_ball' ? 'normal' : 'illiquid';
+}
+
+function nbaLegKey(opportunityKey, slot) {
+  return `${opportunityKey.replace(/^src:opp:nba:/, 'src:oppleg:nba:')}:${slot}`;
 }
 
 function mapRejectionReason(side, ruleVerdict, hasTwoSidedBook) {
@@ -500,7 +505,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
             knownAt: observedIso,
             evidenceDigest: frame.frame_sha256,
             sourceSystem: 'monday:python-nba-cross-market',
-            regimeState: 'normal',
+            regimeState,
             midPrice: decUnsigned(kMid),
             pricingSurface: {
               markPrice: decUnsigned(kMid),
@@ -545,7 +550,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
             knownAt: observedIso,
             evidenceDigest: frame.frame_sha256,
             sourceSystem: 'monday:python-nba-cross-market',
-            regimeState: 'normal',
+            regimeState,
             midPrice: decUnsigned(sbProb),
             pricingSurface: { markPrice: decUnsigned(sbProb) },
           },
@@ -623,7 +628,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         ? Number(side.maker_bid_quote ?? polyBid)
         : Number(side.taker_vwap_ask ?? polyAsk ?? polyMid);
       opportunityLegs.push({
-        key: `src:oppleg:nba:${dateIso}:${pairKey}:${sc.team}:0`,
+        key: nbaLegKey(oppId, 0),
         properties: {
           title: `Leg 0 Polymarket ${isMaker ? 'Zero-Fee Maker Bid' : 'CLOB V2 Taker'} ${sc.team}`,
           opportunityRef: oppId,
@@ -644,7 +649,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
 
       if (kalshiMktId && side.kalshi_mid != null) {
         opportunityLegs.push({
-          key: `src:oppleg:nba:${dateIso}:${pairKey}:${sc.team}:1`,
+          key: nbaLegKey(oppId, 1),
           properties: {
             title: `Leg 1 Kalshi Institutional Pricing Anchor ${sc.team}`,
             opportunityRef: oppId,
@@ -893,53 +898,46 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   };
 }
 
-async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
-  const res = await fetchImpl(`${baseUrl}${path}`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(`POST ${path} failed (${res.status}): ${JSON.stringify(payload)}`);
-    err.status = res.status;
-    throw err;
-  }
-  return payload;
-}
-
-// Keep the complete research projection intact. Stream omission leaves a
-// standing signal live, so send rejected keys as tombstones, never as rows.
+// Start with both standing slots for every projected outcome. Only live legs
+// cancel their tombstones, even when a missing quote leaves no row to filter.
 function liveNbaBatches(batches, pushFoundryMarketQuotes) {
   const eligible = ({ properties }) => properties.isBenchmark !== true && properties.riskState !== 'rejected';
-  const opportunityIds = new Set(batches.flatMap(([source, rows]) =>
-    source === 'OpportunitySource' ? rows.filter(eligible).map((row) => row.key) : []));
-  return batches.map(([source, rows]) => {
+  const activeParents = new Set();
+  const retiredParents = new Set();
+  const retiredLegs = new Set();
+  for (const [source, rows] of batches) {
+    if (source !== 'OpportunitySource') continue;
+    for (const row of rows) {
+      if (eligible(row)) activeParents.add(row.key);
+      else retiredParents.add(row.key);
+      retiredLegs.add(nbaLegKey(row.key, 0));
+      retiredLegs.add(nbaLegKey(row.key, 1));
+    }
+  }
+  const upserts = batches.map(([source, rows]) => {
     if (source === 'MarketRegimeSource' && !pushFoundryMarketQuotes) {
       return [source, rows.map(withoutMarketQuotes)];
     }
-    if (source !== 'OpportunitySource' && source !== 'OpportunityLegSource') return [source, rows];
+    if (source === 'OpportunitySource') return [source, rows.filter(eligible)];
+    if (source !== 'OpportunityLegSource') return [source, rows];
     const active = [];
-    const deleted = new Set();
     for (const row of rows) {
-      const excludedParent = source === 'OpportunityLegSource' && !opportunityIds.has(row.properties.opportunityRef);
-      if (eligible(row) && !excludedParent) {
+      if (eligible(row) && activeParents.has(row.properties.opportunityRef)) {
         active.push(row);
-        continue;
-      }
-      deleted.add(row.key);
-      // The optional Kalshi anchor (slot 1) may have vanished since the last
-      // frame. Retire it with the required Polymarket leg (slot 0).
-      if (excludedParent && row.key.startsWith('src:oppleg:nba:') && row.key.endsWith(':0')) {
-        deleted.add(row.key.replace(/:0$/, ':1'));
+        retiredLegs.delete(row.key);
+      } else {
+        retiredLegs.add(row.key);
       }
     }
-    return [source, active, [...deleted]];
+    return [source, active];
   });
+  return {
+    batches: upserts,
+    tombstones: [
+      ['OpportunityLegSource', [...retiredLegs]],
+      ['OpportunitySource', [...retiredParents]],
+    ],
+  };
 }
 
 /**
@@ -991,44 +989,12 @@ export async function pushToLiveFoundry({
   }
 
   const runTag = built.nowIso.replace(/[-:.]/g, '');
-  const submitted = [];
-  const batches = liveNbaBatches(built.orderedBatches, pushFoundryMarketQuotes);
+  const { batches, tombstones } = liveNbaBatches(built.orderedBatches, pushFoundryMarketQuotes);
   await preflightRelationTargets({ batches, foundryUrl, token, org, ontology, fetchImpl });
-  for (const [source, rows, deleted = []] of batches) {
-    if (!rows.length && !deleted.length) continue;
-    const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
-      source,
-      stream: STREAM_NAME,
-      batchId: `nba-v359-${runTag}-${source}`,
-      mode: 'stream',
-      observedAt: built.nowIso,
-      rows,
-      deleted,
-      _organization: org,
-      ...(ontology ? { _ontology: ontology } : {}),
-    }, fetchImpl);
-    const txId = res.transactionId || res.id || res.transaction?.id;
-    submitted.push({ source, count: rows.length, deletedCount: deleted.length, txId, state: res.state });
-  }
-
-  for (const item of submitted) {
-    if (!item.txId) continue;
-    let state = item.state || 'pending';
-    for (let attempt = 0; attempt < 80; attempt += 1) {
-      const last = await defaultFoundryPost(foundryUrl, token, '/ontology/services/index_status', {
-        id: item.txId,
-        _organization: org,
-        ...(ontology ? { _ontology: ontology } : {}),
-      }, fetchImpl);
-      state = last.state || last.status || state;
-      if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-      await delay(300);
-    }
-    if (state !== 'applied') {
-      throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state}`);
-    }
-    item.finalState = state;
-  }
+  const submitted = await submitIndexedBatches({
+    batches, tombstones, batchPrefix: `nba-v359-${runTag}`, observedAt: built.nowIso,
+    stream: STREAM_NAME, foundryUrl, token, org, ontology, fetchImpl,
+  });
 
   let timeSeriesIngested = 0;
   for (const pt of pushFoundryTimeSeries ? built.timeSeriesPoints || [] : []) {

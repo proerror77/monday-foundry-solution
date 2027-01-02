@@ -192,8 +192,10 @@ test('NBA routine clocks do not imply a price jump or toxic flow and quotes do n
   })) {
     for (const game of loaded.latestFrame.games) game.clock_window = clock;
     const projected = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
-    const regimes = projected.get('MarketRegimeSource').filter((row) => row.key.startsWith('src:regime:polymarket:'));
-    assert.deepEqual(regimes.map((row) => row.properties.regimeState), Array(4).fill(expected), clock);
+    for (const venue of ['polymarket', 'kalshi', 'sportsbook']) {
+      const regimes = projected.get('MarketRegimeSource').filter((row) => row.key.startsWith(`src:regime:${venue}:`));
+      assert.deepEqual(regimes.map((row) => row.properties.regimeState), Array(4).fill(expected), `${venue} ${clock}`);
+    }
   }
 });
 
@@ -236,7 +238,94 @@ test('NBA CLI retains full quotes in research ETL and opts in to live quotes and
   }
 });
 
-test('NBA stream tombstones clear a previously actionable signal and both legs, including an absent anchor', async (t) => {
+test('NBA confirms leg and parent deletions in order before any upserts and retries safely after a leg outage', async (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+  loaded.latestFrame.games[0].away_report.action = 'no_trade';
+  const built = buildNbaCrossMarketV3Batches(loaded, nowMs);
+  const parent = 'src:opp:nba:2026-12-23:OKC-NOP:OKC';
+  const legs = [0, 1].map((slot) => `src:oppleg:nba:2026-12-23:OKC-NOP:OKC:${slot}`);
+  const live = new Set([parent, ...legs]);
+  const events = [];
+  const txs = new Map();
+  let outage = true;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+    if (url.endsWith('/submit_stream_batch')) {
+      const { source, rows, deleted, batchId } = body;
+      events.push(`${deleted.length ? 'delete' : 'upsert'} ${source}`);
+      if (source === 'OpportunityLegSource' && outage) return Response.json({}, { status: 503 });
+      assert.ok(!deleted.length || !rows.length, 'tombstones must be separate from upserts');
+      txs.set(batchId, body);
+      return Response.json({ transactionId: batchId, state: 'applied' });
+    }
+    if (url.endsWith('/index_status')) {
+      const { source, deleted } = txs.get(body.id);
+      events.push(`confirm ${source}`);
+      for (const key of deleted) live.delete(key);
+      return Response.json({ state: 'applied' });
+    }
+    return Response.json({ status: 'ok' });
+  };
+  const retry = () => pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built, fetchImpl });
+  await assert.rejects(retry(), /503/);
+  assert.deepEqual([...live], [parent, ...legs]);
+  assert.deepEqual(events, ['delete OpportunityLegSource']);
+
+  events.length = 0;
+  outage = false;
+  await retry();
+  assert.deepEqual(events.slice(0, 5), [
+    'delete OpportunityLegSource', 'confirm OpportunityLegSource',
+    'delete OpportunitySource', 'confirm OpportunitySource', 'upsert ExecutionVenueSource',
+  ]);
+  assert.equal(live.size, 0);
+});
+
+test('NBA stream submissions require a transaction ID before polling, further writes or reconciliation', async () => {
+  const built = { nowIso: new Date().toISOString(), orderedBatches: [
+    ['UnderlyingSource', [{ key: 'u', properties: {} }]], ['InstrumentSource', [{ key: 'i', properties: {} }]],
+  ] };
+  for (const response of [{}, { id: '   ' }, { transactionId: 9 }, { transaction: { id: 'nested' } }]) {
+    const paths = [];
+    await assert.rejects(pushToLiveFoundry({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', built,
+      fetchImpl: async (url) => {
+        paths.push(new URL(url).pathname);
+        return Response.json(url.endsWith('/submit_stream_batch') ? response : { state: 'applied' });
+      },
+    }), /transactionId|transaction ID/i);
+    assert.deepEqual(paths, ['/ontology/services/submit_stream_batch']);
+  }
+});
+
+test('NBA deletion requires applied index status even if the submission claims success', async () => {
+  const built = {
+    nowIso: new Date().toISOString(),
+    orderedBatches: [
+      ['OpportunitySource', [{ key: 'src:opp:nba:test', properties: { riskState: 'rejected' } }]],
+      ['OpportunityLegSource', []],
+      ['UnderlyingSource', [{ key: 'u', properties: {} }]],
+    ],
+  };
+  for (const status of [{}, { state: 'failed' }, { state: 'canceled' }]) {
+    const submitted = [];
+    await assert.rejects(pushToLiveFoundry({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', built,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/index_status')) return Response.json(status);
+        submitted.push(JSON.parse(init.body).source);
+        return Response.json({ id: 'tx', state: 'applied' });
+      },
+    }), /OpportunityLegSource.*state=/);
+    assert.deepEqual(submitted, ['OpportunityLegSource']);
+  }
+});
+
+test('NBA stream removes a missing anchor under an eligible parent and retires both slots on rejection', async (t) => {
   const nowMs = 1_798_000_000_000;
   const dir = makeSampleSnapshotDir(nowMs);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -288,11 +377,14 @@ test('NBA stream tombstones clear a previously actionable signal and both legs, 
   assert.deepEqual(parity.all().map((r) => r.opportunityId), ['src:opp:nba:2026-12-23:OKC-NOP:OKC']);
   assert.equal(legs.all().length, 2);
   const away = loaded.latestFrame.games[0].away_report;
-  away.action = 'no_trade';
   away.kalshi_mid = null;
-  for (const offset of [250, 500]) {
+  await push(nowMs + 250);
+  assert.deepEqual(parity.all().map((r) => r.opportunityId), ['src:opp:nba:2026-12-23:OKC-NOP:OKC']);
+  assert.deepEqual(legs.all().map((r) => r.id), ['src:oppleg:nba:2026-12-23:OKC-NOP:OKC:0']);
+  away.action = 'no_trade';
+  for (const offset of [500, 750]) {
     const { submitted } = await push(nowMs + offset);
-    assert.deepEqual(submitted.filter((b) => b.source.startsWith('Opportunity')).map((b) => b.deletedCount), [4, 8]);
+    assert.deepEqual(submitted.filter((b) => b.source.startsWith('Opportunity')).map((b) => b.deletedCount), [8, 4]);
     assert.deepEqual(parity.all(), []);
     assert.deepEqual(legs.all(), [], 'deleting absent keys again must be harmless');
   }
@@ -455,9 +547,12 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       [opportunities[0].key, opportunities[0].key]);
     const opportunityBatches = () => calls.filter(({ body }) => body.source?.startsWith('Opportunity')).map(({ body }) => body);
     const allLegs = new Map(builtA.orderedBatches).get('OpportunityLegSource');
+    assert.deepEqual(opportunityBatches().map((b) => b.source),
+      ['OpportunityLegSource', 'OpportunitySource', 'OpportunitySource', 'OpportunityLegSource']);
     assert.deepEqual(opportunityBatches().map((b) => b.deleted), [
-      opportunities.slice(1).map((r) => r.key), allLegs.slice(2).map((r) => r.key),
+      allLegs.slice(2).map((r) => r.key), opportunities.slice(1).map((r) => r.key), [], [],
     ]);
+    assert.ok(opportunityBatches().every((b) => !b.rows.length || !b.deleted.length));
     assert.equal(opportunities.length, 4, 'filtering live submissions must not mutate the research projection');
     const actions = calls.filter((c) => c.body.action === 'RelateV3DomainRecords').map((c) => c.body.input);
     const expected = {
@@ -490,8 +585,8 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     opportunities[0].properties.riskState = 'rejected';
     await pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built: builtA, fetchImpl: fakeFetch });
     assert.deepEqual(opportunityBatches().map(({ rows, deleted }) => ({ rows, deleted })), [
-      { rows: [], deleted: opportunities.map((r) => r.key) },
       { rows: [], deleted: allLegs.map((r) => r.key) },
+      { rows: [], deleted: opportunities.map((r) => r.key) },
     ]);
     assert.ok(!calls.some(({ body }) => body.input?.domain === 'Opportunity'));
 

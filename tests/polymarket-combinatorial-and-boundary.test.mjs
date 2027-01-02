@@ -251,6 +251,24 @@ test('Refined shadow_etl_boundary enforces 3-layer split: strips virtual ledger 
   }
 });
 
+test('control-plane pushes stop at the first stream receipt without a transaction ID', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-v3-receipt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = makeSampleR36Built();
+  for (const response of [{}, { transactionId: ' ' }, { id: 9 }, { transaction: { id: 'nested' } }]) {
+    const paths = [];
+    await assert.rejects(pushSanitizedControlPlaneToV3({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', stream: R36_STREAM_NAME, etlDir: dir, built,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/read_object')) return Response.json({ ref: JSON.parse(init.body).object });
+        paths.push(new URL(url).pathname);
+        return Response.json(url.endsWith('/submit_stream_batch') ? response : { state: 'applied' });
+      },
+    }), /transactionId|transaction ID/i);
+    assert.deepEqual(paths, ['/ontology/services/submit_stream_batch']);
+  }
+});
+
 test('standalone preflight resolves the declared target type for every shadow domain binding', async () => {
   const bindings = V3_DOMAIN_RELATIONS.filter((r) => ['Market', 'Opportunity', 'Strategy'].includes(r.domain));
   const expected = [];
