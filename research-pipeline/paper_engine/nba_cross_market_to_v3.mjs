@@ -9,19 +9,20 @@
 //      `SettlementUnit`, `Market` (3 venues converging N->1 onto each `Instrument`), and per-market standing `MarketRegime`
 //    - Per-game-outcome standing `Opportunity` (`prediction_parity`, `executable: false`, Foundry-derived `netEdgeBps`)
 //      & `OpportunityLeg`, linked to monthly-bounded `PlaybookProgram` & `TradingMandate` (`YYYY-MM`, zero time fan-out)
-//    - Bounded hourly `ExecutionReceipt` & `ExecutionTelemetry` plus native `TimeSeries` points (`ingest_time_series`)
-// 3. Pushes batches to unified MDN Foundry (`submit_stream_batch` -> `index_status` -> `ingest_time_series` ->
+//    - Shadow-only `ExecutionReceipt` & `ExecutionTelemetry` plus opt-in market `TimeSeries` points
+// 3. Pushes batches to unified MDN Foundry (`submit_stream_batch` -> `index_status` -> optional `ingest_time_series` ->
 //    `RelateV3DomainRecords`) and reads back live Foundry `ScanCrossVenuePredictionOpportunities` &
 //    `QueryPredictionParityOpportunities` results through the single Foundry engine.
 // Strictly read-only/Shadow, zero hot-path coupling, zero real-money order authority (§7.3 airgap).
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES,
+  relateSubmittedBatches,
   resolveShadowSinkMode,
   writeShadowResearchEtlSnapshot,
 } from './shadow_etl_boundary.mjs';
@@ -76,11 +77,11 @@ function mapClockToRegimeState(clockWindow) {
   switch (clockWindow) {
     case 'pre_game_safe':
     case 'live_dead_ball':
+    case 'live_in_play_blocked':
+    case 'InPlayLive':
       return 'normal';
     case 'pre_tipoff_freeze':
-      return 'pre_resolution_jump';
-    case 'live_in_play_blocked':
-      return 'toxic_flow_spike';
+    case 'TipoffFreeze':
     default:
       return 'illiquid';
   }
@@ -419,7 +420,6 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       const polyAsk = hasPolyAsk ? Number(side.poly_best_ask) : null;
       const hasTwoSidedBook = hasPolyBid && hasPolyAsk && polyAsk > polyBid && polyBid > 0 && polyAsk < 1;
       const polySpreadBps = hasTwoSidedBook ? Math.max(0, (polyAsk - polyBid) * 10_000) : null;
-      const polyFeePpm = side.taker_v2_fee != null ? Math.round(Number(side.taker_v2_fee) * 1_000_000) : 12_500;
 
       markets.push({
         key: polyMktId,
@@ -433,7 +433,6 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           marketMechanism: 'ctf_clob',
           timeRegime: 'continuous_clob',
           poolId: String(side.token_id || g.poly_slug),
-          feePpm: Math.min(1_000_000, Math.max(0, polyFeePpm)),
           precisionSpec: {
             tickSize: '0.01',
             lotSize: '0.01',
@@ -444,9 +443,6 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           },
           status: g.clock_window === 'final_settled' ? 'halted' : 'trading',
           priceSeriesRef: { sync: 'market-mid-price', seriesId: polyMktId, valueKind: 'numeric', unit: 'quote_price' },
-          ...(polySpreadBps !== null
-            ? { spreadBpsSeries: [{ t: observedIso, v: Number(polySpreadBps.toFixed(2)) }] }
-            : {}),
         },
       });
       timeSeriesPoints.push({ sync: 'market-mid-price', datasource: 'MarketSource', seriesId: polyMktId, ts: observedIso, value: polyMid });
@@ -921,8 +917,23 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
   return payload;
 }
 
+// Keep the complete research projection intact. A leg can only be published
+// alongside an eligible parent from this push, regardless of batch order.
+function liveNbaBatches(batches) {
+  const eligible = ({ properties }) => properties.isBenchmark !== true && properties.riskState !== 'rejected';
+  const opportunityIds = new Set(batches.flatMap(([source, rows]) =>
+    source === 'OpportunitySource' ? rows.filter(eligible).map((row) => row.key) : []));
+  return batches.map(([source, rows]) => {
+    if (source === 'OpportunitySource') return [source, rows.filter(eligible)];
+    if (source === 'OpportunityLegSource') {
+      return [source, rows.filter((row) => eligible(row) && opportunityIds.has(row.properties.opportunityRef))];
+    }
+    return [source, rows];
+  });
+}
+
 /**
- * Push projected batches & TimeSeries points into the real MDN Foundry engine, reconcile
+ * Push projected batches & optional TimeSeries points into the real MDN Foundry engine, reconcile
  * domain relations via `RelateV3DomainRecords`, and invoke `ScanCrossVenuePredictionOpportunities`
  * directly on Foundry.
  */
@@ -934,6 +945,7 @@ export async function pushToLiveFoundry({
   ontology = 'MondayV3',
   fetchImpl = fetch,
   evaluateInEngine = true,
+  pushFoundryTimeSeries = false,
   etlDir = null,
 }) {
   for (const [source, rows] of built.orderedBatches || []) {
@@ -969,7 +981,8 @@ export async function pushToLiveFoundry({
 
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const submitted = [];
-  for (const [source, rows] of built.orderedBatches) {
+  const batches = liveNbaBatches(built.orderedBatches);
+  for (const [source, rows] of batches) {
     if (!rows.length) continue;
     const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
       source,
@@ -1006,7 +1019,7 @@ export async function pushToLiveFoundry({
   }
 
   let timeSeriesIngested = 0;
-  for (const pt of built.timeSeriesPoints || []) {
+  for (const pt of pushFoundryTimeSeries ? built.timeSeriesPoints || [] : []) {
     if (!Number.isFinite(pt.value)) continue;
     await defaultFoundryPost(foundryUrl, token, '/ontology/services/ingest_time_series', {
       sync: pt.sync,
@@ -1019,17 +1032,9 @@ export async function pushToLiveFoundry({
     timeSeriesIngested += 1;
   }
 
-  const relateSummary = {};
-  for (const dom of ['Market', 'Opportunity', 'Strategy']) {
-    const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
-      action: 'RelateV3DomainRecords',
-      input: { domain: dom },
-      requestId: `nba-v359-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
-      organization: org,
-      ...(ontology ? { ontology } : {}),
-    }, fetchImpl);
-    relateSummary[dom] = out?.status || out?.outcome || 'ok';
-  }
+  const relateSummary = await relateSubmittedBatches({
+    batches, foundryUrl, token, org, ontology, stream: STREAM_NAME, fetchImpl,
+  });
 
   let liveEngineScan = null;
   if (evaluateInEngine) {
@@ -1079,7 +1084,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (!stateDir) {
-    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--etl-dir=<dir>] [--push-foundry] [--foundry-url <url>] [--token-file <file>]');
+    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--etl-dir=<dir>] [--push-foundry [--push-foundry-timeseries]] [--foundry-url <url>] [--token-file <file>]');
   }
 
   const loadedState = pullLocalNbaCrossMarketState({ stateDir });
@@ -1121,7 +1126,10 @@ export async function main(argv = process.argv.slice(2)) {
   const token = tokenFile
     ? readFileSync(tokenFile, 'utf8').trim()
     : execFileSync(process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token', ['operator', '15m'], { encoding: 'utf8' }).trim();
-  const pushed = await pushToLiveFoundry({ foundryUrl, token, built, org, ontology });
+  const pushed = await pushToLiveFoundry({
+    foundryUrl, token, built, org, ontology,
+    pushFoundryTimeSeries: argv.includes('--push-foundry-timeseries'),
+  });
   console.log(JSON.stringify({
     ok: true,
     mode: 'live_market_graph_push_with_shadow_etl_isolation',

@@ -9,6 +9,7 @@ import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontolog
 import {
   buildNbaCrossMarketV3Batches,
   canonicalJsonPyCompatible,
+  main as nbaMain,
   pullLocalNbaCrossMarketState,
   pushToLiveFoundry,
 } from '../research-pipeline/paper_engine/nba_cross_market_to_v3.mjs';
@@ -170,7 +171,44 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000, { missingBookOnDet = f
   return dir;
 }
 
-test('NBA cross-market projector bounds relations by month, preserves missing books, ingests TimeSeries, and enforces knownAt PIT checks', async () => {
+test('NBA routine clocks do not imply a price jump or toxic flow and quotes do not rewrite Market terms', (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+  const [first, second] = loaded.latestFrame.games;
+  first.clock_window = 'pre_tipoff_freeze';
+  second.clock_window = 'live_in_play_blocked';
+  const batches = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
+  const markets = batches.get('MarketSource');
+  for (const { properties } of markets) {
+    assert.ok(!Object.hasOwn(properties, 'spreadBpsSeries'));
+    if (properties.venueRef === 'src:market:polymarket') assert.ok(!Object.hasOwn(properties, 'feePpm'));
+  }
+  const regimes = batches.get('MarketRegimeSource').filter((row) => row.key.startsWith('src:regime:polymarket:'));
+  assert.deepEqual(regimes.map((row) => row.properties.regimeState), ['illiquid', 'illiquid', 'normal', 'normal']);
+});
+
+test('NBA CLI requires a separate time series opt-in in addition to --push-foundry', async (t) => {
+  const dir = makeSampleSnapshotDir(Date.now());
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tokenFile = join(dir, 'test-token');
+  writeFileSync(tokenFile, 'test-token');
+  const args = ['--state-dir', dir, `--etl-dir=${dir}`, '--token-file', tokenFile, '--push-foundry'];
+  const ingested = [];
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/ingest_time_series')) ingested.push(JSON.parse(init.body));
+    return Response.json({ id: 'tx', state: 'applied' });
+  });
+  await nbaMain(args);
+  assert.equal(ingested.length, 0);
+  await nbaMain([...args, '--push-foundry-timeseries']);
+  assert.equal(ingested.length, 12);
+  assert.ok(ingested.every((body) => body.sync === 'market-mid-price' && body.datasource === 'MarketSource'));
+});
+
+test('NBA cross-market projector bounds relations by month, preserves missing books and enforces knownAt PIT checks', async () => {
   const nowMs = 1_798_000_000_000;
   const dir = makeSampleSnapshotDir(nowMs, { missingBookOnDet: true });
   try {
@@ -226,7 +264,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.ok(
       builtA.timeSeriesPoints.length > 0
       && builtA.timeSeriesPoints.every((pt) => pt.sync === 'market-mid-price' && pt.datasource === 'MarketSource'),
-      'Real market-mid-price time series must be preserved on Ontology while simulated shadow equity/mandate series stay in shadowTimeSeriesPoints',
+      'Market points must be available for opt-in ingestion independently of shadow equity/mandate series',
     );
     assert.equal(builtA.shadowTimeSeriesPoints.length, 2);
 
@@ -282,7 +320,10 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     );
     assert.equal(scanLookaheadBlocked.scannedMarketCount, 0, 'knownAt > asOf must be excluded from historical scans');
 
-    // Verify pushToLiveFoundry calls submit_stream_batch, ingest_time_series, RelateV3DomainRecords, and function readback
+    // Make the two exclusion rules independent. Only the original OKC signal should be sent.
+    const opportunities = new Map(builtA.orderedBatches).get('OpportunitySource');
+    opportunities[1].properties.isBenchmark = false;
+    opportunities[2].properties.riskState = 'rule_basis_exposed';
     const calls = [];
     const fakeFetch = async (url, init) => {
       const body = JSON.parse(init.body);
@@ -313,10 +354,25 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       fetchImpl: fakeFetch,
       etlDir,
     });
-    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
-    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
-    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
-    assert.ok(tsCalls.every((c) => c.body.datasource === 'MarketSource'));
+    assert.equal(pushed.timeSeriesIngested, 0);
+    assert.ok(!calls.some((c) => c.url.endsWith('/ingest_time_series')));
+    const submitted = new Map(calls.filter((c) => c.url.endsWith('/submit_stream_batch'))
+      .map(({ body }) => [body.source, body.rows]));
+    assert.deepEqual(submitted.get('OpportunitySource'), [opportunities[0]]);
+    assert.deepEqual(submitted.get('OpportunityLegSource').map((r) => r.properties.opportunityRef),
+      [opportunities[0].key, opportunities[0].key]);
+    assert.equal(opportunities.length, 4, 'filtering live submissions must not mutate the research projection');
+    const actions = calls.filter((c) => c.body.action === 'RelateV3DomainRecords').map((c) => c.body.input);
+    const expected = {
+      Underlying: 'Market', SettlementUnit: 'Market', Instrument: 'Market', Market: 'Market', MarketRegime: 'Market',
+      Opportunity: 'Opportunity', OpportunityLeg: 'Opportunity', PlaybookProgram: 'Strategy',
+    };
+    assert.equal(actions.length, Object.keys(expected).length);
+    for (const [type, domain] of Object.entries(expected)) {
+      const input = actions.find((a) => a.objectTypes?.[0] === type);
+      assert.deepEqual(input, { domain, objectTypes: [type], objectIds: submitted.get(`${type}Source`).map((r) => r.key) });
+      assert.ok(input.objectIds.length > 0 && input.objectIds.length <= 32);
+    }
     assert.ok(pushed.shadowEtlReceipt?.ok);
     assert.equal(pushed.shadowEtlReceipt.timeSeriesPointCount, 2);
     const streamSourcesPushed = calls
@@ -327,6 +383,11 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.equal(streamSourcesPushed.includes('TradingMandateSource'), false);
     assert.equal(streamSourcesPushed.includes('ExecutionTelemetrySource'), false);
     assert.equal(pushed.liveEngineScan.actionableCount, 1);
+
+    calls.length = 0;
+    opportunities[0].properties.riskState = 'rejected';
+    await pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built: builtA, fetchImpl: fakeFetch });
+    assert.ok(!calls.some(({ body }) => body.source?.startsWith('Opportunity') || body.input?.domain === 'Opportunity'));
 
     // Fail-closed: attempting to sneak simulated shadow batches into orderedBatches must throw before any HTTP request
     await assert.rejects(

@@ -15,7 +15,7 @@ const CONTRACTS_DIR = join(REPO_ROOT, 'contracts');
 const PIPELINE_DIR = join(REPO_ROOT, 'research-pipeline');
 const ARCHITECTURE_MD = join(REPO_ROOT, 'ARCHITECTURE.md');
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const EXPECTED_PARITY_SPEC_SHA256 = '85064ca4eb9854e17fead1ff3be4df60de17e1c6cd55dd002963c6dd0416bc7b';
+const EXPECTED_PARITY_SPEC_SHA256 = '878bf3bf004f238676972a8a1cf7bde28ea2bb3ab38aebf59b57e08f047e048c';
 const EXPECTED_LAYER1_GZ_SHA256 = '2c1f4fe6240af9b12e3dffc7360a48a8dc5dd688aba2f14746939eaf00086660';
 
 function walkFiles(dir) {
@@ -2162,7 +2162,7 @@ test('contracts/strategy_b_v2_rust_parity_spec.json matches frozen SHA-256, 10 g
   assert.deepEqual(gzFiles, [], 'heavy binary fixtures/datasets must never be committed');
 });
 
-test('zero secrets, private keys, tokens, DSNs, or public IPv4 addresses in contracts/, research-pipeline/, and ARCHITECTURE.md', () => {
+test('zero secrets, private keys, tokens, DSNs, public IPv4 addresses or personal paths in contracts/ and research-pipeline/', () => {
   const filesToScan = [
     ARCHITECTURE_MD,
     ...walkFiles(CONTRACTS_DIR),
@@ -2192,7 +2192,7 @@ test('zero secrets, private keys, tokens, DSNs, or public IPv4 addresses in cont
       assert.equal(isPublicIpv4(ip), false, `public IPv4 address "${ip}" found in ${rel}`);
     }
 
-    if (rel.startsWith('research-pipeline/')) {
+    if (rel.startsWith('research-pipeline/') || rel.startsWith('contracts/')) {
       assert.doesNotMatch(content, /\/Users\/[A-Za-z0-9._-]+\//, `hardcoded macOS user path found in ${rel}`);
     }
   }

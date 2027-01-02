@@ -2,7 +2,7 @@
   "schema_version": "monday.strategy_b_v2_rust_parity_spec.v1.1",
   "strategy_version_id": "sv:strategy-b-gbdt-v2",
   "model_id": "strategy_b_gbdt_v2",
-  "model_path": "/Users/proerror/Documents/monday-research/rsi-pipeline/runs/rsi-r8-hardened-wick-20261208/extracted/out/model_v2/strategy_b_gbdt_v2.json",
+  "model_path": "research-pipeline/runs/rsi-r8-hardened-wick-20261208/extracted/out/model_v2/strategy_b_gbdt_v2.json",
   "model_sha256": "409dbab56900f6d5d5ff0d982baedb0107f7ce83a64da2bc2a9b85aa91cd01da",
   "target_venue": {
     "exchange": "bybit",
@@ -111,7 +111,7 @@
     "data_domain": "1m OHLCV + turnover (quote volume) ring buffer of 1445 closed 1m bars across all 36 symbols + UTC timestamp + depth_bps=200.0",
     "cadence": "1m bar close (strictly causal <= t-1)",
     "nan_policy": "cast to float32 then np.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0); do not emit features until min(bar_len across 36 symbols) >= 1445",
-    "reference_implementation": "/Users/proerror/Documents/monday-research/rsi-pipeline/paper_engine/strategy_b_paper_runner.py#L218-L302"
+    "reference_implementation": "research-pipeline/paper_engine/strategy_b_paper_runner.py#L218-L302"
   },
   "model_contract": {
     "format": "Three LightGBM text boosters stored in JSON (lgbm_clf_std_model, lgbm_clf_et_model, lgbm_reg_huber_model)",
@@ -857,7 +857,7 @@
     }
   ],
   "layer1_golden_fixtures": {
-    "path": "/Users/proerror/Documents/monday-research/rsi-pipeline/paper_engine/strategy_b_v2_layer1_golden_fixtures.json.gz",
+    "path": "research-pipeline/paper_engine/strategy_b_v2_layer1_golden_fixtures.json.gz",
     "gz_sha256": "2c1f4fe6240af9b12e3dffc7360a48a8dc5dd688aba2f14746939eaf00086660",
     "raw_sha256": "fc11a749884613b37462f3c756e85f5c5b75eb2947e872e9d1e9cff4393ab59f",
     "scenarios": [

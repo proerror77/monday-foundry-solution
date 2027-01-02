@@ -8,7 +8,7 @@
 //      append-only Research ETL (`evidence/local/shadow-etl/`).
 //   2. Objective Market Graph + Bounded Control-Plane Liveness (`--sink=control-plane-v3`):
 //      Objective market/event observations (`Underlying`, `Instrument`, `Market`, `MarketRegime`,
-//      `Opportunity`, `OpportunityLeg`, `market-mid-price` TimeSeries) and bounded O(1) control-plane
+//      `Opportunity`, `OpportunityLeg`, opt-in quotes and `market-mid-price` TimeSeries) and bounded O(1) control-plane
 //      state (`PlaybookProgram`, non-monetary shadow `Portfolio` grouping container with `navUsd` stripped,
 //      `TradingMandate` with `marginAccountRefs: []`, and `:latest`-keyed `ExecutionReceipt` /
 //      `ExecutionTelemetry` summaries) may sync to MondayV3 for watchdog/dashboard observability
@@ -62,6 +62,21 @@ const MONETARY_TS_FORBIDDEN_SET = new Set(SIMULATED_MONETARY_TIMESERIES_SYNCS);
 const ALL_SHADOW_FORBIDDEN_SET = new Set(SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES);
 const HOURLY_BUCKET_SUFFIX_RE = /:\d{4}-\d{2}-\d{2}T\d{2}$/;
 const DIGEST_BOUNDED_RECEIPT_TELEMETRY_RE = /^(src:(?:receipt|telemetry):.+):[a-f0-9]{12,64}$/i;
+
+// Only source types with outgoing MondayV3 bindings accept a key-scoped relate.
+// Keep the standalone shadow runners independent of the Foundry engine package.
+const RELATION_DOMAINS = new Map([
+  ['UnderlyingSource', 'Market'],
+  ['SettlementUnitSource', 'Market'],
+  ['TransferCorridorSource', 'Market'],
+  ['InstrumentSource', 'Market'],
+  ['MarketSource', 'Market'],
+  ['MarketRegimeSource', 'Market'],
+  ['OpportunitySource', 'Opportunity'],
+  ['OpportunityLegSource', 'Opportunity'],
+  ['PlaybookProgramSource', 'Strategy'],
+  ['TradingMandateSource', 'Strategy'],
+]);
 
 function sha256Json(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -157,7 +172,7 @@ export function partitionShadowBatchesByStorageBoundary(built) {
  * - Collapses hourly `ExecutionReceiptSource` / `ExecutionTelemetrySource` keys into bounded O(1) `:latest`
  *   keys and updates `TradingMandate.lastReceiptRef` / `lastTelemetryRef` to match.
  */
-export function buildSanitizedControlPlaneV3Batches(built) {
+export function buildSanitizedControlPlaneV3Batches(built, { pushFoundryMarketQuotes = false } = {}) {
   const combined = collectCombinedBatches(built);
   const controlPlaneBatches = [];
   const strippedLedgerSources = [];
@@ -166,6 +181,14 @@ export function buildSanitizedControlPlaneV3Batches(built) {
   for (const [source, rows] of combined) {
     if (LEDGER_FORBIDDEN_SET.has(source)) {
       strippedLedgerSources.push({ source, count: rows.length });
+      continue;
+    }
+
+    if (source === 'MarketRegimeSource' && !pushFoundryMarketQuotes) {
+      controlPlaneBatches.push([source, rows.map((row) => {
+        const { bidPrice, askPrice, midPrice, spreadBps, pricingSurface, ...properties } = row.properties;
+        return { ...row, properties };
+      })]);
       continue;
     }
 
@@ -367,6 +390,51 @@ async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch)
   return payload;
 }
 
+// The handler allows 32 unique sources and 256 targets per action. A single
+// shadow mandate can reference dozens of markets, so bound both dimensions.
+function* relationKeyChunks(rows) {
+  const seen = new Set();
+  let keys = [];
+  let targets = 0;
+  for (const { key, properties } of rows) {
+    if (typeof key !== 'string' || !key.trim() || seen.has(key)) continue;
+    seen.add(key);
+    let count = 0;
+    for (const [name, value] of Object.entries(properties ?? {})) {
+      if (name.endsWith('Ref') && typeof value === 'string') count += 1;
+      if (name.endsWith('Refs') && Array.isArray(value)) count += value.length;
+    }
+    if (keys.length && (keys.length === 32 || targets + count > 256)) {
+      yield keys;
+      keys = [];
+      targets = 0;
+    }
+    keys.push(key);
+    targets += count;
+  }
+  if (keys.length) yield keys;
+}
+
+export async function relateSubmittedBatches({ batches, foundryUrl, token, org, ontology, stream, fetchImpl }) {
+  const relateSummary = {};
+  for (const [source, rows] of batches) {
+    const domain = RELATION_DOMAINS.get(source);
+    if (!domain) continue;
+    const type = source.slice(0, -'Source'.length);
+    for (const objectIds of relationKeyChunks(rows)) {
+      const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
+        action: 'RelateV3DomainRecords',
+        input: { domain, objectTypes: [type], objectIds },
+        requestId: `${stream}-relate-${type}-${randomUUID()}`,
+        organization: org,
+        ...(ontology ? { ontology } : {}),
+      }, fetchImpl);
+      relateSummary[domain] = out?.status || out?.outcome || 'ok';
+    }
+  }
+  return relateSummary;
+}
+
 /**
  * Push sanitized O(1) control-plane & objective market-graph batches to Live MondayV3 while
  * guaranteeing all simulated virtual accounts/balances/fills/equity series stay strictly in
@@ -382,8 +450,10 @@ export async function pushSanitizedControlPlaneToV3({
   org = 'monday',
   ontology = 'MondayV3',
   fetchImpl = fetch,
+  pushFoundryTimeSeries = false,
+  pushFoundryMarketQuotes = false,
 }) {
-  const sanitized = buildSanitizedControlPlaneV3Batches(built);
+  const sanitized = buildSanitizedControlPlaneV3Batches(built, { pushFoundryMarketQuotes });
   assertControlPlaneV3Sanitized(sanitized, { stream });
 
   const etlReceipt = writeShadowResearchEtlSnapshot(built, { stream, etlDir, host });
@@ -429,6 +499,7 @@ export async function pushSanitizedControlPlaneToV3({
 
   let timeSeriesIngested = 0;
   for (const pt of sanitized.marketTimeSeriesPoints) {
+    if (pt.sync === 'market-mid-price' && !pushFoundryTimeSeries) continue;
     if (!Number.isFinite(pt.value)) continue;
     await defaultFoundryPost(foundryUrl, token, '/ontology/services/ingest_time_series', {
       sync: pt.sync,
@@ -441,23 +512,9 @@ export async function pushSanitizedControlPlaneToV3({
     timeSeriesIngested += 1;
   }
 
-  const presentSources = new Set(sanitized.controlPlaneBatches.map(([src]) => src));
-  const domainsToRelate = [];
-  if (presentSources.has('MarketSource') || presentSources.has('MarketRegimeSource')) domainsToRelate.push('Market');
-  if (presentSources.has('OpportunitySource')) domainsToRelate.push('Opportunity');
-  if (presentSources.has('TradingMandateSource') || presentSources.has('PlaybookProgramSource')) domainsToRelate.push('Strategy');
-
-  const relateSummary = {};
-  for (const dom of domainsToRelate) {
-    const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
-      action: 'RelateV3DomainRecords',
-      input: { domain: dom },
-      requestId: `${stream}-cp-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
-      organization: org,
-      ...(ontology ? { ontology } : {}),
-    }, fetchImpl);
-    relateSummary[dom] = out?.status || out?.outcome || 'ok';
-  }
+  const relateSummary = await relateSubmittedBatches({
+    batches: sanitized.controlPlaneBatches, foundryUrl, token, org, ontology, stream, fetchImpl,
+  });
 
   return {
     ok: true,
