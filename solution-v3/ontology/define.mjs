@@ -164,6 +164,13 @@ export const history = (to, description, link, extra = {}) => {
   };
 };
 
+// Preserve array-valued source keys without turning their members into graph edges.
+export const historyRefs = (to, description, link, extra = {}) => ({
+  ...history(to, description, link, extra),
+  schema: list(key),
+  relation: { to, history: true, many: true, link },
+});
+
 export const lifecycle = (description, states, extra = {}) => ({
   description,
   schema: oneOf(...states),

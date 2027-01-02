@@ -6,7 +6,7 @@ import {
   decisionRecordInterface,
 } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import {
-  count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
+  count, domain, entity, field, flag, history, historyRefs, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
 import { replayStudyProperties, researchRun } from '../cex-replay.mjs';
@@ -368,11 +368,11 @@ export const researchDomain = domain(
     entity('FactorVersion', '不可变因子版本', '绑定严格分离的可执行表达式/变换参数/周期映射、PIT 样本切分与源码/参数/特征矩阵引用摘要的不可变因子实现版本（矩阵与模型仅存引用与 SHA-256 摘要，支持跨模型共享消费与正反向血缘追溯）', {
       id: 'factorVersionId',
       factorRef: { ...history('Factor', '归属的稳定因子逻辑资产主键（仅保留 history 标量主键，不建随时间无限扇出的反向 versions 关系边；最新版本指针由 FactorLatestVersion 有界维护）', 'FactorVersionFactor', ui('所属因子资产', '关联锚点')), required: true },
-      splitRef: reqRef('ValidationSplit', 'factorVersions', '登记验证绑定的非机密 train/inner_dev 样本切分', 'FactorVersionSplit', ui('绑定样本切分', '关联关系')),
-      studyRef: ref('Study', 'factorVersions', '孵化该因子版本的投研课题', 'FactorVersionStudy', ui('来源投研课题', '关联关系')),
-      evaluationReportRefs: refs('EvaluationReport', 'evaluatedFactorVersions', '关联的独立 pre_all_costs 评估报告列表', 'FactorVersionEvaluations', ui('独立评估报告', '关联关系')),
-      failureDirectiveRef: ref('LearningDirective', 'falsifiedFactorVersions', '证伪失败留痕关联的历史教训指令', 'FactorVersionFailureDirective', ui('证伪教训指令', '关联关系')),
-      consumedByProgramRefs: refs('PlaybookProgram', 'consumedFactorVersions', '消费该因子版本的策略剧本程序列表', 'FactorVersionPrograms', ui('消费策略剧本', '关联关系')),
+      splitRef: { ...history('ValidationSplit', '登记验证绑定的非机密 train/inner_dev 样本切分', 'FactorVersionSplit', ui('绑定样本切分', '关联锚点')), required: true },
+      studyRef: history('Study', '孵化该因子版本的投研课题', 'FactorVersionStudy', ui('来源投研课题', '关联锚点')),
+      evaluationReportRefs: historyRefs('EvaluationReport', '关联的独立 pre_all_costs 评估报告列表', 'FactorVersionEvaluations', ui('独立评估报告', '关联锚点')),
+      failureDirectiveRef: history('LearningDirective', '证伪失败留痕关联的历史教训指令', 'FactorVersionFailureDirective', ui('证伪教训指令', '关联锚点')),
+      consumedByProgramRefs: historyRefs('PlaybookProgram', '消费该因子版本的策略剧本程序列表', 'FactorVersionPrograms', ui('消费策略剧本', '关联锚点')),
       version: field('不可变版本号或标签（如 1.0.0）', shortText, true, ui('版本标签', '版本与不可变摘要', { prominent: true })),
       immutabilityDigest: valueField('规范化不可变内容载荷的确定性 SHA-256 摘要（防篡改与跨 ID 去重锚点）', 'Sha256Digest', true, ui('不可变内容 SHA-256', '版本与不可变摘要', { prominent: true })),
       lifecycleState: field('因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容；无独立盲测放行凭证时仅可处于 pending_independent_review 或 falsified_retained）', oneOf(

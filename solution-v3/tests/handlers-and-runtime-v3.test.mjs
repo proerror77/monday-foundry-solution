@@ -275,8 +275,8 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       objects: api,
       async edit(resultRef, fn) {
         assert.ok(resultRef && typeof resultRef.type === 'string' && typeof resultRef.id === 'string');
-        await fn(api);
-        return resultRef;
+        // As in engine Actions, a locked write can replace the staged reference.
+        return (await fn(api)) ?? resultRef;
       },
     }),
     records,
@@ -750,7 +750,7 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
       executionRules: { legFailurePolicy: 'passive_flatten' },
       codeDigest: SHA_A,
     },
-    'Market:src:mkt:1': { marketId: 'src:mkt:1', venueRef: 'src:venue:bybit' },
+    'Market:src:mkt:1': { marketId: 'src:mkt:1', venueRef: 'src:venue:bybit', lastRegimeRef: 'src:reg:1' },
     'MarketRegime:src:reg:1': { regimeId: 'src:reg:1', marketRef: 'src:mkt:1', regimeState: 'normal' },
     'PositionGroup:src:grp:1': { groupId: 'src:grp:1', state: 'BalancedActive' },
     'TradingMandate:gov:m:1': {
@@ -771,7 +771,6 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
     },
   };
   const baseLinks = {
-    'Market:src:mkt:1:regimes': [{ type: 'MarketRegime', id: 'src:reg:1' }],
     'TradingMandate:gov:m:1:positionGroups': [{ type: 'PositionGroup', id: 'src:grp:1' }],
   };
 
@@ -800,7 +799,24 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
 
   // 5. Toxic flow MarketRegime on target market cascades to block Mandate approval
   const gToxic = mockGraph({ ...baseRecords, 'MarketRegime:src:reg:1': { regimeId: 'src:reg:1', marketRef: 'src:mkt:1', regimeState: 'toxic_flow_spike' } }, baseLinks);
+  const query = gToxic.objects.query;
+  gToxic.objects.query = q => {
+    assert.notEqual(q.type, 'MarketRegime', 'standing pointer must be a single read');
+    return query(q);
+  };
+  assert.equal((await queries.InspectMandateReadiness(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gToxic.context(),
+  )).toxicOrBlockedRegimeCount, 1);
   assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gToxic.context('risk-officer')), false);
+
+  // A visible older normal row cannot stand in for a hidden or dangling current pointer.
+  const gMissing = mockGraph({
+    ...baseRecords,
+    'Market:src:mkt:1': { ...baseRecords['Market:src:mkt:1'], lastRegimeRef: 'src:reg:unavailable' },
+  }, baseLinks);
+  const mandate = { type: 'TradingMandate', id: 'gov:m:1' };
+  assert.equal((await queries.InspectMandateReadiness({ mandate }, gMissing.context())).toxicOrBlockedRegimeCount, 1);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate }, gMissing.context('risk-officer')), false);
 
   // 6. Downstream LegImbalanced PositionGroup cascades to block Mandate approval
   const gLeg = mockGraph({ ...baseRecords, 'PositionGroup:src:grp:1': { groupId: 'src:grp:1', state: 'LegImbalanced' } }, baseLinks);
@@ -863,16 +879,17 @@ test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV co
         state: 'AwaitingApproval',
       },
     },
-    {
-      'Market:src:mkt:1:regimes': [
-        { type: 'MarketRegime', id: 'src:reg:old-toxic' },
-        { type: 'MarketRegime', id: 'src:reg:new-normal' },
-      ],
-    },
   );
+  const query = gRecovered.objects.query;
+  const regimeReads = [];
+  gRecovered.objects.query = q => {
+    if (q.type === 'MarketRegime') regimeReads.push(q.where);
+    return query(q);
+  };
   assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gRecovered.context('risk-officer')), true);
   const readinessRecovered = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, { objects: gRecovered.objects });
   assert.equal(readinessRecovered.toxicOrBlockedRegimeCount, 0);
+  assert.deepEqual(regimeReads, [{ marketRef: 'src:mkt:1' }, { marketRef: 'src:mkt:1' }]);
 
   // 2. Paused TransferCorridor blocks cross_arb_carry approval and surfaces in CompileMandateToRustBundle
   const gCorridor = mockGraph(
@@ -966,6 +983,36 @@ test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV co
   const dot = (a, b) => a.reduce((acc, x, i) => acc + x * b[i], 0);
   assert.ok(Math.abs(dot(v1, v1) - 1) < 1e-4, 'embedTextLocal must produce unit vector');
   assert.ok(dot(v1, v2) > dot(v1, v3), `Related Chinese/English text should score higher: ${dot(v1, v2)} vs ${dot(v1, v3)}`);
+});
+
+test('Prediction scans and triage query history only by the selected market keys', async () => {
+  const asOf = '2026-12-17T16:30:00.000Z';
+  const opportunity = { type: 'Opportunity', id: 'o' };
+  const g = mockGraph({
+    'Instrument:i': { instrumentId: 'i', productKind: 'prediction_outcome', underlyingRef: 'u' },
+    'Underlying:u': { underlyingId: 'u' },
+    'ExecutionVenue:v': { venueCode: 'polymarket', status: 'active' },
+    'Market:m': { marketId: 'm', venueRef: 'v', instrumentRef: 'i', status: 'trading', lastRegimeRef: 'future' },
+    'Market:other': { marketId: 'other', instrumentRef: 'unrelated' },
+    'MarketRegime:r': { marketRef: 'm', eventAt: asOf, knownAt: asOf, regimeState: 'normal' },
+    'MarketRegime:future': { marketRef: 'm', eventAt: '2026-12-18T00:00:00Z', regimeState: 'toxic_flow_spike' },
+    'Opportunity:o': { opportunityId: 'o', paradigm: 'prediction_parity', legCount: 1, riskState: 'bounded' },
+    'OpportunityLeg:l': { opportunityRef: 'o', marketRef: 'm' },
+  }, { 'Opportunity:o:legs': [{ type: 'OpportunityLeg', id: 'l' }] });
+  const query = g.objects.query;
+  const filters = [];
+  g.objects.query = q => {
+    if (q.type === 'MarketRegime') filters.push(q.filter);
+    return query(q);
+  };
+  for (const name of [
+    'ScanCrossVenuePredictionOpportunities', 'ScanCombinatorialPredictionOpportunities',
+    'InspectPredictionResearchDirectives', 'EvaluateSportsInPlayReversal', 'ValidatePredictionOpportunityTriage',
+  ]) {
+    const args = name === 'ValidatePredictionOpportunityTriage' ? { asOf, opportunity } : { asOf };
+    await queries[name](args, { objects: g.objects });
+    assert.deepEqual(filters.splice(0), [{ op: 'in', property: 'marketRef', values: ['m'] }], name);
+  }
 });
 
 test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1000x/k meme multipliers, fees, entry basis & collision guard', async () => {
@@ -1111,12 +1158,22 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
     },
   });
 
+  const query = g.objects.query;
+  const filters = [];
+  g.objects.query = q => {
+    if (q.type === 'MarketRegime') filters.push(q.filter);
+    return query(q);
+  };
   const res = await queries.ScanCrossVenueFundingOpportunities(
     { asOf: nowIso, holdingHours: 24, feeMode: 'taker', minNetEdge24hBps: 0, extraSlippageBps: 2 },
     { objects: g.objects },
   );
   assert.equal(res.executable, false);
   assert.equal(res.scannedMarketCount, 5);
+  assert.equal(filters.length, 1);
+  assert.deepEqual(filters[0], {
+    op: 'in', property: 'marketRef', values: [...g.records.keys()].filter(k => k.startsWith('Market:')).map(k => k.slice(7)),
+  });
   assert.ok(res.opportunities.every((o) => o.underlyingSymbol !== 'FAKE'), 'Price ratio > 1.25x collision must be rejected');
   assert.equal(res.opportunities.length, 2, 'Two positive 24h net PEPE pairs (Long BN/Short HL and Long OKX/Short HL)');
 
@@ -1157,6 +1214,7 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
   const baseRecords = Object.fromEntries([...g.records.entries()].map(([k, v]) => [k, v.properties ?? v]));
   const gPitAndMissing = mockGraph({
     ...baseRecords,
+    'Market:src:mkt:hl:kpepe': { ...baseRecords['Market:src:mkt:hl:kpepe'], lastRegimeRef: 'src:reg:hl:kpepe:nextday' },
     'MarketRegime:src:reg:hl:kpepe:nextday': {
       regimeId: 'src:reg:hl:kpepe:nextday',
       marketRef: 'src:mkt:hl:kpepe',
@@ -1572,14 +1630,130 @@ test('3.4.1: RelateV3DomainRecords scopes lock anchor and queried objectTypes wh
   assert.deepEqual(seenAnchors, [
     { type: 'OperationalReview', id: 'relate:Operations:VenueApiChangeNotice,VenueApiSurface' },
   ]);
-  assert.ok(queriedTypes.length > 0);
-  assert.ok(
-    queriedTypes.every((t) => t === 'VenueApiSurface' || t === 'VenueApiChangeNotice'),
-    `Expected only VenueApi* queries, got ${JSON.stringify(queriedTypes)}`,
-  );
+  assert.deepEqual(queriedTypes, ['VenueApiSurface', 'VenueApiChangeNotice']);
 });
 
-test('RelateV3DomainRecords repairs 32 selected Markets across all four bindings without a set query', async (t) => {
+test('CanRelateV3DomainRecords checks every requested type against the live group and grants', async () => {
+  const criteria = model.action('RelateV3DomainRecords').submissionCriteria;
+  assert.equal(criteria.length, 1);
+  assert.equal(criteria[0].function, 'CanRelateV3DomainRecords');
+  assert.deepEqual(criteria[0].arguments, { domain: { parameter: 'domain' }, objectTypes: { parameter: 'objectTypes' } });
+  const can = (input, allowed) => guards.CanRelateV3DomainRecords(input, {
+    principal: { role: 'operator' }, objects: { model, access: {
+      allows: ({ ontology, permission, resource }) => ontology === 'MondayV3' && permission === 'view_objects'
+        && allowed.some(type => resource === 'MondayV3/object/' + type),
+    } },
+  });
+  assert.equal(await can({ domain: 'Operations' }, ['VenueApiSurface']), false);
+  assert.equal(await can({ domain: 'Operations' }, ['VenueApiSurface', 'VenueApiChangeNotice']), true);
+  assert.equal(await can({ domain: 'Operations', objectTypes: ['VenueApiSurface'] }, ['VenueApiSurface']), true);
+  assert.equal(await can({ domain: 'Operations', objectTypes: ['Study'] }, ['Study']), false);
+  assert.equal(await can({ domain: 'Market', objectTypes: ['MarketRegime'] }, ['MarketRegime']), false);
+  assert.equal(await can({ domain: 'Market', objectTypes: ['MarketRegime'] }, ['MarketRegime', 'Market']), true);
+  assert.equal(await can({ domain: 'Research', objectTypes: ['ResearchRun'] }, ['ResearchRun']), false);
+  assert.equal(await guards.CanRelateV3DomainRecords({ domain: 'Operations' }, { principal: { role: 'operator' } }), false);
+});
+
+test('Bulk relation repair scans each type once and unlinks cleared singleton keys only when visible', async () => {
+  for (const [domain, type] of [['Risk', 'OperationalReview'], ['Strategy', 'TradingMandate']]) {
+    for (const value of [null, undefined]) {
+      const g = mockGraph({ [type + ':r']: { programRef: value }, 'PlaybookProgram:old': {} },
+        { [type + ':r:program']: [{ type: 'PlaybookProgram', id: 'old' }] });
+      const query = g.objects.query;
+      const queries = [];
+      g.objects.query = q => { queries.push(q.type); return query(q); };
+      const input = { domain, objectTypes: [type] };
+      const result = JSON.parse((await edits.RelateV3DomainRecords(input, g.context())).id);
+      assert.deepEqual(queries, [type]);
+      assert.deepEqual(result, { domain, linked: 0, unlinked: 1, missingTargetsCount: 0, missingTargetsSample: [] });
+      assert.deepEqual(g.removedLinks.map(edge => edge.to.id), ['old']);
+      assert.equal(JSON.parse((await edits.RelateV3DomainRecords(input, g.context())).id).unlinked, 0);
+    }
+  }
+  const selection = { domain: 'Market', objectTypes: ['Market'], objectIds: ['m'], relationNames: ['baseUnit'] };
+  const g = mockGraph({ 'Market:m': { baseUnitRef: null }, 'SettlementUnit:u': {} },
+    { 'Market:m:baseUnit': [{ type: 'SettlementUnit', id: 'u' }] });
+  await edits.RelateV3DomainRecords({ ...selection, additionsOnly: true }, g.context());
+  g.objects.access = { cell: () => false };
+  const hidden = JSON.parse((await edits.RelateV3DomainRecords(selection, g.context())).id);
+  assert.equal(hidden.missingTargetsCount, 1);
+  assert.deepEqual(g.removedLinks, []);
+  delete g.objects.access;
+  assert.equal(JSON.parse((await edits.RelateV3DomainRecords(selection, g.context())).id).unlinked, 1);
+});
+
+test('Bulk relation diagnostics preserve usable edges, redact missing and denied keys and propagate unexpected errors', async () => {
+  const g = mockGraph({
+    'Market:m': { venueRef: 'valid', instrumentRef: 'missing', baseUnitRef: 'denied' },
+    'ExecutionVenue:valid': {}, 'Instrument:old': {},
+  }, { 'Market:m:instrument': [{ type: 'Instrument', id: 'old' }] });
+  const read = g.objects.read;
+  g.objects.read = ref => {
+    if (ref.id === 'denied') throw Object.assign(new Error('hidden'), { code: 'FORBIDDEN' });
+    return read(ref);
+  };
+  const input = { domain: 'Market', objectTypes: ['Market'] };
+  const receipt = await edits.RelateV3DomainRecords(input, g.context());
+  assert.ok(receipt.id.length <= 200);
+  assert.deepEqual(JSON.parse(receipt.id), {
+    domain: 'Market', linked: 1, unlinked: 0, missingTargetsCount: 2,
+    missingTargetsSample: ['MarketInstrument', 'MarketBaseSettlementUnit'],
+  });
+  assert.deepEqual(g.removedLinks, []);
+  g.objects.read = () => { throw new Error('transport failure'); };
+  await assert.rejects(edits.RelateV3DomainRecords(input, g.context()), /transport failure/);
+});
+
+test('Regime key batches maintain one current pointer through ties, late arrivals and replay', async () => {
+  const point = (id, eventAt) => ({ regimeId: id, marketRef: 'm', eventAt });
+  const g = mockGraph({
+    'Market:m': { marketId: 'm' },
+    'MarketRegime:r1': point('r1', '2026-12-10T00:00:00Z'),
+    'MarketRegime:r2': point('r2', '2026-12-11T00:00:00Z'),
+    'MarketRegime:r3': point('r3', '2026-12-11T00:00:00Z'),
+    'Opportunity:o': { programRef: 'p', mandateRef: 't' },
+  });
+  g.objects.query = () => assert.fail('submitted keys must not scan a set');
+  const relate = async objectIds => JSON.parse((await edits.RelateV3DomainRecords({
+    domain: 'Market', objectTypes: ['MarketRegime'], objectIds,
+  }, g.context())).id);
+  assert.equal((await relate(['r1'])).linked, 1);
+  assert.equal((await relate(['r3', 'r2'])).unlinked, 1);
+  assert.equal((await relate(['r1'])).linked, 0);
+  assert.equal((await relate(['r3'])).linked, 0);
+  assert.equal(g.records.get('Market:m').properties.lastRegimeRef, 'r3');
+  assert.deepEqual(g.links.get('Market:m:lastRegime'), [{ ref: { type: 'MarketRegime', id: 'r3' } }]);
+  const opportunity = await edits.RelateV3DomainRecords({
+    domain: 'Opportunity', objectTypes: ['Opportunity'], objectIds: ['o'],
+  }, g.context());
+  assert.equal(JSON.parse(opportunity.id).linked, 0);
+  assert.deepEqual(g.createdLinks.map(e => e.type), ['MarketLastRegime', 'MarketLastRegime']);
+});
+
+test('Relation repair preserves hidden current regimes and preflights all additions before updating pointers', async () => {
+  const input = { domain: 'Market', objectTypes: ['MarketRegime'] };
+  const g = mockGraph({
+    'Market:m': { lastRegimeRef: 'hidden' },
+    'MarketRegime:old': { marketRef: 'm', eventAt: '2026-12-10T00:00:00Z' },
+  });
+  const result = JSON.parse((await edits.RelateV3DomainRecords(input, g.context())).id);
+  assert.equal(result.missingTargetsCount, 1);
+  assert.equal(g.records.get('Market:m').lastRegimeRef, 'hidden');
+  assert.deepEqual(g.createdLinks, []);
+  const conflict = mockGraph({
+    'Market:first': {}, 'Market:second': { lastRegimeRef: 'prior' },
+    'MarketRegime:a': { marketRef: 'first', eventAt: '2026-12-10T00:00:00Z' },
+    'MarketRegime:b': { marketRef: 'second', eventAt: '2026-12-10T00:00:00Z' },
+    'MarketRegime:prior': { marketRef: 'second', eventAt: '2026-12-09T00:00:00Z' },
+  });
+  await assert.rejects(edits.RelateV3DomainRecords({
+    ...input, objectIds: ['a', 'b'], additionsOnly: true,
+  }, conflict.context()), /Conflicting single-valued relation/);
+  assert.deepEqual(conflict.records.get('Market:first'), {});
+  assert.deepEqual(conflict.createdLinks, []);
+});
+
+test('RelateV3DomainRecords repairs 32 selected Markets across all five bindings without a set query', async (t) => {
   // The same 948 rows include 32 outdated instrument links. All other bindings already agree.
   const records = {};
   const links = {};
@@ -1617,15 +1791,18 @@ test('RelateV3DomainRecords repairs 32 selected Markets across all four bindings
     }
     const input = { domain: 'Market', objectTypes: ['Market'], ...selection };
     const receipt = await edits.RelateV3DomainRecords(input, g.context());
-    assert.deepEqual(receipt, { type: 'OperationalReview', id: 'relate:Market:Market' });
+    assert.equal(receipt.type, 'OperationalReview');
+    assert.deepEqual(JSON.parse(receipt.id), {
+      domain: 'Market', linked: 32, unlinked: 32, missingTargetsCount: 0, missingTargetsSample: [],
+    });
     t.diagnostic(JSON.stringify({ mode: selection ? 'keys' : 'type', ...calls,
       link: g.createdLinks.length, unlink: g.removedLinks.length }));
     return { g, calls, input };
   }
   const sweep = await run();
   const batch = await run({ objectIds: [...objectIds].reverse() });
-  assert.deepEqual(sweep.calls, { query: 40, read: 32, follow: 3792 });
-  assert.deepEqual(batch.calls, { query: 0, read: 64, follow: 128 });
+  assert.deepEqual(sweep.calls, { query: 10, read: 32, follow: 4740 });
+  assert.deepEqual(batch.calls, { query: 0, read: 64, follow: 160 });
   assert.equal(batch.g.createdLinks.length, 32);
   assert.equal(batch.g.removedLinks.length, 32);
   assert.deepEqual(batch.g.createdLinks, sweep.g.createdLinks);
@@ -1658,7 +1835,7 @@ test('RelateV3DomainRecords only fills named bindings and leaves unrelated stale
     const selection = narrow ? { ...input, relationNames: ['venue'], additionsOnly: true } : input;
     await edits.RelateV3DomainRecords(selection, g.context());
     t.diagnostic(JSON.stringify({ narrow, follow: follows.length, link: g.createdLinks.length, unlink: g.removedLinks.length }));
-    assert.equal(follows.length, narrow ? 32 : 64);
+    assert.equal(follows.length, narrow ? 32 : 160);
     assert.equal(g.createdLinks.length, narrow ? 32 : 64);
     assert.equal(g.removedLinks.length, narrow ? 0 : 32);
     if (narrow) {
@@ -1716,14 +1893,14 @@ test('RelateV3DomainRecords preserves existing links on missing, mismatched or d
   const input = { domain: 'Opportunity', objectTypes: ['OpportunityLeg'], objectIds: ['leg'] };
   for (const failure of ['source', 'target', 'denied', 'mismatch']) {
     const g = mockGraph(
-      failure === 'source' ? {} : { 'OpportunityLeg:leg': { marketRef: 'new' } },
-      { 'OpportunityLeg:leg:market': [{ ref: { type: 'Market', id: 'old' } }] },
+      failure === 'source' ? {} : { 'OpportunityLeg:leg': { opportunityRef: 'new' } },
+      { 'OpportunityLeg:leg:opportunity': [{ ref: { type: 'Opportunity', id: 'old' } }] },
     );
     g.objects.query = () => assert.fail('unexpected set query');
     const read = g.objects.read;
     g.objects.read = (ref) => {
-      if (ref.type === 'Market' && failure === 'denied') throw new Error('access denied');
-      if (ref.type === 'Market' && failure === 'mismatch') return { ref: { type: 'Market', id: 'wrong' } };
+      if (ref.type === 'Opportunity' && failure === 'denied') throw new Error('access denied');
+      if (ref.type === 'Opportunity' && failure === 'mismatch') return { ref: { type: 'Opportunity', id: 'wrong' } };
       return read(ref);
     };
     await assert.rejects(edits.RelateV3DomainRecords(input, g.context()), /Not found|access denied|accessible relation/);
@@ -2263,10 +2440,11 @@ test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TO
   assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).blockingVenueApiNoticeCount, 1);
   gLive.records.get('VenueApiSurface:src:surf:bybit').properties.driftStatus = 'healthy';
 
-  gLive.records.set('MarketRegime:src:reg:jump', { revision: 1, properties: { regimeId: 'src:reg:jump', regimeState: 'pre_resolution_jump', eventAt: nowIso } });
-  gLive.links.set('Market:src:mkt:bybit:btc:regimes', [{ type: 'MarketRegime', id: 'src:reg:jump' }]);
+  gLive.records.set('MarketRegime:src:reg:jump', { revision: 1, properties: { regimeId: 'src:reg:jump', marketRef: 'src:mkt:bybit:btc', regimeState: 'pre_resolution_jump', eventAt: nowIso } });
+  propsOf(gLive, 'Market:src:mkt:bybit:btc').lastRegimeRef = 'src:reg:jump';
   assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
-  gLive.links.delete('Market:src:mkt:bybit:btc:regimes');
+  delete propsOf(gLive, 'Market:src:mkt:bybit:btc').lastRegimeRef;
+  gLive.records.delete('MarketRegime:src:reg:jump');
 
   // 2d. does_not_meet attestation sets upstreamHealth=evaluation_failed and blocks MandateCanActivate
   await edits.RecordProgramEvaluationAttestation(
@@ -3421,9 +3599,9 @@ test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMan
         policyId: 'gov:rp:cap',
         maxSlippageBps: 50,
       },
-      'Market:src:mkt:eth': { marketId: 'src:mkt:eth' },
+      'Market:src:mkt:eth': { marketId: 'src:mkt:eth', lastRegimeRef: 'src:reg:eth:1' },
       'MarketRegime:src:reg:eth:1': {
-        regimeId: 'src:reg:eth:1',
+        regimeId: 'src:reg:eth:1', marketRef: 'src:mkt:eth',
         eventAt: '2026-12-24T01:00:00.000Z',
         spreadBps: 4,
         pricingSurface: { volume24hUsd: 10_000_000 },
@@ -3436,21 +3614,29 @@ test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMan
         allocatedCapital: { assetId: 'USDT', amount: '10000' },
       },
     },
-    {
-      'Market:src:mkt:eth:regimes': [{ type: 'MarketRegime', id: 'src:reg:eth:1' }],
-    },
   );
+  g.objects.query = () => assert.fail('capacity uses the standing pointer');
 
   // 1. $100k on $10M 24h volume (1% participation) with 300bps daily vol -> impact = 30 bps + 2 bps half-spread = 32 bps <= 50 bps -> APPROVED
-  const ok = await queries.SimulateMandateCapacityImpact({
+  const capacityInput = {
     mandate: { type: 'TradingMandate', id: 'gov:m:scale' },
     targetCapitalUsd: 100_000,
     dailyVolatilityBps: 300,
-  }, { objects: g.objects });
+    asOf: '2026-12-24T01:01:00.000Z',
+  };
+  const ok = await queries.SimulateMandateCapacityImpact(capacityInput, { objects: g.objects });
   assert.equal(ok.scaleVerdict, 'approved_within_capacity');
   assert.equal(ok.withinRiskPolicy, true);
   assert.equal(ok.estimatedImpactBps, 30);
   assert.equal(ok.estimatedTotalSlippageBps, 32);
+  const legacy = mockGraph(Object.fromEntries(g.records));
+  delete legacy.records.get('Market:src:mkt:eth').lastRegimeRef;
+  const query = legacy.objects.query;
+  legacy.objects.query = q => {
+    assert.deepEqual(q.where, { marketRef: 'src:mkt:eth' });
+    return query(q);
+  };
+  assert.deepEqual(await queries.SimulateMandateCapacityImpact(capacityInput, legacy.context()), ok);
 
   // 2. $400k (4% participation) -> impact = 60 bps + 2 bps = 62 bps > 50 bps -> REJECTED by slippage limit
   const tooSlip = await queries.SimulateMandateCapacityImpact({
@@ -9543,6 +9729,8 @@ test('MondayV3 P2 Blind Review Round 1 Regressions: P0-1 statusLedger PIT (4 vec
     recordedAt: T1_EVAL,
   });
   await edits.RecordModelFactorConsumption(cPayload, researchCtx);
+  assert.deepEqual(g.records.get(`FactorVersion:${fv1.factorVersionId}`).properties.consumedByProgramRefs, [PROG_ID]);
+  assert.equal(g.createdLinks.some(edge => edge.from.type === 'FactorVersion'), false);
   // Mutated armName / omitted studyRef / mutated consumedFeatureNames rejected on replay!
   assert.equal(await guards.CanRecordModelFactorConsumption({ ...cPayload, armName: 'MUTATED' }, researchCtx), false);
   assert.equal(await guards.CanRecordModelFactorConsumption({ ...cPayload, studyRef: undefined }, researchCtx), false);
@@ -10132,6 +10320,10 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   assert.equal(await guards.CanRecordFactorEvaluation(eval2Payload, evalCtx), true);
   await edits.RecordFactorEvaluation(eval2Payload, evalCtx);
 
+  const version = store.records.get(`FactorVersion:${fv1.factorVersionId}`).properties;
+  assert.deepEqual(version.evaluationReportRefs, [REP_FAIL_1, REP_FAIL_2]);
+  assert.equal(version.failureDirectiveRef, DIR_2);
+  assert.equal(store.createdLinks.some(edge => edge.from.type === 'FactorVersion'), false);
   const curEvalLinks = store.links.get(`Factor:${f1.factorId}:falsifyingEvaluation`) ?? [];
   const curDirLinks = store.links.get(`Factor:${f1.factorId}:falsifyingDirective`) ?? [];
   assert.equal(curEvalLinks.length, 1, 'Thread 3: single-cardinality FactorFalsifyingEvaluation must hold exactly 1 link');

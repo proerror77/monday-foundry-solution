@@ -497,10 +497,9 @@
         "instrument",
         "baseUnit",
         "quoteUnit",
-        "regimes",
+        "lastRegime",
         "mandates",
-        "positions",
-        "opportunityLegs"
+        "positions"
       ],
       "actions": []
     },
@@ -508,6 +507,7 @@
       "type": "MarketRegime",
       "title": "市场体制与截面定价快照视图",
       "properties": [
+        "marketRef",
         "regimeState",
         "midPrice",
         "bidPrice",
@@ -524,7 +524,7 @@
         "evidenceDigest"
       ],
       "links": [
-        "market",
+        "latestForMarkets",
         "reviews"
       ],
       "actions": [
@@ -535,6 +535,8 @@
       "type": "Opportunity",
       "title": "交易机会候选与摩擦成本审计",
       "properties": [
+        "mandateRef",
+        "programRef",
         "paradigm",
         "opportunityFamily",
         "horizonKind",
@@ -561,8 +563,6 @@
       ],
       "links": [
         "legs",
-        "mandate",
-        "program",
         "reviews"
       ],
       "actions": [
@@ -575,6 +575,7 @@
       "type": "OpportunityLeg",
       "title": "机会执行路径腿明细视图",
       "properties": [
+        "marketRef",
         "legIndex",
         "role",
         "mechanic",
@@ -587,8 +588,7 @@
         "exitAt"
       ],
       "links": [
-        "opportunity",
-        "market"
+        "opportunity"
       ],
       "actions": []
     },
@@ -627,7 +627,6 @@
         "addressedDirectives",
         "mandates",
         "evaluations",
-        "matchedOpportunities",
         "reviews"
       ],
       "actions": [
@@ -672,6 +671,7 @@
         "configDigest",
         "observedDigest",
         "riskState",
+        "blockingRegimeCount",
         "reviewCount",
         "riskProfile",
         "netBpsSeriesRef",
@@ -688,7 +688,6 @@
         "lastReceipt",
         "lastTelemetry",
         "positionGroups",
-        "discoveredOpportunities",
         "decisionLogs",
         "decisionObservations",
         "reviews"
@@ -1159,6 +1158,11 @@
         "immutabilityDigest",
         "lifecycleState",
         "expressionKind",
+        "splitRef",
+        "studyRef",
+        "evaluationReportRefs",
+        "failureDirectiveRef",
+        "consumedByProgramRefs",
         "expressionAstJson",
         "transformConfigJson",
         "horizonMappingJson",
@@ -1178,11 +1182,6 @@
         "consumptionLedgerJson"
       ],
       "links": [
-        "split",
-        "study",
-        "evaluationReports",
-        "failureDirective",
-        "consumedByPrograms",
         "latestForFactors"
       ],
       "actions": [
@@ -1548,30 +1547,35 @@
       "name": "异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)",
       "mode": "dynamic",
       "expression": {
-        "op": "traverse",
-        "set": {
-          "op": "query",
-          "query": {
-            "type": "MarketRegime",
-            "filter": {
-              "op": "in",
-              "property": "regimeState",
-              "values": [
-                "toxic_flow_spike",
-                "chain_congested",
-                "pre_resolution_jump"
-              ]
-            }
+        "op": "query",
+        "query": {
+          "type": "TradingMandate",
+          "filter": {
+            "op": "all",
+            "predicates": [
+              {
+                "op": "gt",
+                "property": "blockingRegimeCount",
+                "value": 0
+              },
+              {
+                "op": "any",
+                "predicates": [
+                  {
+                    "op": "eq",
+                    "property": "desiredState",
+                    "value": "active"
+                  },
+                  {
+                    "op": "eq",
+                    "property": "observedState",
+                    "value": "active"
+                  }
+                ]
+              }
+            ]
           }
-        },
-        "path": [
-          {
-            "link": "market"
-          },
-          {
-            "link": "mandates"
-          }
-        ]
+        }
       }
     },
     {
@@ -1602,10 +1606,62 @@
       "name": "全范式风险承载多态聚合集 (RiskBearing 接口)",
       "mode": "dynamic",
       "expression": {
-        "op": "query",
-        "query": {
-          "type": "RiskBearing"
-        }
+        "op": "union",
+        "sets": [
+          {
+            "op": "query",
+            "query": {
+              "type": "RiskBearing",
+              "filter": {
+                "op": "in",
+                "property": "riskState",
+                "values": [
+                  "active",
+                  "frozen",
+                  "margin_warning",
+                  "restricted",
+                  "unknown",
+                  "mismatch",
+                  "reconciled",
+                  "pending",
+                  "Opening",
+                  "BalancedActive",
+                  "LegImbalanced",
+                  "RebalancingMargin",
+                  "Unwinding",
+                  "ShadowProbing",
+                  "PaperSimulating",
+                  "Authorized",
+                  "Activating",
+                  "LiveGuarded",
+                  "PausedByRegimeOrRisk",
+                  "SuspensionRequested",
+                  "RetirementRequested",
+                  "ActivationFailed"
+                ]
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "Opportunity",
+              "where": {
+                "executable": true,
+                "isBenchmark": false,
+                "riskState": "bounded"
+              },
+              "filter": {
+                "op": "in",
+                "property": "rejectionReason",
+                "values": [
+                  "none",
+                  null
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     {

@@ -2,7 +2,7 @@
 // Underlying -> SettlementUnit <-> TransferCorridor + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) + Market -> MarketRegime
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, inlineTimeSeries, list, number, oneOf,
+  count, derivedField, domain, entity, field, history, inlineTimeSeries, list, number, oneOf,
   ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -178,6 +178,7 @@ export const marketDomain = domain(
       instrumentRef: reqRef('Instrument', 'markets', '对应的标准合约品种', 'MarketInstrument', ui('标准合约品种', '关联关系')),
       baseUnitRef: ref('SettlementUnit', 'baseMarkets', '基础资产实际托管载体', 'MarketBaseSettlementUnit', ui('基础资产载体', '关联关系')),
       quoteUnitRef: ref('SettlementUnit', 'quoteMarkets', '计价资产实际托管载体', 'MarketQuoteSettlementUnit', ui('计价结算载体', '关联关系')),
+      lastRegimeRef: ref('MarketRegime', 'latestForMarkets', '按事件时间选取的最新市场体制快照，历史快照通过 marketRef 检索', 'MarketLastRegime', ui('最新市场体制', '关联关系')),
       venueSymbol: field('场所原生交易对代号（如 1000PEPEUSDT、ETH-USDT-SWAP、WBNB/USDT-100ppm）', text, false, ui('交易所原生代号', '盘口信息', { prominent: true })),
       status: field('市场可交易状态', oneOf('trading', 'halted', 'delisted', 'unknown'), false, ui('盘口状态', '盘口信息', { prominent: true })),
       marketMechanism: field('交易与定价微观机制', oneOf('order_book', 'clmm', 'cpmm', 'amm', 'ctf_clob', 'hybrid', 'rfq', 'other'), false, ui('微观撮合机制', '盘口信息')),
@@ -214,7 +215,7 @@ export const marketDomain = domain(
 
     entity('MarketRegime', '市场体制快照', '大脑对各市场的实时物理体制诊断（趋势/均值回归/高频毒流/链拥堵/临近裁决）及多维定价面锚点，用于动态调度前线作战令', {
       id: 'regimeId',
-      marketRef: reqRef('Market', 'regimes', '被诊断的具体市场或流动性池', 'MarketRegimeMarket', ui('所属市场盘口', '关联关系')),
+      marketRef: { ...history('Market', '被诊断的具体市场或流动性池', 'MarketRegimeMarket', ui('所属市场盘口', '关联锚点')), required: true },
       regimeState: field('当前市场物理体制分类', oneOf(
         'normal', 'trending', 'mean_reverting', 'toxic_flow_spike', 'chain_congested', 'pre_resolution_jump', 'illiquid',
       ), true, ui('当前市场体制', '体制与盘口截面', { prominent: true })),

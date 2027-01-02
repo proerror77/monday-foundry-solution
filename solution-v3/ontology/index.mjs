@@ -52,18 +52,19 @@ export const REFERENCES = DOMAINS.flatMap((d) =>
 
 export const KEYS = REFERENCES.filter((r) => !r.history);
 
-export const V3_DOMAIN_RELATIONS = KEYS.map(
-  ({ domain, type, key, link, name, to, many }) => ({
-    domain,
-    type,
-    key,
-    link,
-    name,
-    to,
-    many,
+// The standalone ingest runners submit source keys, including MarketRegime and
+// Opportunity batches. Keep accepting those keys after retiring their edges.
+// MarketLastRegime is maintained from the regime batch, not a prerequisite
+// for submitting a Market (the market must exist before the first snapshot).
+const latestRegime = KEYS.find(r => r.link === 'MarketLastRegime');
+export const V3_DOMAIN_RELATIONS = REFERENCES
+  .filter(r => r !== latestRegime && (!r.history || ['MarketRegime', 'Opportunity'].includes(r.type)))
+  .map(({ domain, type, key, link, name, to, many, history }) => ({
+    domain, type, key, link, name, to, many,
     sourceBacked: Object.hasOwn(V3_SOURCES, type),
-  }),
-);
+    ...(history ? { history: true } : {}),
+    ...(type === 'MarketRegime' ? { pointer: latestRegime } : {}),
+  }));
 
 const stripMeta = (name, { relation, lifecycle, ...property }) => {
   if (relation && !relation.history) {

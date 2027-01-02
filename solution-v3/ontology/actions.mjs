@@ -815,7 +815,11 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: {},
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'CanRelateV3DomainRecords',
+      arguments: { domain: p('domain'), objectTypes: p('objectTypes') },
+      message: '仅可在获准读取的业务域内为该域的对象类型补齐关联',
+    }],
     function: 'RelateV3DomainRecords',
   },
   {

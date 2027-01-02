@@ -891,7 +891,7 @@ function hasUnresolvedReview(reviews) {
   });
 }
 
-function latestRegimeByEventAt(regimes) {
+export function latestRegimeByEventAt(regimes) {
   let latest = null;
   let latestTs = Number.NEGATIVE_INFINITY;
   for (const reg of regimes ?? []) {
@@ -905,6 +905,24 @@ function latestRegimeByEventAt(regimes) {
   }
   return latest;
 }
+
+// The standing pointer is for current reads only. Point-in-time scanners
+// filter history by both event and arrival time before picking their winner.
+export const currentMarketRegime = async (objects, market) => {
+  const marketRef = market.ref.id;
+  const id = market.properties?.lastRegimeRef;
+  if (id) {
+    const current = await tryRead(objects, { type: 'MarketRegime', id });
+    // An unreadable current observation must not be replaced by an older,
+    // less restricted one when deciding whether a mandate can run.
+    return current?.properties?.marketRef === marketRef ? current : null;
+  }
+  // Older projections may not have been reconciled yet. Never substitute a
+  // different market or accept a partial page as evidence of recovery.
+  const history = await queryAll(objects, { type: 'MarketRegime', where: { marketRef } }, 1000, true);
+  if (!history) throw new Error('Incomplete MarketRegime history');
+  return latestRegimeByEventAt(history);
+};
 
 async function tryRead(objects, ref) {
   try {
@@ -1284,8 +1302,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
       }
 
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAt(regimes);
+      const latestReg = await currentMarketRegime(objects, mkt);
+      if (mkt.properties?.lastRegimeRef && !latestReg) return false;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {
@@ -2475,6 +2493,23 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     },
 
+    async CanRelateV3DomainRecords({ domain, objectTypes }, { objects } = {}) {
+      // The runtime expands the caller's domain grants to concrete view_objects
+      // permissions. Never trust a role label or a domain supplied as evidence.
+      const { model, access } = objects ?? {};
+      const group = model?.document?.typeGroups?.find(g => g.apiName === domain);
+      if (!group || typeof access?.allows !== 'function') return false;
+      const types = objectTypes === undefined ? group.objectTypes : objectTypes;
+      if (!Array.isArray(types) || !types.length || new Set(types).size !== types.length) return false;
+      const ontology = model.document.id;
+      const canRead = type => access.allows({ ontology, permission: 'view_objects', resource: `${ontology}/object/${type}` });
+      // Regime batches also update the standing Market pointer.
+      if (types.includes('MarketRegime') && !canRead('Market')) return false;
+      return types.every(type => group.objectTypes.includes(type)
+        && !(objectTypes && type === 'ResearchRun')
+        && canRead(type));
+    },
+
     async CanUpdateOpportunityCostAssumption({ opportunity, totalCostBps, coverage }, { objects, principal, scenarioEvaluation }) {
       if (!opportunity?.id || SOURCE_MIRROR_KEY_RE.test(opportunity.id)
           || !Number.isFinite(totalCostBps) || totalCostBps < 0) return false;
@@ -3206,7 +3241,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       tryRead(objects, { type: 'Factor', id: factorRef.trim() }),
       queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAll(objects, { type: 'Study' }),
-      queryAll(objects, { type: 'FactorVersion' }),
+      // Check both possible collisions without loading every historical version.
+      queryAll(objects, { type: 'FactorVersion', filter: { op: 'any', predicates: [
+        { op: 'in', property: 'factorVersionId', values: [factorVersionId] },
+        { op: 'in', property: 'immutabilityDigest', values: [expectedDigest] },
+      ] } }),
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;

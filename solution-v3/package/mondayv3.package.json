@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.3",
-  "digest": "2de2da5ecd0347b7c2942b756f2463982e63e8d95f8e72200d02527cc38c4741",
+  "digest": "3d4a0cf2b006eb48d43ae5b794340a3d43e78c1d9a2bbad4790ed441e951db5a",
   "document": {
     "id": "MondayV3",
     "version": "3.20.3",
@@ -4044,6 +4044,29 @@
               "group": "关联关系"
             }
           },
+          "lastRegimeRef": {
+            "description": "按事件时间选取的最新市场体制快照，历史快照通过 marketRef 检索",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "lastRegime",
+              "targetType": "MarketRegime",
+              "cardinality": "one",
+              "backingLink": "MarketLastRegime",
+              "label": "最新市场体制",
+              "group": "关联关系"
+            }
+          },
           "venueSymbol": {
             "description": "场所原生交易对代号（如 1000PEPEUSDT、ETH-USDT-SWAP、WBNB/USDT-100ppm）",
             "schema": {
@@ -4407,17 +4430,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "market",
-              "targetType": "Market",
-              "cardinality": "one",
-              "backingLink": "MarketRegimeMarket",
-              "label": "所属市场盘口",
-              "group": "关联关系"
+              "refTargetType": "Market",
+              "group": "关联锚点",
+              "label": "所属市场盘口"
             }
           },
           "regimeState": {
@@ -4708,17 +4727,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "mandate",
-              "targetType": "TradingMandate",
-              "cardinality": "one",
-              "backingLink": "OpportunityMandate",
-              "label": "归属作战令",
-              "group": "关联关系"
+              "refTargetType": "TradingMandate",
+              "group": "关联锚点",
+              "label": "归属作战令"
             }
           },
           "programRef": {
@@ -4731,17 +4746,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "program",
-              "targetType": "PlaybookProgram",
-              "cardinality": "one",
-              "backingLink": "OpportunityProgram",
-              "label": "命中策略剧本",
-              "group": "关联关系"
+              "refTargetType": "PlaybookProgram",
+              "group": "关联锚点",
+              "label": "命中策略剧本"
             }
           },
           "paradigm": {
@@ -5205,17 +5216,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "market",
-              "targetType": "Market",
-              "cardinality": "one",
-              "backingLink": "OpportunityLegMarket",
-              "label": "执行市场盘口",
-              "group": "关联关系"
+              "refTargetType": "Market",
+              "group": "关联锚点",
+              "label": "执行市场盘口"
             }
           },
           "legIndex": {
@@ -6487,6 +6494,39 @@
             "required": false,
             "renderHints": {
               "label": "风控健康摘要",
+              "group": "风控与毒流监测"
+            }
+          },
+          "blockingRegimeCount": {
+            "description": "授权市场中最新体制为毒流、拥堵或结算前跳变的数量",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "derived": {
+              "op": "linked",
+              "path": [
+                {
+                  "link": "targetMarkets"
+                },
+                {
+                  "link": "lastRegime"
+                }
+              ],
+              "aggregate": "count",
+              "where": {
+                "op": "in",
+                "field": "regimeState",
+                "values": [
+                  "toxic_flow_spike",
+                  "chain_congested",
+                  "pre_resolution_jump"
+                ]
+              }
+            },
+            "renderHints": {
+              "label": "最新异常体制数",
               "group": "风控与毒流监测"
             }
           },
@@ -12361,17 +12401,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "split",
-              "targetType": "ValidationSplit",
-              "cardinality": "one",
-              "backingLink": "FactorVersionSplit",
-              "label": "绑定样本切分",
-              "group": "关联关系"
+              "refTargetType": "ValidationSplit",
+              "group": "关联锚点",
+              "label": "绑定样本切分"
             }
           },
           "studyRef": {
@@ -12384,17 +12420,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "study",
-              "targetType": "Study",
-              "cardinality": "one",
-              "backingLink": "FactorVersionStudy",
-              "label": "来源投研课题",
-              "group": "关联关系"
+              "refTargetType": "Study",
+              "group": "关联锚点",
+              "label": "来源投研课题"
             }
           },
           "evaluationReportRefs": {
@@ -12411,17 +12443,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "evaluationReports",
-              "targetType": "EvaluationReport",
-              "cardinality": "many",
-              "backingLink": "FactorVersionEvaluations",
-              "label": "独立评估报告",
-              "group": "关联关系"
+              "refTargetType": "EvaluationReport",
+              "group": "关联锚点",
+              "label": "独立评估报告"
             }
           },
           "failureDirectiveRef": {
@@ -12434,17 +12462,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "failureDirective",
-              "targetType": "LearningDirective",
-              "cardinality": "one",
-              "backingLink": "FactorVersionFailureDirective",
-              "label": "证伪教训指令",
-              "group": "关联关系"
+              "refTargetType": "LearningDirective",
+              "group": "关联锚点",
+              "label": "证伪教训指令"
             }
           },
           "consumedByProgramRefs": {
@@ -12461,17 +12485,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "consumedByPrograms",
-              "targetType": "PlaybookProgram",
-              "cardinality": "many",
-              "backingLink": "FactorVersionPrograms",
-              "label": "消费策略剧本",
-              "group": "关联关系"
+              "refTargetType": "PlaybookProgram",
+              "group": "关联锚点",
+              "label": "消费策略剧本"
             }
           },
           "version": {
@@ -19312,44 +19332,16 @@
         }
       },
       {
-        "apiName": "MarketRegimeMarket",
-        "description": "被诊断的具体市场或流动性池",
+        "apiName": "MarketLastRegime",
+        "description": "按事件时间选取的最新市场体制快照，历史快照通过 marketRef 检索",
         "from": {
-          "type": "MarketRegime",
-          "name": "market",
-          "cardinality": "one"
-        },
-        "to": {
           "type": "Market",
-          "name": "regimes",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "OpportunityMandate",
-        "description": "发现或归属的前线驻场作战令",
-        "from": {
-          "type": "Opportunity",
-          "name": "mandate",
+          "name": "lastRegime",
           "cardinality": "one"
         },
         "to": {
-          "type": "TradingMandate",
-          "name": "discoveredOpportunities",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "OpportunityProgram",
-        "description": "命中的策略剧本程序",
-        "from": {
-          "type": "Opportunity",
-          "name": "program",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "PlaybookProgram",
-          "name": "matchedOpportunities",
+          "type": "MarketRegime",
+          "name": "latestForMarkets",
           "cardinality": "many"
         }
       },
@@ -19364,20 +19356,6 @@
         "to": {
           "type": "Opportunity",
           "name": "legs",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "OpportunityLegMarket",
-        "description": "执行该腿的具体市场或链上池子",
-        "from": {
-          "type": "OpportunityLeg",
-          "name": "market",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Market",
-          "name": "opportunityLegs",
           "cardinality": "many"
         }
       },
@@ -20180,76 +20158,6 @@
         }
       },
       {
-        "apiName": "FactorVersionSplit",
-        "description": "登记验证绑定的非机密 train/inner_dev 样本切分",
-        "from": {
-          "type": "FactorVersion",
-          "name": "split",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ValidationSplit",
-          "name": "factorVersions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "FactorVersionStudy",
-        "description": "孵化该因子版本的投研课题",
-        "from": {
-          "type": "FactorVersion",
-          "name": "study",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Study",
-          "name": "factorVersions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "FactorVersionEvaluations",
-        "description": "关联的独立 pre_all_costs 评估报告列表",
-        "from": {
-          "type": "FactorVersion",
-          "name": "evaluationReports",
-          "cardinality": "many"
-        },
-        "to": {
-          "type": "EvaluationReport",
-          "name": "evaluatedFactorVersions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "FactorVersionFailureDirective",
-        "description": "证伪失败留痕关联的历史教训指令",
-        "from": {
-          "type": "FactorVersion",
-          "name": "failureDirective",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "LearningDirective",
-          "name": "falsifiedFactorVersions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "FactorVersionPrograms",
-        "description": "消费该因子版本的策略剧本程序列表",
-        "from": {
-          "type": "FactorVersion",
-          "name": "consumedByPrograms",
-          "cardinality": "many"
-        },
-        "to": {
-          "type": "PlaybookProgram",
-          "name": "consumedFactorVersions",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "ResearchRunStudy",
         "description": "唯一所属课题，受课题试验次数预算约束",
         "from": {
@@ -20495,7 +20403,7 @@
         "renderHints": {
           "category": "observation"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "interfaceTypes": [
             "Observable"
@@ -20503,7 +20411,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"eventAt\", \"knownAt\", \"sourceSystem\" FROM \"Observable\" ORDER BY \"eventAt\" DESC",
+          "sql": "SELECT \"eventAt\", \"knownAt\", \"sourceSystem\" FROM \"Observable\" ORDER BY \"eventAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20541,7 +20449,7 @@
         "renderHints": {
           "category": "provenance"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "interfaceTypes": [
             "EvidenceBacked"
@@ -20549,7 +20457,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"evidenceDigest\", \"sourceSystem\", \"knownAt\" FROM \"EvidenceBacked\" ORDER BY \"knownAt\" DESC",
+          "sql": "SELECT \"evidenceDigest\", \"sourceSystem\", \"knownAt\" FROM \"EvidenceBacked\" ORDER BY \"knownAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20587,7 +20495,7 @@
         "renderHints": {
           "category": "reconciliation"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "interfaceTypes": [
             "Reconcilable"
@@ -20595,7 +20503,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"reconciliationStatus\", \"asOf\", \"nativeSource\" FROM \"Reconcilable\" WHERE \"reconciliationStatus\" != 'reconciled' ORDER BY \"asOf\" DESC",
+          "sql": "SELECT \"reconciliationStatus\", \"asOf\", \"nativeSource\" FROM \"Reconcilable\" WHERE \"reconciliationStatus\" != 'reconciled' ORDER BY \"asOf\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20633,7 +20541,7 @@
         "renderHints": {
           "category": "market"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "interfaceTypes": [
             "ExecutionSurface"
@@ -20641,7 +20549,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"timeRegime\", \"status\" FROM \"ExecutionSurface\"",
+          "sql": "SELECT \"timeRegime\", \"status\" FROM \"ExecutionSurface\" LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20679,7 +20587,7 @@
         "renderHints": {
           "category": "machinery"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "interfaceTypes": [
             "ProcessLog"
@@ -20687,7 +20595,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"processId\", \"property\", \"oldState\", \"newState\", \"actor\", \"action\", \"timestamp\" FROM \"ProcessLog\" ORDER BY \"timestamp\" DESC",
+          "sql": "SELECT \"processId\", \"property\", \"oldState\", \"newState\", \"actor\", \"action\", \"timestamp\" FROM \"ProcessLog\" ORDER BY \"timestamp\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20725,7 +20633,7 @@
         "renderHints": {
           "category": "trading"
         },
-        "version": "2.1.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "TradingMandate"
@@ -20733,7 +20641,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"mandateId\", \"title\", \"environment\", \"state\", \"desiredState\", \"observedState\", \"syncDriftStatus\", \"heartbeatAgeSeconds\", \"lastReceiptRef\", \"lastTelemetryRef\", \"programRef\", \"computeEndpointResourceId\", \"configDigest\" FROM \"TradingMandate\" WHERE \"desiredState\" = 'active'",
+          "sql": "SELECT \"mandateId\", \"title\", \"environment\", \"state\", \"desiredState\", \"observedState\", \"syncDriftStatus\", \"heartbeatAgeSeconds\", \"lastReceiptRef\", \"lastTelemetryRef\", \"programRef\", \"computeEndpointResourceId\", \"configDigest\" FROM \"TradingMandate\" WHERE \"desiredState\" = 'active' LIMIT 100",
           "maxRows": 100
         }
       },
@@ -20771,7 +20679,7 @@
         "renderHints": {
           "category": "opportunity"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
@@ -20779,7 +20687,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"costCoverage\", \"executable\", \"detectedAt\" FROM \"Opportunity\" WHERE \"executable\" = false ORDER BY \"detectedAt\" DESC",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"costCoverage\", \"executable\", \"detectedAt\" FROM \"Opportunity\" WHERE \"executable\" = false ORDER BY \"detectedAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20817,7 +20725,7 @@
         "renderHints": {
           "category": "opportunity"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
@@ -20825,7 +20733,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"horizonKind\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"netEdgeBps\", \"costCoverage\", \"riskState\", \"rejectionReason\", \"executable\", \"legCount\", \"detectedAt\" FROM \"Opportunity\" WHERE \"paradigm\" = 'prediction_parity' ORDER BY \"netEdgeBps\" DESC, \"detectedAt\" DESC",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"horizonKind\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"netEdgeBps\", \"costCoverage\", \"riskState\", \"rejectionReason\", \"executable\", \"legCount\", \"detectedAt\" FROM \"Opportunity\" WHERE \"paradigm\" = 'prediction_parity' ORDER BY \"netEdgeBps\" DESC, \"detectedAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20863,7 +20771,7 @@
         "renderHints": {
           "category": "market"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "MarketRegime"
@@ -20871,7 +20779,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"regimeId\", \"marketRef\", \"fundingRateBpsPerHour\", \"fundingIntervalHours\", \"fundingAprPct\", \"nextFundingAt\", \"spreadBps\", \"eventAt\" FROM \"MarketRegime\" WHERE \"fundingRateBpsPerHour\" IS NOT NULL ORDER BY \"fundingRateBpsPerHour\" DESC",
+          "sql": "SELECT \"regimeId\", \"marketRef\", \"fundingRateBpsPerHour\", \"fundingIntervalHours\", \"fundingAprPct\", \"nextFundingAt\", \"spreadBps\", \"eventAt\" FROM \"MarketRegime\" WHERE \"fundingRateBpsPerHour\" IS NOT NULL ORDER BY \"fundingRateBpsPerHour\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20909,7 +20817,7 @@
         "renderHints": {
           "category": "operations"
         },
-        "version": "2.1.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "VenueApiChangeNotice"
@@ -20917,7 +20825,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"impactScope\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC",
+          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"impactScope\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -20955,7 +20863,7 @@
         "renderHints": {
           "category": "research"
         },
-        "version": "2.0.0",
+        "version": "2.2.0",
         "dependencies": {
           "objectTypes": [
             "LearningDirective"
@@ -20963,7 +20871,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"directiveId\", \"title\", \"scope\", \"summary\", \"falsifiedClaim\", \"recordedBy\", \"recordedAt\" FROM \"LearningDirective\" WHERE \"status\" = 'active' ORDER BY \"recordedAt\" DESC",
+          "sql": "SELECT \"directiveId\", \"title\", \"scope\", \"summary\", \"falsifiedClaim\", \"recordedBy\", \"recordedAt\" FROM \"LearningDirective\" WHERE \"status\" = 'active' ORDER BY \"recordedAt\" DESC LIMIT 200",
           "maxRows": 200
         }
       },
@@ -26727,6 +26635,50 @@
         }
       },
       {
+        "apiName": "CanRelateV3DomainRecords",
+        "description": "验证关联源对象类型属于所选域，且调用主体具备对应对象的读取授权",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "domain"
+          ],
+          "properties": {
+            "domain": {
+              "type": "string",
+              "enum": [
+                "Market",
+                "Opportunity",
+                "Strategy",
+                "Trading",
+                "Risk",
+                "Research",
+                "Operations"
+              ]
+            },
+            "objectTypes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
         "apiName": "CanUpdateOpportunityCostAssumption",
         "description": "校验治理机会键、非负成本和完整覆盖度确认权限",
         "parameters": {
@@ -30358,7 +30310,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 可在非 additionsOnly 模式下清理陈旧多值边，遇到冲突的单值关联则取消整批。",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 可在非 additionsOnly 模式下清理陈旧多值边，遇到冲突的单值关联则取消整批。回执 id 为 JSON，包含 linked、unlinked、missingTargetsCount 和 missingTargetsSample。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -30418,7 +30370,25 @@
           }
         },
         "returns": {
-          "type": "object"
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "OperationalReview"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
         },
         "edits": true
       },
@@ -32914,7 +32884,7 @@
       },
       {
         "apiName": "RecordModelFactorConsumption",
-        "description": "向不可变因子版本（FactorVersion）追加跨模型引用摘要消费台账与 PlaybookProgram 关联边（不修改任何不可变字段）",
+        "description": "向不可变因子版本（FactorVersion）追加跨模型引用摘要消费台账与 PlaybookProgram 主键（不修改任何不可变字段）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -37580,7 +37550,20 @@
           }
         },
         "objectParameters": {},
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "CanRelateV3DomainRecords",
+            "arguments": {
+              "domain": {
+                "parameter": "domain"
+              },
+              "objectTypes": {
+                "parameter": "objectTypes"
+              }
+            },
+            "message": "仅可在获准读取的业务域内为该域的对象类型补齐关联"
+          }
+        ],
         "function": "RelateV3DomainRecords"
       },
       {
@@ -41702,6 +41685,7 @@
           "instrumentRef": "properties.instrumentRef",
           "baseUnitRef": "properties.baseUnitRef",
           "quoteUnitRef": "properties.quoteUnitRef",
+          "lastRegimeRef": "properties.lastRegimeRef",
           "venueSymbol": "properties.venueSymbol",
           "status": "properties.status",
           "marketMechanism": "properties.marketMechanism",

@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { GOVERNANCE_RESERVED_KEY_RE } from '../resources/sources.mjs';
 import { sha256Canonical } from './seam-v3.mjs';
+import { relateV3DomainRecords } from './relate.mjs';
 
 const DEFAULT_USER_AGENT = 'monday-foundry-venue-api-watch/3.20.3';
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -1212,11 +1213,7 @@ export async function syncVenueApiWatchToFoundry(
   }
 
   const shouldRelate = shouldRelateDomain && (surfaceRows.length > 0 || noticeRows.length > 0);
-  if (shouldRelate) {
-    await client.apply('RelateV3DomainRecords', {
-      domain: 'Operations',
-    });
-  }
+  const relationDiagnostics = shouldRelate ? await relateV3DomainRecords(client, { domain: 'Operations' }) : null;
   return {
     surfacesSubmitted: surfaceRows.length,
     noticesSubmitted: noticeRows.length,
@@ -1228,5 +1225,6 @@ export async function syncVenueApiWatchToFoundry(
     noticeBatch,
     noticeIndexStatus,
     relatedDomain: shouldRelate ? 'Operations' : null,
+    relationDiagnostics,
   };
 }

@@ -34,6 +34,8 @@ import {
 } from '../../scripts/install-monday-v3.mjs';
 import { unifiedClient } from '../../lib/foundry-target.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
+import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
+import { relateV3DomainRecords } from '../integrations/relate.mjs';
 import { digestReplay, forwardFixture, syntheticReplay } from './cex-replay-fixture.mjs';
 
 holdTestSlot();
@@ -72,9 +74,9 @@ after(() => {
   rmSync(backups, { recursive: true, force: true });
 });
 
-async function seedGovernanceFixture(importer, source, key, properties) {
+async function seedGovernanceFixture(importer, source, key, properties, observedAt = AT) {
   const batch = await importer.service('submit_stream_batch', {
-    source, stream: 'e2e-governance', batchId: randomUUID(), observedAt: AT, rows: [{ key, properties }],
+    source, stream: 'e2e-governance', batchId: randomUUID(), observedAt, rows: [{ key, properties }],
   });
   for (let i = 0; i < 60; i++) {
     const status = await importer.service('index_status', { id: batch.id });
@@ -95,6 +97,21 @@ async function seedEvaluationReport(importer, report, metrics = {}) {
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
   });
 }
+
+test('Relation submission uses live domain grants and rejects mixed and foreign source types', async () => {
+  for (const input of [
+    { domain: 'Research' },
+    { domain: 'Market', objectTypes: ['Market', 'Study'] },
+    { domain: 'Research', objectTypes: ['Study'] },
+    { domain: 'Market', objectTypes: ['Unknown'] },
+  ]) {
+    await assert.rejects(marketAgent.apply('RelateV3DomainRecords', input), err => err.status === 409);
+  }
+  const receipt = await marketAgent.apply('RelateV3DomainRecords', { domain: 'Market', objectTypes: ['Market'] });
+  assert.deepEqual(JSON.parse(receipt.id), {
+    domain: 'Market', linked: 0, unlinked: 0, missingTargetsCount: 0, missingTargetsSample: [],
+  });
+});
 
 test('Agent stream writes, tombstones and cross-profile functions return HTTP 403', async () => {
   for (const [client, sources] of [
@@ -126,7 +143,7 @@ test('Docker bootstrap persists both Automate onModified triggers', () => {
   }
 });
 
-test('MondayV3 live declarative Actions, classificationProperty MAC isolation, submission guards, Machinery ProcessLog & real ontology_sql', { timeout: 180_000 }, async () => {
+test('MondayV3 live declarative Actions, classificationProperty MAC isolation, submission guards, Machinery ProcessLog & real ontology_sql', { timeout: 180_000 }, async (t) => {
   // 1. Declarative CreateLearningDirective: one unmarked active directive + one SEALED_HOLDOUT directive.
   await operator.apply('CreateLearningDirective', {
     directiveId: 'gov:dir:v3-maker-only',
@@ -417,9 +434,11 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   try {
     const sqlFnResult = await operator.call('QueryProcessTransitions', {});
     assert.ok(Array.isArray(sqlFnResult.rows) && sqlFnResult.rows.length >= 2);
+    t.diagnostic('QueryProcessTransitions ran in the DataFusion Query Kernel');
   } catch (err) {
     assert.equal(err.status, 503, `Unexpected ontology_sql error: ${err.message}`);
     assert.match(err.message, /DataFusion Query Kernel/i);
+    t.diagnostic('The isolated engine reported DataFusion Query Kernel unavailable (503)');
   }
 });
 
@@ -800,7 +819,10 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.deepEqual(await noticeLinks(e2eNoticeId), ['src:market:polymarket']);
     assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
     const related = await apolloClient.apply('RelateV3DomainRecords', selectedNotice);
-    assert.deepEqual(related, { type: 'OperationalReview', id: 'relate:Operations:VenueApiChangeNotice' });
+    assert.equal(related.type, 'OperationalReview');
+    assert.deepEqual(JSON.parse(related.id), {
+      domain: 'Operations', linked: 1, unlinked: 0, missingTargetsCount: 0, missingTargetsSample: [],
+    });
     assert.deepEqual(await noticeLinks(e2eNoticeId), expectedLinks);
     assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
     await assert.rejects(apolloClient.apply('RelateV3DomainRecords', {
@@ -1020,6 +1042,86 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(livePredScan.opportunities[0].outcomeId, 'ATL');
     assert.equal(livePredScan.opportunities[0].action, 'taker_shock_snipe');
 
+    // Real standing pointer, indexed history and active-mandate alert recovery.
+    const snapshot = new Map(nbaBuilt.orderedBatches).get('MarketRegimeSource')[0];
+    const marketId = snapshot.properties.marketRef;
+    const marketRef = { type: 'Market', id: marketId };
+    const readMarket = async () => (await apolloClient.query({ type: 'Market', where: { marketId } })).items[0];
+    assert.equal((await readMarket()).properties.lastRegimeRef, snapshot.key);
+    const testMandateId = 'src:mandate:regime-alert';
+    await seedGovernanceFixture(apolloClient, 'TradingMandateSource', testMandateId, {
+      title: 'Isolated regime alert', programRef: new Map(nbaBuilt.orderedBatches).get('PlaybookProgramSource')[0].key,
+      portfolioRef: 'src:portfolio:test', riskPolicyRef: 'src:risk:test', targetMarketRefs: [marketId],
+      state: 'ShadowProbing', environment: 'shadow', desiredState: 'active', observedState: 'active',
+      allocatedCapital: { assetId: 'USDT', amount: '100' }, computeEndpointResourceId: 'test-endpoint',
+      requestedBy: 'operator', configDigest: SHA_CODE,
+    });
+    await apolloClient.apply('RelateV3DomainRecords', {
+      domain: 'Strategy', objectTypes: ['TradingMandate'], objectIds: [testMandateId], relationNames: ['targetMarkets'],
+    });
+    const toxicRule = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewToxicFlowRegime');
+    const alerts = toxicRule.rule.query;
+    const sets = buildV3OperationsSpec().savedObjectSets;
+    const contagion = sets.find(s => s.name.includes('异常体制波及作战令')).expression;
+    const risk = sets.find(s => s.name.includes('RiskBearing')).expression;
+    const evaluate = async set => (await apolloClient.service('evaluate_set', { set })).items;
+    assert.equal((await evaluate(risk)).some(item => item.ref.type === 'Opportunity'), false);
+    for (const [index, regimeState] of ['toxic_flow_spike', 'normal'].entries()) {
+      const id = 'src:regime:alert:' + index;
+      const eventAt = new Date(nbaCapturedMs + (index + 1) * 60_000).toISOString();
+      await seedGovernanceFixture(apolloClient, 'MarketRegimeSource', id, {
+        ...snapshot.properties, regimeState, eventAt, knownAt: eventAt,
+      });
+      const input = { domain: 'Market', objectTypes: ['MarketRegime'], objectIds: [id] };
+      const requestId = randomUUID();
+      const receipt = await apolloClient.apply('RelateV3DomainRecords', input, requestId);
+      assert.equal(JSON.parse(receipt.id).linked, 1);
+      assert.equal(JSON.parse(receipt.id).unlinked, 1);
+      assert.deepEqual(await apolloClient.apply('RelateV3DomainRecords', input, requestId), receipt);
+      assert.equal((await readMarket()).properties.lastRegimeRef, id);
+      assert.deepEqual((await apolloClient.linked(marketRef, 'lastRegime', 'MarketRegime')).map(r => r.ref.id), [id]);
+      const expected = index === 0 ? [testMandateId] : [];
+      assert.deepEqual((await apolloClient.query(alerts)).items.map(r => r.ref.id), expected);
+      assert.deepEqual((await evaluate(contagion)).map(r => r.ref.id), expected);
+      if (index === 0) {
+        const step = toxicRule.workflow.steps[0];
+        const payload = Object.fromEntries(Object.entries(step.input).map(([key, arg]) =>
+          [key, arg.object ? { type: 'TradingMandate', id: testMandateId } : arg.literal]));
+        await apolloClient.apply(step.action, payload);
+        await apolloClient.apply(step.action, payload);
+        const reviews = await apolloClient.query({
+          type: 'OperationalReview', where: { targetType: 'TradingMandate', targetId: testMandateId },
+        });
+        assert.equal(reviews.items.length, 1);
+      }
+    }
+    const history = await apolloClient.query({ type: 'MarketRegime', where: { marketRef: marketId } });
+    assert.equal(history.items.length, 3);
+    const late = await relateV3DomainRecords(apolloClient, {
+      domain: 'Market', objectTypes: ['MarketRegime'], objectIds: [snapshot.key],
+    });
+    assert.deepEqual([late.linked, late.unlinked], [0, 0]);
+    assert.equal((await readMarket()).properties.lastRegimeRef, 'src:regime:alert:1');
+
+    // Refresh an optional singleton on a separate source row. An omitted
+    // reference must clear the edge, and a missing replacement is observable.
+    const instrument = { type: 'Instrument', id: 'src:instrument:repair' };
+    const underlyingRef = new Map(nbaBuilt.orderedBatches).get('UnderlyingSource')[0].key;
+    const properties = { title: 'Relation fixture', productKind: 'spot', status: 'trading' };
+    const select = { domain: 'Market', objectTypes: ['Instrument'], objectIds: [instrument.id], relationNames: ['underlying'] };
+    await seedGovernanceFixture(apolloClient, 'InstrumentSource', instrument.id, { ...properties, underlyingRef });
+    assert.equal((await relateV3DomainRecords(apolloClient, select)).linked, 1);
+    assert.equal((await apolloClient.linked(instrument, 'underlying', 'Underlying'))[0].ref.id, underlyingRef);
+    await seedGovernanceFixture(apolloClient, 'InstrumentSource', instrument.id, properties, '2026-12-17T08:00:00Z');
+    assert.equal((await relateV3DomainRecords(apolloClient, select)).unlinked, 1);
+    assert.deepEqual(await apolloClient.linked(instrument, 'underlying', 'Underlying'), []);
+    await seedGovernanceFixture(apolloClient, 'InstrumentSource', instrument.id, {
+      ...properties, underlyingRef: 'src:underlying:missing',
+    }, '2026-12-18T08:00:00Z');
+    const missing = await relateV3DomainRecords(apolloClient, { domain: 'Market', objectTypes: ['Instrument'] });
+    assert.equal(missing.missingTargetsCount, 1);
+    assert.deepEqual(missing.missingTargetsSample, ['InstrumentUnderlying']);
+
     // 8. Verify live field-level `edit_policy` (`propertyPolicies`) on real @mdn-foundry/engine@0.20.2 + PostgreSQL 17:
     //    `RecordOpportunityTriage` sets user_wins `triageNotes` + `executable: false`, while a subsequent stream batch
     //    with newer `observedAt` refreshes `latest_value` fields (`riskState`, `rejectionReason`, `costBreakdown`)!
@@ -1032,6 +1134,19 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     const origOppRow = nbaBuilt.orderedBatches
       .find(([s]) => s === 'OpportunitySource')[1]
       .find((r) => r.key === 'src:opp:nba:2026-12-23:DET-ATL:ATL');
+    const costAlerts = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewPartialCostOpportunity').rule.query;
+    for (const [label, patch] of Object.entries({
+      candidate: {}, benchmark: { isBenchmark: true }, rejected: { riskState: 'rejected' },
+      stale: { rejectionReason: 'stale_quote' },
+    })) {
+      await seedGovernanceFixture(apolloClient, 'OpportunitySource', 'src:cost-check:' + label, {
+        ...origOppRow.properties, costCoverage: 'partial', executable: false, isBenchmark: false,
+        costBreakdown: { ...origOppRow.properties.costBreakdown, coverage: 'partial' },
+        riskState: 'partial_cost_unverified', rejectionReason: 'none', ...patch,
+      });
+    }
+    const costMatches = (await apolloClient.query(costAlerts)).items.map(r => r.ref.id);
+    assert.deepEqual(costMatches.filter(id => id.startsWith('src:cost-check:')), ['src:cost-check:candidate']);
     const refreshObservedIso = new Date(Date.now() + 5_000).toISOString();
     const refreshBatch = await apolloClient.service('submit_stream_batch', {
       source: 'OpportunitySource',

@@ -4,6 +4,7 @@
 // - External TimeSeries Sync bindings
 // - Semantic Search auto-indexing
 // - True Algebraic Object Sets (`traverse`, `union`, `intersection`, `difference`, `machinery`, `query`)
+import { activeRegimeAlertQuery, noOpportunityRejection } from '../automate/rules.mjs';
 import { V3_DATA_HEALTH_CHECKS, V3_MULTI_CLOUD_ENDPOINTS, V3_SOURCES, V3_TIMESERIES_SYNCS } from '../resources/sources.mjs';
 
 export function buildV3OperationsSpec() {
@@ -140,8 +141,8 @@ export function buildV3OperationsSpec() {
         'contractSpec', 'poolId', 'precisionSpec', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
       ],
       links: [
-        'venue', 'instrument', 'baseUnit', 'quoteUnit', 'regimes',
-        'mandates', 'positions', 'opportunityLegs',
+        'venue', 'instrument', 'baseUnit', 'quoteUnit', 'lastRegime',
+        'mandates', 'positions',
       ],
       actions: [],
     },
@@ -149,11 +150,11 @@ export function buildV3OperationsSpec() {
       type: 'MarketRegime',
       title: '市场体制与截面定价快照视图',
       properties: [
-        'regimeState', 'midPrice', 'bidPrice', 'askPrice', 'spreadBps',
+        'marketRef', 'regimeState', 'midPrice', 'bidPrice', 'askPrice', 'spreadBps',
         'fundingRateBpsPerHour', 'fundingIntervalHours', 'fundingAprPct', 'nextFundingAt',
         'pricingSurface', 'eventAt', 'knownAt', 'sourceSystem', 'evidenceDigest',
       ],
-      links: ['market', 'reviews'],
+      links: ['latestForMarkets', 'reviews'],
       actions: ['OpenOperationalReview'],
     },
 
@@ -162,23 +163,23 @@ export function buildV3OperationsSpec() {
       type: 'Opportunity',
       title: '交易机会候选与摩擦成本审计',
       properties: [
-        'paradigm', 'opportunityFamily', 'horizonKind', 'legCount',
+        'mandateRef', 'programRef', 'paradigm', 'opportunityFamily', 'horizonKind', 'legCount',
         'principal', 'estimatedEdgeBps', 'estimatedCostBps', 'netEdgeBps',
         'costCoverage', 'forecastAssessment', 'costBreakdown', 'decayWindow', 'riskProfile',
         'riskState', 'rejectionReason', 'triageNotes', 'atomicRequired', 'isBenchmark',
         'executable', 'detectedAt', 'knownAt', 'sourceSystem', 'evidenceDigest',
       ],
-      links: ['legs', 'mandate', 'program', 'reviews'],
+      links: ['legs', 'reviews'],
       actions: ['UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'OpenOperationalReview'],
     },
     {
       type: 'OpportunityLeg',
       title: '机会执行路径腿明细视图',
       properties: [
-        'legIndex', 'role', 'mechanic', 'side', 'size',
+        'marketRef', 'legIndex', 'role', 'mechanic', 'side', 'size',
         'entryPrice', 'exitPrice', 'verificationMethod', 'entryAt', 'exitAt',
       ],
-      links: ['opportunity', 'market'],
+      links: ['opportunity'],
       actions: [],
     },
 
@@ -197,7 +198,7 @@ export function buildV3OperationsSpec() {
       ],
       links: [
         'study', 'baselineProgram', 'challengers', 'primaryEvaluation', 'targetUnderlyings', 'addressedDirectives',
-        'mandates', 'evaluations', 'matchedOpportunities', 'reviews',
+        'mandates', 'evaluations', 'reviews',
       ],
       actions: ['RecordProgramEvaluationAttestation', 'OpenOperationalReview'],
     },
@@ -219,12 +220,12 @@ export function buildV3OperationsSpec() {
         'environment', 'state', 'desiredState', 'observedState',
         'syncDriftStatus', 'heartbeatAgeSeconds', 'allocatedCapital',
         'computeEndpointResourceId', 'candidateBundleResourceId', 'requestedBy',
-        'configDigest', 'observedDigest', 'riskState', 'reviewCount',
+        'configDigest', 'observedDigest', 'riskState', 'blockingRegimeCount', 'reviewCount',
         'riskProfile', 'netBpsSeriesRef', 'markout16sAvg5', 'observedAt', 'retiredAt',
       ],
       links: [
         'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
-        'lastReceipt', 'lastTelemetry', 'positionGroups', 'discoveredOpportunities',
+        'lastReceipt', 'lastTelemetry', 'positionGroups',
         'decisionLogs', 'decisionObservations', 'reviews',
       ],
       actions: [
@@ -428,12 +429,13 @@ export function buildV3OperationsSpec() {
       title: '不可变因子版本与跨模型血缘视图',
       properties: [
         'factorRef', 'version', 'immutabilityDigest', 'lifecycleState', 'expressionKind',
+        'splitRef', 'studyRef', 'evaluationReportRefs', 'failureDirectiveRef', 'consumedByProgramRefs',
         'expressionAstJson', 'transformConfigJson', 'horizonMappingJson',
         'datasetFamily', 'codeRepo', 'codeCommitSha', 'codePath',
         'codeDigest', 'paramsDigest', 'featureMatrixRef', 'featureMatrixDigest',
         'knownAt', 'createdAt', 'failureRationale', 'evaluationLedgerJson', 'admissionReviewLedgerJson', 'consumptionLedgerJson',
       ],
-      links: ['split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
+      links: ['latestForFactors'],
       actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission'],
     },
     {
@@ -595,17 +597,7 @@ export function buildV3OperationsSpec() {
     {
       name: '异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)',
       mode: 'dynamic',
-      expression: {
-        op: 'traverse',
-        set: {
-          op: 'query',
-          query: {
-            type: 'MarketRegime',
-            filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
-          },
-        },
-        path: [{ link: 'market' }, { link: 'mandates' }],
-      },
+      expression: { op: 'query', query: activeRegimeAlertQuery },
     },
     {
       name: '单腿失衡波及保证金池跨图集 (失衡头寸包 -> 原子头寸 -> 隔离保证金池)',
@@ -620,8 +612,23 @@ export function buildV3OperationsSpec() {
       name: '全范式风险承载多态聚合集 (RiskBearing 接口)',
       mode: 'dynamic',
       expression: {
-        op: 'query',
-        query: { type: 'RiskBearing' },
+        op: 'union',
+        sets: [
+          // Standing portfolio, account, position, group and mandate states.
+          // No Opportunity state belongs to this interface-level allowlist.
+          { op: 'query', query: { type: 'RiskBearing', filter: {
+            op: 'in', property: 'riskState', values: [
+              'active', 'frozen', 'margin_warning', 'restricted', 'unknown', 'mismatch', 'reconciled', 'pending',
+              'Opening', 'BalancedActive', 'LegImbalanced', 'RebalancingMargin', 'Unwinding',
+              'ShadowProbing', 'PaperSimulating', 'Authorized', 'Activating', 'LiveGuarded',
+              'PausedByRegimeOrRisk', 'SuspensionRequested', 'RetirementRequested', 'ActivationFailed',
+            ],
+          } } },
+          { op: 'query', query: {
+            type: 'Opportunity', where: { executable: true, isBenchmark: false, riskState: 'bounded' },
+            filter: noOpportunityRejection,
+          } },
+        ],
       },
     },
     {

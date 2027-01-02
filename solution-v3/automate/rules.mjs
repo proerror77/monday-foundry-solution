@@ -2,6 +2,27 @@
 // Exercises native Interface-level rule queries (`Reconcilable`) plus Partial-Cost Opportunity,
 // Multi-Leg Imbalance, Toxic-Flow Regime, and Mandate Activation Failure guards.
 
+// Count only the last regime on each target market. Anchor one open incident
+// to the exposed mandate, even if many quotes arrive during the same event.
+// A still-running mandate with a pending suspension remains protected.
+export const activeRegimeAlertQuery = {
+  type: 'TradingMandate',
+  filter: {
+    op: 'all',
+    predicates: [
+      { op: 'gt', property: 'blockingRegimeCount', value: 0 },
+      { op: 'any', predicates: [
+        { op: 'eq', property: 'desiredState', value: 'active' },
+        { op: 'eq', property: 'observedState', value: 'active' },
+      ] },
+    ],
+  },
+};
+
+// Older candidates can omit this optional field. An explicit rejection (for
+// example a stale quote) takes precedence even if the risk state still lags.
+export const noOpportunityRejection = { op: 'in', property: 'rejectionReason', values: ['none', null] };
+
 export const V3_AUTOMATE_RULES = [
   {
     name: 'ReviewUnreconciledLedgerState',
@@ -30,7 +51,7 @@ export const V3_AUTOMATE_RULES = [
   },
   {
     name: 'ReviewPartialCostOpportunity',
-    description: '当非可执行交易机会（如链上 MEV Shadow 或跨所候选）的摩擦成本覆盖度为 partial 时，自动开出成本补全复核单',
+    description: '仅对非基准、未拒绝且风险有界或待核实成本的候选机会开出成本补全复核单',
     workflow: {
       name: 'ReviewPartialCostOpportunityWorkflow',
       description: '保持 Opportunity 不可变（executable=false），通过多态 Reviewable 接口自动挂载成本核查工单',
@@ -49,7 +70,14 @@ export const V3_AUTOMATE_RULES = [
     },
     rule: {
       name: 'ReviewPartialCostOpportunity',
-      query: { type: 'Opportunity', where: { costCoverage: 'partial', executable: false } },
+      query: {
+        type: 'Opportunity',
+        where: { costCoverage: 'partial', executable: false, isBenchmark: false },
+        filter: { op: 'all', predicates: [
+          { op: 'in', property: 'riskState', values: ['bounded', 'partial_cost_unverified'] },
+          noOpportunityRejection,
+        ] },
+      },
       enabled: true,
     },
   },
@@ -80,7 +108,7 @@ export const V3_AUTOMATE_RULES = [
   },
   {
     name: 'ReviewToxicFlowRegime',
-    description: '当市场体制诊断出现高频毒流爆发（toxic_flow_spike）、链上拥堵（chain_congested）或结算前跳变（pre_resolution_jump）时自动创建体制预警复核单',
+    description: '仅在期望或实测活跃的作战令所覆盖市场最新体制出现毒流、拥堵或结算前跳变时，按作战令开单',
     workflow: {
       name: 'ReviewToxicFlowRegimeWorkflow',
       description: '记录市场毒流/拥堵/结算前跳变体制异常，提醒核查关联做市、套利或预测作战令是否已自动拉宽点差或挂起',
@@ -99,11 +127,7 @@ export const V3_AUTOMATE_RULES = [
     },
     rule: {
       name: 'ReviewToxicFlowRegime',
-      query: {
-        type: 'MarketRegime',
-        where: {},
-        filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
-      },
+      query: activeRegimeAlertQuery,
       enabled: true,
     },
   },

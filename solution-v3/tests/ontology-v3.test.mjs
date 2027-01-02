@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { matchesPredicate } from '@mdn-foundry/engine/packages/runtime/query-filter.js';
 import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
@@ -61,7 +63,7 @@ test('MondayV3 3.20.3 compiles cleanly with 37 orthogonal business objects (+ Sc
 
   // 37 core business objects (+ ResearchRun + HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion + FactorFactoryRun + ResearcherVersion + ResearchTrajectory + ResearchEfficiency + ImprovementDecision) + 1 OntologyScenario + 5 Machinery ProcessLogs = 43 total objectTypes
   assert.equal(model.document.objectTypes.length, 43);
-  assert.equal(model.document.linkTypes.length, 96, 'MondayV3 must have exactly 96 bounded linkTypes (including bounded StudyParentStudy and ResearchRunStudy; no unbounded FactorVersionFactor, FactorFactoryRunSplit, HistoricalDataSource, or ResearcherVersionParent fan-out)');
+  assert.equal(model.document.linkTypes.length, 88);
   assert.ok(model.links.has('StudyParentStudy'));
   const trial = model.object('ResearchRun');
   assert.ok(model.implements('ResearchRun', 'EvidenceBacked'));
@@ -95,9 +97,25 @@ test('MondayV3 3.20.3 compiles cleanly with 37 orthogonal business objects (+ Sc
       `Unbounded Factor.versions reverse navigation must not exist (found ${link.apiName})`,
     );
   }
-  assert.ok(model.links.has('FactorVersionSplit'));
-  assert.ok(model.links.has('FactorVersionEvaluations'));
-  assert.ok(model.links.has('FactorVersionPrograms'));
+  assert.deepEqual([...model.links.values()].filter(link => link.from.type === 'FactorVersion'), []);
+  for (const [type, nav] of [
+    ['Market', 'regimes'], ['Market', 'opportunityLegs'], ['TradingMandate', 'discoveredOpportunities'],
+    ['PlaybookProgram', 'matchedOpportunities'], ['ValidationSplit', 'factorVersions'], ['Study', 'factorVersions'],
+    ['EvaluationReport', 'evaluatedFactorVersions'], ['LearningDirective', 'falsifiedFactorVersions'],
+    ['PlaybookProgram', 'consumedFactorVersions'],
+  ]) assert.throws(() => model.navigation(type, nav), undefined, type + '.' + nav);
+  assert.equal(model.links.get('MarketLastRegime').from.cardinality, 'one');
+  assert.equal(model.navigation('Market', 'lastRegime').target, 'MarketRegime');
+  assert.equal(model.navigation('Opportunity', 'legs').target, 'OpportunityLeg');
+  for (const [type, field] of [['MarketRegime', 'marketRef'], ['OpportunityLeg', 'marketRef'], ['FactorVersion', 'splitRef']]) {
+    assert.equal(model.object(type).properties[field].required, true);
+  }
+  for (const key of ['evaluationReportRefs', 'consumedByProgramRefs']) {
+    const { schema } = model.object('FactorVersion').properties[key];
+    assert.equal(schema.type, 'array');
+    assert.equal(schema.uniqueItems, true);
+    assert.equal(schema.items.type, 'string');
+  }
   assert.ok(model.objects.has('TransferCorridor'));
   assert.ok(model.objects.has('VenueApiSurface'));
   assert.ok(model.objects.has('VenueApiChangeNotice'));
@@ -249,6 +267,8 @@ test('Declarative ontology_sql Functions compile cleanly, quote camelCase identi
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
+    assert.match(fn.implementation.sql, new RegExp(' LIMIT ' + fn.implementation.maxRows + '$'), fn.apiName);
+    assert.ok(fn.implementation.maxRows > 0 && fn.implementation.maxRows <= 1000);
     const unquoted = fn.implementation.sql.replace(/"[^"]*"|'[^']*'/g, ' ');
     assert.doesNotMatch(
       unquoted,
@@ -259,6 +279,27 @@ test('Declarative ontology_sql Functions compile cleanly, quote camelCase identi
   }
   for (const required of ['Observable', 'EvidenceBacked', 'Reconcilable', 'ExecutionSurface', 'ProcessLog']) {
     assert.ok(queriedInterfaces.has(required), `ontology_sql Functions should query Interface ${required}`);
+  }
+});
+
+test('All declarative SQL queries execute in SQLite against their declared model columns and respect maxRows', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    for (const fn of document.functionTypes.filter(f => f.implementation?.kind === 'ontology_sql')) {
+      const { sql, maxRows } = fn.implementation;
+      const [, table] = sql.match(/FROM "([^"]+)"/);
+      const fields = Object.keys((model.interfaces.get(table) ?? model.object(table)).properties);
+      const examples = {
+        status: 'active', desiredState: 'active', paradigm: 'prediction_parity', executable: 0,
+        reconciliationStatus: 'mismatch', mitigationStatus: 'open', fundingRateBpsPerHour: 1,
+      };
+      db.exec(`DROP TABLE IF EXISTS "${table}"; CREATE TABLE "${table}" (${fields.map(f => '"' + f + '"').join(',')})`);
+      const insert = db.prepare(`INSERT INTO "${table}" VALUES (${fields.map(() => '?').join(',')})`);
+      for (let n = 0; n <= maxRows; n++) insert.run(...fields.map(field => examples[field] ?? null));
+      assert.equal(db.prepare(sql).all().length, maxRows, fn.apiName);
+    }
+  } finally {
+    db.close();
   }
 });
 
@@ -439,13 +480,16 @@ test('MondayV3 3.5.4 invariants: OperationalReview org scope, Scenario approval 
   assert.equal(roles.principals['portfolio-risk-agent'].actions.includes('UpdateTradingMandateConfig'), true);
   assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('UpdateTradingMandateConfig'), true);
 
-  // Dynamic set for toxic regime contagion filters toxic_flow_spike, chain_congested, and pre_resolution_jump
   const ops = buildV3OperationsSpec();
-  const toxicSet = ops.savedObjectSets.find((s) => s.name.includes('异常体制波及作战令'));
-  assert.deepEqual(toxicSet?.expression?.set?.query?.filter, {
-    op: 'in',
-    property: 'regimeState',
-    values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'],
+  const toxicSet = ops.savedObjectSets.find(s => s.name.includes('异常体制波及作战令'));
+  const toxicRule = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewToxicFlowRegime').rule.query;
+  assert.deepEqual(toxicSet.expression, { op: 'query', query: toxicRule });
+  assert.equal(toxicRule.type, 'TradingMandate');
+  const count = model.object('TradingMandate').properties.blockingRegimeCount.derived;
+  assert.deepEqual(count.path, [{ link: 'targetMarkets' }, { link: 'lastRegime' }]);
+  assert.equal(count.aggregate, 'count');
+  assert.deepEqual(count.where, {
+    op: 'in', field: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'],
   });
 });
 
@@ -471,7 +515,12 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
 
   // 4. Automate rules align with 3.5.4/3.5.5 runtime gates
   const toxicRule = V3_AUTOMATE_RULES.find((r) => r.name === 'ReviewToxicFlowRegime');
-  assert.deepEqual(toxicRule?.rule?.query?.filter?.values, ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
+  const matchesAlert = (desiredState, observedState, blockingRegimeCount) =>
+    matchesPredicate(toxicRule.rule.query.filter, { desiredState, observedState, blockingRegimeCount });
+  assert.equal(matchesAlert('active', 'unknown', 1), true);
+  assert.equal(matchesAlert('suspended', 'active', 1), true);
+  assert.equal(matchesAlert('retired', 'retired', 1), false);
+  assert.equal(matchesAlert('active', 'active', 0), false);
   const marginRule = V3_AUTOMATE_RULES.find((r) => r.name === 'ReviewMarginBufferDrop');
   assert.deepEqual(marginRule?.rule?.query?.filter?.values, ['margin_warning', 'restricted', 'closed', 'unknown']);
 
@@ -522,6 +571,32 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
   });
 });
 
+test('Cost reviews and risk sets exclude non-actionable predictions before materialization', () => {
+  const { query } = V3_AUTOMATE_RULES.find(r => r.name === 'ReviewPartialCostOpportunity').rule;
+  const matches = (q, p) => Object.entries(q.where ?? {}).every(([key, value]) => p[key] === value)
+    && (!q.filter || matchesPredicate(q.filter, p));
+  const candidate = { costCoverage: 'partial', executable: false, isBenchmark: false, riskState: 'bounded' };
+  assert.equal(query.type, 'Opportunity');
+  assert.ok(matches(query, candidate));
+  assert.ok(matches(query, { ...candidate, rejectionReason: 'none' }));
+  assert.ok(matches(query, { ...candidate, riskState: 'partial_cost_unverified' }));
+  for (const patch of [
+    { isBenchmark: true }, { riskState: 'rejected' }, { riskState: 'rule_basis_exposed' },
+    { executable: true }, { costCoverage: 'complete' }, { rejectionReason: 'stale_quote' },
+  ]) assert.equal(matches(query, { ...candidate, ...patch }), false);
+  const { expression } = buildV3OperationsSpec().savedObjectSets.find(s => s.name.includes('RiskBearing'));
+  const risk = p => expression.sets.some(({ query: q }) => matches(q, p));
+  for (const riskState of model.object('Opportunity').properties.riskState.schema.enum) {
+    assert.equal(risk({ ...candidate, riskState }), false);
+  }
+  assert.equal(risk({ ...candidate, executable: true }), true);
+  assert.equal(risk({ ...candidate, executable: true, isBenchmark: true }), false);
+  assert.equal(risk({ ...candidate, executable: true, rejectionReason: 'no_gross_edge' }), false);
+  assert.equal(risk({ riskState: 'LiveGuarded' }), true);
+  assert.equal(risk({ riskState: 'LegImbalanced' }), true);
+  assert.equal(risk({ riskState: 'Retired' }), false);
+});
+
 test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {
   // 1. Bounded O(1) 1:1 TradingMandate -> latest ExecutionTelemetry link exists and is wired into Scenario merge & ObjectView
   assert.ok(model.links.has('TradingMandateLastTelemetry'));
@@ -542,9 +617,18 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
     'ExecutionTelemetry.portfolioRef',
     'FactorFactoryRun.innerDevSplitRef',
     'FactorFactoryRun.trainSplitRef',
+    'FactorVersion.consumedByProgramRefs',
+    'FactorVersion.evaluationReportRefs',
     'FactorVersion.factorRef',
+    'FactorVersion.failureDirectiveRef',
+    'FactorVersion.splitRef',
+    'FactorVersion.studyRef',
     'ImprovementDecision.baselineVersionRef',
     'ImprovementDecision.candidateVersionRef',
+    'MarketRegime.marketRef',
+    'Opportunity.mandateRef',
+    'Opportunity.programRef',
+    'OpportunityLeg.marketRef',
     'ResearchEfficiency.baselineVersionRef',
     'ResearchEfficiency.researcherVersionRef',
     'ResearchTrajectory.factoryRunRef',
