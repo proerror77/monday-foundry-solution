@@ -374,6 +374,16 @@ function impactScopeMatchesMandate(itemScope, venueScopes) {
 }
 
 const MAX_HEARTBEAT_AGE_SECONDS = 120;
+// Shared with CompileMandateToRustBundle and InspectPromotionVelocity. Mandate
+// capital is not a policy-wide default, so it cannot authorize a first live cap.
+export const RISK_POLICY_DEFAULTS = Object.freeze({
+  maxSlippageBps: 15,
+  dailyKillSwitchPct: -3,
+  maxPromotionsPerWindow: 1,
+  promotionWindowDays: 7,
+});
+export const MEV_FALLBACK_FEE_BPS = 10;
+export const compiledMaxCexAgeMs = unhedgedMs => unhedgedMs ? Math.max(5_000, Number(unhedgedMs) * 20) : 15_000;
 const EULER_GAMMA_GUARD = 0.5772156649015329;
 const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
 const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
@@ -750,7 +760,8 @@ export const evaluateMultipleTestingGate = async (input, { objects }, resolved =
   const luckBarTStat = Number(computeLuckBarTStatGuard(effectiveTrialCount).toFixed(4));
   const srStdAnnual = Number.isFinite(windowYears) && windowYears > 0 ? 1 / Math.sqrt(windowYears) : 1.0;
   const expectedMaxSharpeNull = Number((srStdAnnual * luckBarTStat).toFixed(4));
-  const requiredTStatFloor = Number(Math.max(minTStatFloor, luckBarTStat).toFixed(4));
+  const declaredBar = reportMetrics.luckBarThreshold;
+  const requiredTStatFloor = Math.max(minTStatFloor, luckBarTStat, Number.isFinite(declaredBar) ? declaredBar : 0);
 
   const effTStat = typeof observedTStat === 'number'
     ? observedTStat
@@ -775,8 +786,7 @@ export const evaluateMultipleTestingGate = async (input, { objects }, resolved =
   if (effDsr !== null && (!Number.isFinite(effDsr) || effDsr <= 0)) {
     reasons.push('non_positive_deflated_sharpe');
   }
-  if (typeof reportMetrics.luckBarThreshold === 'number'
-      && (!Number.isFinite(reportMetrics.luckBarThreshold) || reportMetrics.luckBarThreshold + 1e-6 < luckBarTStat)) {
+  if (declaredBar !== undefined && (!Number.isFinite(declaredBar) || declaredBar < luckBarTStat)) {
     reasons.push('reported_luck_bar_understated');
   }
 
@@ -2299,8 +2309,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const gate = await evaluateMultipleTestingGate({
         study: { type: 'Study', id: rp.studyRef }, program,
       }, { objects }, { report: reportDoc, program: doc });
-      // A stricter threshold declared by the evaluator remains binding on the claim.
-      return gate.pass && (rp.metrics.luckBarThreshold === undefined || rp.metrics.tStat > rp.metrics.luckBarThreshold);
+      return gate.pass;
     },
 
     async CanRegisterPlaybookProgram(
@@ -2415,14 +2424,25 @@ export function createGuards({ machineryTransitions = {} } = {}) {
 
       // A Scenario can change the direction of a limit, never its numeric domain.
       const inScenario = scenarioEvaluation || objects.model?.scenario;
+      const defaults = {
+        ...RISK_POLICY_DEFAULTS,
+        // AtomicOnchain also uses this policy field when market fees are absent.
+        maxSlippageBps: Math.min(RISK_POLICY_DEFAULTS.maxSlippageBps, MEV_FALLBACK_FEE_BPS),
+        maxAbsDeltaUsd: current.maxOrderNotionalUsd,
+        minMarginBufferRatio: 0,
+      };
       for (const [field, value] of Object.entries(limits)) {
         if (value === undefined) continue;
         // A shorter promotion window lets old promotions roll off earlier.
         const floor = field === 'minMarginBufferRatio' || field === 'promotionWindowDays';
         if (!Number.isFinite(value) || value < 0 || (floor && value === 0)) return false;
-        const prior = current[field];
-        // Introducing a first cap or floor bounds a previously unrestricted value.
-        if (inScenario || prior === undefined || prior === null) continue;
+        if (inScenario) continue;
+        const prior = current[field] ?? defaults[field];
+        if (field === 'maxSingleLegUnhedgedMs') {
+          // The compiler maps an unset or zero duration to its default quote age.
+          if (compiledMaxCexAgeMs(value) > compiledMaxCexAgeMs(prior)) return false;
+          if (prior == null) continue;
+        }
         if (!Number.isFinite(prior) || (floor ? value < prior : value > prior)) return false;
       }
       // Persisted staging and merge replay both use the Scenario view. The merge

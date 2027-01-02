@@ -14664,7 +14664,7 @@ test('Risk agents can introduce absent limits while disabling execution, but can
   const g = mockGraph({ 'RiskPolicy:gov:risk:emergency': { allowLiveExecution: true, maxSlippageBps: null } });
   const ctx = g.context('portfolio-risk-agent');
   const check = (patch, context = ctx) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, context);
-  const tighten = { allowLiveExecution: false, minMarginBufferRatio: 1.5, maxSlippageBps: 0, promotionWindowDays: 2 };
+  const tighten = { allowLiveExecution: false, minMarginBufferRatio: 1.5, maxSlippageBps: 0, promotionWindowDays: 7 };
   assert.equal(await check(tighten), true);
   for (const invalid of [{ maxSlippageBps: -1 }, { maxSlippageBps: Infinity }, { minMarginBufferRatio: 0 },
     { promotionWindowDays: 0 }, { minMarginBufferRatio: NaN }]) {
@@ -14676,6 +14676,41 @@ test('Risk agents can introduce absent limits while disabling execution, but can
   assert.equal(await check({ maxSlippageBps: 1 }), false);
   assert.equal(await check({ allowLiveExecution: true }), false);
   assert.equal(await check({ minMarginBufferRatio: 2 }), true);
+});
+
+test('Unset risk limits respect every effective fallback and require review without a finite baseline', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:defaults' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:defaults': {} });
+  const current = g.records.get('RiskPolicy:gov:risk:defaults');
+  const ctx = g.context('portfolio-risk-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, context);
+  for (const missing of [undefined, null]) {
+    for (const [field, loose, tight] of [
+      ['maxSlippageBps', 25, 10], ['maxSlippageBps', 11, 0],
+      ['maxPromotionsPerWindow', 2, 1], ['promotionWindowDays', 6, 7],
+      ['maxSingleLegUnhedgedMs', 751, 750],
+    ]) {
+      current[field] = missing;
+      assert.equal(await check({ [field]: loose }), false, field);
+      assert.equal(await check({ [field]: tight }), true, field);
+      assert.equal(await check({ [field]: loose }, { ...ctx, scenarioEvaluation: {} }), true, field);
+    }
+    current.minMarginBufferRatio = missing;
+    assert.equal(await check({ minMarginBufferRatio: 2 }), true);
+    for (const field of ['maxOrderNotionalUsd', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
+      'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'dailyKillSwitchPct']) {
+      current[field] = missing;
+      assert.equal(await check({ [field]: 1 }), false, field);
+      assert.equal(await check({ [field]: 1 }, { ...ctx, scenarioEvaluation: {} }), true, field);
+    }
+  }
+  // The XS compiler falls back to an existing order cap before using mandate capital.
+  current.maxOrderNotionalUsd = 500;
+  assert.equal(await check({ maxAbsDeltaUsd: 750 }), false);
+  assert.equal(await check({ maxAbsDeltaUsd: 500 }), true);
+  assert.equal(await check({ maxSingleSymbolNotionalUsd: 750 }), false);
+  current.maxSingleLegUnhedgedMs = 250;
+  assert.equal(await check({ maxSingleLegUnhedgedMs: 0 }), false, 'zero restores the longer default quote age');
 });
 
 test('Study plan approval separates the authenticated creator from the free-text owner', async () => {
@@ -14775,6 +14810,25 @@ test('Attestation uses the default multiple-testing sample and t-statistic floor
   assert.equal(await attest(), true);
 });
 
+test('Declared luck bars set the same strict t-statistic floor for scoring and attestation', async () => {
+  for (const [luckBarThreshold, tStat, expected] of [[4, 4, false], [4, 4.01, true], [4.00001, 4.00001, false]]) {
+    const { score, attest, evaluationReport } = attestationFixture({ tradeCount: 120, luckBarThreshold, tStat });
+    const gate = await score();
+    assert.equal(gate.requiredTStatFloor, luckBarThreshold);
+    assert.equal(gate.pass, expected);
+    assert.deepEqual(gate.reasons, expected ? [] : ['t_stat_below_luck_bar']);
+    assert.equal(await attest(evaluationReport), expected);
+  }
+  const metrics = { effectiveTrialCount: 10, tStat: 4 };
+  const { luckBarTStat } = await attestationFixture(metrics).score();
+  const understated = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat - 1e-7 });
+  assert.deepEqual((await understated.score()).reasons, ['reported_luck_bar_understated']);
+  assert.equal(await understated.attest(understated.evaluationReport), false);
+  const exact = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat });
+  assert.equal((await exact.score()).pass, true);
+  assert.equal(await exact.attest(exact.evaluationReport), true);
+});
+
 test('Attestation counts same-lineage non-training splits when checking the reported luck bar', async () => {
   const { g, study, score, attest, evaluationReport } = attestationFixture({ luckBarThreshold: 0 });
   g.records.set('Study:related', { studyId: 'related', inputSnapshotResourceIds: ['snap:gate'] });
@@ -14789,16 +14843,13 @@ test('Attestation counts same-lineage non-training splits when checking the repo
 });
 
 test('Multiple-testing lineage stays unmarked and requires the reported study to exist', async () => {
-  const { g, report, study, score, attest, evaluationReport } = attestationFixture();
+  const { g, study, score, attest, evaluationReport } = attestationFixture();
   g.records.set('ValidationSplit:sealed', { studyRef: study.id, role: 'sealed_holdout', markings: ['SEALED_HOLDOUT'] });
   g.records.set('EvaluationReport:fold', { studyRef: study.id, markings: ['FOLD_VALIDATION'] });
   assert.equal((await score()).effectiveTrialCount, 1);
   assert.equal(await attest(evaluationReport), true);
   assert.deepEqual(g.markedRowsRead, []);
-  g.records.get('EvaluationReport:' + report.reportId).metrics.luckBarThreshold = 4;
-  assert.equal(await attest(evaluationReport), false, 'a stricter declared bar remains binding');
   g.records.delete('Study:' + study.id);
-  delete g.records.get('EvaluationReport:' + report.reportId).metrics.luckBarThreshold;
   assert.deepEqual((await score()).reasons, ['study_not_found']);
   assert.equal(await attest(evaluationReport), false);
 });

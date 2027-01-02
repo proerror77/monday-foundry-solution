@@ -1,7 +1,10 @@
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // InspectCexReplay only serves live governance records, never Scenario projections.
-import { evaluateMultipleTestingGate, factorWindowsAllowed, inspectCexReplay, compareTrials, UNMARKED_SQL_FILTER_GUARD } from './guards.mjs';
+import {
+  compiledMaxCexAgeMs, evaluateMultipleTestingGate, factorWindowsAllowed, inspectCexReplay, compareTrials,
+  MEV_FALLBACK_FEE_BPS, RISK_POLICY_DEFAULTS, UNMARKED_SQL_FILTER_GUARD,
+} from './guards.mjs';
 import { inspectReplication, replicationMode } from './replication.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
@@ -3614,14 +3617,14 @@ export const queries = {
           .filter((v) => v !== null);
         const derivedCexFeeBps = marketFeeBpsList.length > 0
           ? Number(Math.max(...marketFeeBpsList).toFixed(4))
-          : Number(rp.maxSlippageBps ?? 10.0);
-        const derivedSlipBps = Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0));
+          : Number(rp.maxSlippageBps ?? MEV_FALLBACK_FEE_BPS);
+        const derivedSlipBps = Math.min(25.0, Number(rp.maxSlippageBps ?? RISK_POLICY_DEFAULTS.maxSlippageBps));
         mevSearcherParams = {
           principalUsd,
           minNetBps: Number(Math.max(1.0, Math.min(derivedSlipBps, 10.0)).toFixed(4)),
           cexFeeBps: derivedCexFeeBps,
           cexSlippageBps: derivedSlipBps,
-          maxCexAgeMs: Number(rp.maxSingleLegUnhedgedMs ? Math.max(5_000, Number(rp.maxSingleLegUnhedgedMs) * 20) : 15_000),
+          maxCexAgeMs: compiledMaxCexAgeMs(rp.maxSingleLegUnhedgedMs),
           researchOnly: !Boolean(rp.allowLiveExecution),
           executable: false,
         };
@@ -3812,8 +3815,8 @@ export const queries = {
     const xsMaxOrderNotionalUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
       ? firstFiniteOrDefault([rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
       : null;
-    const xsMaxSlippageBps = finiteOrDefault(rp.maxSlippageBps, 15.0);
-    const xsDailyKillSwitchPct = finiteOrDefault(rp.dailyKillSwitchPct, -3.0);
+    const xsMaxSlippageBps = finiteOrDefault(rp.maxSlippageBps, RISK_POLICY_DEFAULTS.maxSlippageBps);
+    const xsDailyKillSwitchPct = finiteOrDefault(rp.dailyKillSwitchPct, RISK_POLICY_DEFAULTS.dailyKillSwitchPct);
     if (
       isXsAllocator
       && (
@@ -8294,8 +8297,8 @@ export const queries = {
       };
     }
 
-    const effWindowDays = windowDays ?? policyDoc?.properties?.promotionWindowDays ?? 7;
-    const effMaxPromotions = maxPromotions ?? policyDoc?.properties?.maxPromotionsPerWindow ?? 1;
+    const effWindowDays = windowDays ?? policyDoc?.properties?.promotionWindowDays ?? RISK_POLICY_DEFAULTS.promotionWindowDays;
+    const effMaxPromotions = maxPromotions ?? policyDoc?.properties?.maxPromotionsPerWindow ?? RISK_POLICY_DEFAULTS.maxPromotionsPerWindow;
     const info = await inspectPortfolioPromotionVelocityQuery(
       objects,
       portfolio.id,

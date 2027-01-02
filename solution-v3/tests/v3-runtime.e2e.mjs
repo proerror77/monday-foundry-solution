@@ -85,12 +85,12 @@ async function seedGovernanceFixture(importer, source, key, properties) {
   assert.fail('Missing fixture readback for ' + source);
 }
 
-async function seedEvaluationReport(importer, report, tradeCount = 120) {
+async function seedEvaluationReport(importer, report, metrics = {}) {
   await seedGovernanceFixture(importer, 'EvaluationReportSource', report.reportId, {
     ...report, title: 'Synthetic independent evaluation for attestation',
     protocolVersion: 'monday.eval.v3.6', evaluatorRole: 'independent-evaluator', conclusion: 'meets_objectives',
-    metrics: { tradeCount, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20,
-      meanNetBps: 20, realizedSlippageBps: 2, tStat: 4, effectiveTrialCount: 1, deflatedSharpe: 0.9 },
+    metrics: { tradeCount: 120, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20,
+      meanNetBps: 20, realizedSlippageBps: 2, tStat: 4, effectiveTrialCount: 1, deflatedSharpe: 0.9, ...metrics },
     costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
   });
@@ -284,16 +284,24 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     evidenceDigest: attestation.evidenceDigest, sealedEvaluationHash: attestation.sealedEvaluationHash, knownAt: AT,
   };
   const short = { type: 'EvaluationReport', id: 'src:eval:maker:short' };
+  const equal = { type: 'EvaluationReport', id: 'src:eval:maker:equal' };
   const verified = { type: 'EvaluationReport', id: 'src:eval:maker:verified' };
   const score = evaluationReport => evaluator.call('EvaluateMultipleTestingGate', {
     study: { type: 'Study', id: report.studyRef }, program: attestation.program, evaluationReport,
   });
-  await seedEvaluationReport(operator, { ...report, reportId: short.id }, 40);
+  await seedEvaluationReport(operator, { ...report, reportId: short.id }, { tradeCount: 40 });
   assert.deepEqual((await score(short)).reasons, ['insufficient_trade_count']);
   await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', {
     ...attestation, evaluationReport: short,
   }), err => err.status === 409);
-  await seedEvaluationReport(operator, { ...report, reportId: verified.id });
+  await seedEvaluationReport(operator, { ...report, reportId: equal.id }, { tStat: 4, luckBarThreshold: 4 });
+  const equalGate = await score(equal);
+  assert.equal(equalGate.requiredTStatFloor, 4);
+  assert.deepEqual(equalGate.reasons, ['t_stat_below_luck_bar']);
+  await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', {
+    ...attestation, evaluationReport: equal,
+  }), err => err.status === 409);
+  await seedEvaluationReport(operator, { ...report, reportId: verified.id }, { tStat: 4.01, luckBarThreshold: 4 });
   assert.equal((await score(verified)).pass, true);
   await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', attestation), err => err.status === 409);
   await evaluator.apply('RecordProgramEvaluationAttestation', { ...attestation, evaluationReport: verified });
@@ -473,14 +481,22 @@ test('Risk agent can tighten immediately but increases require an independently 
     allowLiveExecution: true, maxOrderNotionalUsd: 100,
   });
   const read = async () => (await riskAgent.query({ type: 'RiskPolicy', where: { policyId } })).items[0];
+  const first = { riskPolicy, expectedRevision: (await read()).revision, version: 'v2' };
+  // XS uses maxAbsDeltaUsd or the current order cap. There is no separate symbol cap input.
+  await assert.rejects(riskAgent.apply('UpdateRiskPolicy', {
+    ...first, maxSingleSymbolNotionalUsd: 750,
+  }), err => err.status === 400);
+  for (const change of [{ maxSlippageBps: 25 }, { maxAbsDeltaUsd: 750 }, { maxAbsGammaUsd: 1 }]) {
+    await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...first, ...change }), err => err.status === 409);
+  }
   await riskAgent.apply('UpdateRiskPolicy', {
-    riskPolicy, expectedRevision: (await read()).revision, version: 'v2', allowLiveExecution: false,
-    maxOrderNotionalUsd: 50, minMarginBufferRatio: 2,
+    ...first, allowLiveExecution: false, maxOrderNotionalUsd: 50, minMarginBufferRatio: 2, maxSlippageBps: 10,
   });
   const tightened = await read();
   assert.equal(tightened.properties.allowLiveExecution, false);
   assert.equal(tightened.properties.maxOrderNotionalUsd, 50);
   assert.equal(tightened.properties.minMarginBufferRatio, 2);
+  assert.equal(tightened.properties.maxSlippageBps, 10);
   const next = { riskPolicy, expectedRevision: tightened.revision, version: 'v3' };
   for (const change of [{ allowLiveExecution: true }, { maxOrderNotionalUsd: 75 }, { minMarginBufferRatio: 1 }]) {
     await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...next, ...change }), err => err.status === 409);
@@ -497,7 +513,7 @@ test('Risk agent can tighten immediately but increases require an independently 
   };
   const { id } = await post('/ontology/scenarios', { name: 'Review test risk cap', organizationId: 'monday' });
   await post('/ontology/actions', { action: 'UpdateRiskPolicy', organization: 'monday', scenarioId: id,
-    input: { ...next, allowLiveExecution: true, maxOrderNotionalUsd: 75 } });
+    input: { ...next, allowLiveExecution: true, maxOrderNotionalUsd: 75, maxAbsGammaUsd: 1 } });
   const { revision } = (await riskAgent.query({ type: 'OntologyScenario', where: { id } })).items[0].properties;
   const merge = expectedRevision => riskAgent.apply('ApplyRiskPolicyScenario', { scenario: id, expectedRevision });
   await assert.rejects(merge(revision), err => err.status === 409);
@@ -514,6 +530,7 @@ test('Risk agent can tighten immediately but increases require an independently 
   const merged = await read();
   assert.equal(merged.properties.allowLiveExecution, true);
   assert.equal(merged.properties.maxOrderNotionalUsd, 75);
+  assert.equal(merged.properties.maxAbsGammaUsd, 1);
 });
 
 test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> isolated namespace MondayV3Apollo', { timeout: 240_000 }, async () => {
