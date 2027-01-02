@@ -11,7 +11,8 @@
 //      and `PlaybookProgram`), strictly excluding simulated `MarginAccountSource`/`BalanceSource`.
 //   3. Evaluates the projected graph directly through MondayV3's native
 //      `ScanCombinatorialPredictionOpportunities` query (in-process or live Foundry) and
-//      persists raw shadow audit snapshots to append-only Research ETL.
+//      persists raw shadow audit snapshots to append-only Research ETL. Publishing L1 quotes or
+//      market-mid-price points to the control plane requires a separate opt-in for each.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -473,7 +474,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (argv[i] === '--state-dir') stateDir = argv[++i];
   }
   if (!stateDir) {
-    throw new Error('Usage: node polymarket_combinatorial_to_v3.mjs --state-dir <dir> [--sink=research-etl|control-plane-v3] [--etl-dir=<dir>]');
+    throw new Error('Usage: node polymarket_combinatorial_to_v3.mjs --state-dir <dir> [--sink=research-etl|control-plane-v3] [--etl-dir=<dir>] [--push-foundry-timeseries] [--push-foundry-market-quotes]');
   }
   const { frameCount, latestFrame } = loadVerifiedCombinatorialSnapshots(stateDir);
   const built = buildCombinatorialV3Batches(latestFrame, Date.now());
@@ -496,6 +497,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       host: 'gcp-tyo-control-plane',
       org: env.FOUNDRY_ORG || 'monday',
       ontology: env.FOUNDRY_ONTOLOGY || 'MondayV3',
+      pushFoundryTimeSeries: argv.includes('--push-foundry-timeseries'),
+      pushFoundryMarketQuotes: argv.includes('--push-foundry-market-quotes'),
     });
     console.log(JSON.stringify({ ok: true, frameCount, ...pushed, localScan }, null, 2));
     return;

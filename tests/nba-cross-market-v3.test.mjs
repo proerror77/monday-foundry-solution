@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { streamBatchSchema } from '@mdn-foundry/engine/packages/runtime/inbound-listeners.js';
+import { Indexing } from '@mdn-foundry/engine/packages/runtime/indexing.js';
 
 import {
   buildNbaCrossMarketV3Batches,
   canonicalJsonPyCompatible,
+  main as nbaMain,
   pullLocalNbaCrossMarketState,
   pushToLiveFoundry,
 } from '../research-pipeline/paper_engine/nba_cross_market_to_v3.mjs';
@@ -170,7 +174,223 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000, { missingBookOnDet = f
   return dir;
 }
 
-test('NBA cross-market projector bounds relations by month, preserves missing books, ingests TimeSeries, and enforces knownAt PIT checks', async () => {
+test('NBA routine clocks do not imply a price jump or toxic flow and quotes do not rewrite Market terms', (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+  const batches = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
+  const markets = batches.get('MarketSource');
+  for (const { properties } of markets) {
+    assert.ok(!Object.hasOwn(properties, 'spreadBpsSeries'));
+    if (properties.venueRef === 'src:market:polymarket') assert.ok(!Object.hasOwn(properties, 'feePpm'));
+  }
+  for (const [clock, expected] of Object.entries({
+    pre_game_safe: 'normal', live_dead_ball: 'normal',
+    live_in_play_blocked: 'illiquid', InPlayLive: 'illiquid',
+    pre_tipoff_freeze: 'illiquid', TipoffFreeze: 'illiquid', unknown: 'illiquid',
+  })) {
+    for (const game of loaded.latestFrame.games) game.clock_window = clock;
+    const projected = new Map(buildNbaCrossMarketV3Batches(loaded, nowMs).orderedBatches);
+    for (const venue of ['polymarket', 'kalshi', 'sportsbook']) {
+      const regimes = projected.get('MarketRegimeSource').filter((row) => row.key.startsWith(`src:regime:${venue}:`));
+      assert.deepEqual(regimes.map((row) => row.properties.regimeState), Array(4).fill(expected), `${venue} ${clock}`);
+    }
+  }
+});
+
+const quoteFields = ['bidPrice', 'askPrice', 'midPrice', 'spreadBps', 'pricingSurface'];
+
+test('NBA CLI retains full quotes in research ETL and opts in to live quotes and time series independently', async (t) => {
+  const dir = makeSampleSnapshotDir(Date.now());
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tokenFile = join(dir, 'test-token');
+  writeFileSync(tokenFile, 'test-token');
+  const args = ['--state-dir', dir, `--etl-dir=${dir}`, '--token-file', tokenFile];
+  const ingested = [];
+  let submitted, result;
+  t.mock.method(console, 'log', (json) => { result = JSON.parse(json); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+    if (body.source === 'MarketRegimeSource') submitted = body.rows;
+    if (url.endsWith('/ingest_time_series')) ingested.push(body);
+    return Response.json({ id: 'tx', state: 'applied' });
+  });
+  await nbaMain(args);
+  const snapshotRegimes = () => JSON.parse(readFileSync(result.shadowEtlReceipt.snapshotPath, 'utf8')).batches.MarketRegimeSource;
+  const local = snapshotRegimes();
+  assert.equal(local.length, 12);
+  const poly = local.find((row) => row.key.startsWith('src:regime:polymarket:'));
+  for (const key of quoteFields) assert.ok(Object.hasOwn(poly.properties, key), key);
+  for (const flags of [[], ['--push-foundry-timeseries'], ['--push-foundry-market-quotes']]) {
+    submitted = undefined;
+    ingested.length = 0;
+    await nbaMain([...args, '--push-foundry', ...flags]);
+    assert.deepEqual(snapshotRegimes(), local);
+    assert.equal(ingested.length, flags.includes('--push-foundry-timeseries') ? local.length : 0);
+    assert.ok(ingested.every((body) => body.sync === 'market-mid-price' && body.datasource === 'MarketSource'));
+    const expected = structuredClone(local);
+    if (!flags.includes('--push-foundry-market-quotes')) {
+      for (const { properties } of expected) for (const key of quoteFields) delete properties[key];
+    }
+    assert.deepEqual(submitted, expected);
+  }
+});
+
+test('NBA confirms leg and parent deletions in order before any upserts and retries safely after a leg outage', async (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+  loaded.latestFrame.games[0].away_report.action = 'no_trade';
+  const built = buildNbaCrossMarketV3Batches(loaded, nowMs);
+  const parent = 'src:opp:nba:2026-12-23:OKC-NOP:OKC';
+  const legs = [0, 1].map((slot) => `src:oppleg:nba:2026-12-23:OKC-NOP:OKC:${slot}`);
+  const live = new Set([parent, ...legs]);
+  const events = [];
+  const txs = new Map();
+  let outage = true;
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+    if (url.endsWith('/submit_stream_batch')) {
+      const { source, rows, deleted, batchId } = body;
+      events.push(`${deleted.length ? 'delete' : 'upsert'} ${source}`);
+      if (source === 'OpportunityLegSource' && outage) return Response.json({}, { status: 503 });
+      assert.ok(!deleted.length || !rows.length, 'tombstones must be separate from upserts');
+      txs.set(batchId, body);
+      return Response.json({ transactionId: batchId, state: 'applied' });
+    }
+    if (url.endsWith('/index_status')) {
+      const { source, deleted } = txs.get(body.id);
+      events.push(`confirm ${source}`);
+      for (const key of deleted) live.delete(key);
+      return Response.json({ state: 'applied' });
+    }
+    return Response.json({ status: 'ok' });
+  };
+  const retry = () => pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built, fetchImpl });
+  await assert.rejects(retry(), /503/);
+  assert.deepEqual([...live], [parent, ...legs]);
+  assert.deepEqual(events, ['delete OpportunityLegSource']);
+
+  events.length = 0;
+  outage = false;
+  await retry();
+  assert.deepEqual(events.slice(0, 5), [
+    'delete OpportunityLegSource', 'confirm OpportunityLegSource',
+    'delete OpportunitySource', 'confirm OpportunitySource', 'upsert ExecutionVenueSource',
+  ]);
+  assert.equal(live.size, 0);
+});
+
+test('NBA stream submissions require a transaction ID before polling, further writes or reconciliation', async () => {
+  const built = { nowIso: new Date().toISOString(), orderedBatches: [
+    ['UnderlyingSource', [{ key: 'u', properties: {} }]], ['InstrumentSource', [{ key: 'i', properties: {} }]],
+  ] };
+  for (const response of [{}, { id: '   ' }, { transactionId: 9 }, { transaction: { id: 'nested' } }]) {
+    const paths = [];
+    await assert.rejects(pushToLiveFoundry({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', built,
+      fetchImpl: async (url) => {
+        paths.push(new URL(url).pathname);
+        return Response.json(url.endsWith('/submit_stream_batch') ? response : { state: 'applied' });
+      },
+    }), /transactionId|transaction ID/i);
+    assert.deepEqual(paths, ['/ontology/services/submit_stream_batch']);
+  }
+});
+
+test('NBA deletion requires applied index status even if the submission claims success', async () => {
+  const built = {
+    nowIso: new Date().toISOString(),
+    orderedBatches: [
+      ['OpportunitySource', [{ key: 'src:opp:nba:test', properties: { riskState: 'rejected' } }]],
+      ['OpportunityLegSource', []],
+      ['UnderlyingSource', [{ key: 'u', properties: {} }]],
+    ],
+  };
+  for (const status of [{}, { state: 'failed' }, { state: 'canceled' }]) {
+    const submitted = [];
+    await assert.rejects(pushToLiveFoundry({
+      foundryUrl: 'https://foundry.invalid', token: 'test-token', built,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/index_status')) return Response.json(status);
+        submitted.push(JSON.parse(init.body).source);
+        return Response.json({ id: 'tx', state: 'applied' });
+      },
+    }), /OpportunityLegSource.*state=/);
+    assert.deepEqual(submitted, ['OpportunityLegSource']);
+  }
+});
+
+test('NBA stream removes a missing anchor under an eligible parent and retires both slots on rejection', async (t) => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+
+  // Use the pinned Foundry stream parser and indexer with an in-memory graph
+  // sink. Run the published SQL against its rows, without a freshness filter.
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE objects (type TEXT, id TEXT, props TEXT, PRIMARY KEY (type, id))');
+  const fields = Object.keys(model.object('Opportunity').properties)
+    .map((key) => `json_extract(props, '$.${key}') AS "${key}"`);
+  db.exec(`CREATE VIEW Opportunity AS SELECT ${fields.join(', ')} FROM objects WHERE type = 'Opportunity'`);
+  const parity = db.prepare(document.functionTypes.find((f) => f.apiName === 'QueryPredictionParityOpportunities').implementation.sql);
+  const legs = db.prepare("SELECT id FROM objects WHERE type = 'OpportunityLeg' ORDER BY id");
+  const upsert = db.prepare('INSERT OR REPLACE INTO objects VALUES (?, ?, ?)');
+  const remove = db.prepare('DELETE FROM objects WHERE type = ? AND id = ?');
+  const indexing = new Indexing({ query: (sql) => db.exec(sql) });
+  const batchIds = new Set();
+  const graph = {
+    model,
+    async lockWrites() {},
+    async ingestBatch(changes) {
+      for (const { ref, properties } of changes) {
+        if (properties === null) remove.run(ref.type, ref.id);
+        else upsert.run(ref.type, ref.id, JSON.stringify(properties));
+      }
+    },
+  };
+  const fetchImpl = async (url, init) => {
+    const { _organization, _ontology, ...body } = JSON.parse(init.body);
+    if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
+    if (url.endsWith('/submit_stream_batch') && body.source.startsWith('Opportunity')) {
+      const input = streamBatchSchema.parse(body);
+      assert.ok(!batchIds.has(input.batchId), 'distinct frames must not reuse the same stream batch ID');
+      batchIds.add(input.batchId);
+      const count = await indexing.applyWithRowQuarantine(graph, input, input.batchId);
+      assert.equal(count, input.rows.length + input.deleted.length);
+    }
+    return Response.json({ id: 'tx', state: 'applied' });
+  };
+  const push = (time) => pushToLiveFoundry({
+    foundryUrl: 'https://foundry.invalid', token: 'test-token', fetchImpl, evaluateInEngine: false,
+    built: buildNbaCrossMarketV3Batches(loaded, time),
+  });
+
+  // Three never-published outcomes are already ineligible on the first frame.
+  await push(nowMs);
+  assert.deepEqual(parity.all().map((r) => r.opportunityId), ['src:opp:nba:2026-12-23:OKC-NOP:OKC']);
+  assert.equal(legs.all().length, 2);
+  const away = loaded.latestFrame.games[0].away_report;
+  away.kalshi_mid = null;
+  await push(nowMs + 250);
+  assert.deepEqual(parity.all().map((r) => r.opportunityId), ['src:opp:nba:2026-12-23:OKC-NOP:OKC']);
+  assert.deepEqual(legs.all().map((r) => r.id), ['src:oppleg:nba:2026-12-23:OKC-NOP:OKC:0']);
+  away.action = 'no_trade';
+  for (const offset of [500, 750]) {
+    const { submitted } = await push(nowMs + offset);
+    assert.deepEqual(submitted.filter((b) => b.source.startsWith('Opportunity')).map((b) => b.deletedCount), [8, 4]);
+    assert.deepEqual(parity.all(), []);
+    assert.deepEqual(legs.all(), [], 'deleting absent keys again must be harmless');
+  }
+});
+
+test('NBA cross-market projector bounds relations by month, preserves missing books and enforces knownAt PIT checks', async () => {
   const nowMs = 1_798_000_000_000;
   const dir = makeSampleSnapshotDir(nowMs, { missingBookOnDet: true });
   try {
@@ -219,6 +439,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
         'ExecutionReceiptSource',
         'ExecutionTelemetrySource',
         'MarginAccountSource',
+        'MarketRegimeSource',
         'PortfolioSource',
         'TradingMandateSource',
       ],
@@ -226,7 +447,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.ok(
       builtA.timeSeriesPoints.length > 0
       && builtA.timeSeriesPoints.every((pt) => pt.sync === 'market-mid-price' && pt.datasource === 'MarketSource'),
-      'Real market-mid-price time series must be preserved on Ontology while simulated shadow equity/mandate series stay in shadowTimeSeriesPoints',
+      'Market points must be available for opt-in ingestion independently of shadow equity/mandate series',
     );
     assert.equal(builtA.shadowTimeSeriesPoints.length, 2);
 
@@ -282,11 +503,15 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     );
     assert.equal(scanLookaheadBlocked.scannedMarketCount, 0, 'knownAt > asOf must be excluded from historical scans');
 
-    // Verify pushToLiveFoundry calls submit_stream_batch, ingest_time_series, RelateV3DomainRecords, and function readback
+    // Make the two exclusion rules independent. Only the original OKC signal should be sent.
+    const opportunities = new Map(builtA.orderedBatches).get('OpportunitySource');
+    opportunities[1].properties.isBenchmark = false;
+    opportunities[2].properties.riskState = 'rule_basis_exposed';
     const calls = [];
     const fakeFetch = async (url, init) => {
       const body = JSON.parse(init.body);
       calls.push({ url, body });
+      if (url.endsWith('/read_object')) return Response.json({ ref: body.object });
       if (url.endsWith('/submit_stream_batch')) {
         return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
       }
@@ -313,12 +538,40 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       fetchImpl: fakeFetch,
       etlDir,
     });
-    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
-    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
-    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
-    assert.ok(tsCalls.every((c) => c.body.datasource === 'MarketSource'));
+    assert.equal(pushed.timeSeriesIngested, 0);
+    assert.ok(!calls.some((c) => c.url.endsWith('/ingest_time_series')));
+    const submitted = new Map(calls.filter((c) => c.url.endsWith('/submit_stream_batch'))
+      .map(({ body }) => [body.source, body.rows]));
+    assert.deepEqual(submitted.get('OpportunitySource'), [opportunities[0]]);
+    assert.deepEqual(submitted.get('OpportunityLegSource').map((r) => r.properties.opportunityRef),
+      [opportunities[0].key, opportunities[0].key]);
+    const opportunityBatches = () => calls.filter(({ body }) => body.source?.startsWith('Opportunity')).map(({ body }) => body);
+    const allLegs = new Map(builtA.orderedBatches).get('OpportunityLegSource');
+    assert.deepEqual(opportunityBatches().map((b) => b.source),
+      ['OpportunityLegSource', 'OpportunitySource', 'OpportunitySource', 'OpportunityLegSource']);
+    assert.deepEqual(opportunityBatches().map((b) => b.deleted), [
+      allLegs.slice(2).map((r) => r.key), opportunities.slice(1).map((r) => r.key), [], [],
+    ]);
+    assert.ok(opportunityBatches().every((b) => !b.rows.length || !b.deleted.length));
+    assert.equal(opportunities.length, 4, 'filtering live submissions must not mutate the research projection');
+    const actions = calls.filter((c) => c.body.action === 'RelateV3DomainRecords').map((c) => c.body.input);
+    const expected = {
+      Underlying: 'Market', SettlementUnit: 'Market', Instrument: 'Market', Market: 'Market', MarketRegime: 'Market',
+      Opportunity: 'Opportunity', OpportunityLeg: 'Opportunity', PlaybookProgram: 'Strategy',
+    };
+    assert.equal(actions.length, Object.keys(expected).length);
+    for (const [type, domain] of Object.entries(expected)) {
+      const input = actions.find((a) => a.objectTypes?.[0] === type);
+      assert.deepEqual(input, { domain, objectTypes: [type], objectIds: submitted.get(`${type}Source`).map((r) => r.key) });
+      assert.ok(input.objectIds.length > 0 && input.objectIds.length <= 32);
+    }
     assert.ok(pushed.shadowEtlReceipt?.ok);
     assert.equal(pushed.shadowEtlReceipt.timeSeriesPointCount, 2);
+    const saved = JSON.parse(readFileSync(pushed.shadowEtlReceipt.snapshotPath, 'utf8'));
+    assert.deepEqual(saved.batches.MarketRegimeSource, regimes);
+    for (const row of submitted.get('MarketRegimeSource')) {
+      for (const key of quoteFields) assert.ok(!Object.hasOwn(row.properties, key), key);
+    }
     const streamSourcesPushed = calls
       .filter((c) => c.url.endsWith('/submit_stream_batch'))
       .map((c) => c.body.source);
@@ -327,6 +580,15 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.equal(streamSourcesPushed.includes('TradingMandateSource'), false);
     assert.equal(streamSourcesPushed.includes('ExecutionTelemetrySource'), false);
     assert.equal(pushed.liveEngineScan.actionableCount, 1);
+
+    calls.length = 0;
+    opportunities[0].properties.riskState = 'rejected';
+    await pushToLiveFoundry({ foundryUrl: 'https://foundry.invalid', token: 'test-token', built: builtA, fetchImpl: fakeFetch });
+    assert.deepEqual(opportunityBatches().map(({ rows, deleted }) => ({ rows, deleted })), [
+      { rows: [], deleted: allLegs.map((r) => r.key) },
+      { rows: [], deleted: opportunities.map((r) => r.key) },
+    ]);
+    assert.ok(!calls.some(({ body }) => body.input?.domain === 'Opportunity'));
 
     // Fail-closed: attempting to sneak simulated shadow batches into orderedBatches must throw before any HTTP request
     await assert.rejects(
