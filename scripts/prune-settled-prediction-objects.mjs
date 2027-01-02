@@ -16,7 +16,9 @@ const usage = `node scripts/prune-settled-prediction-objects.mjs [--dry-run | --
   --principal <name> --env-project <name> --port <number>  Local Compose options
 ${UNIFIED_TARGET_USAGE}
 Dry-run reads MondayV3 and lists candidate IDs without writing. Whole connected
-events that do not fit the remaining limit are deferred. Use --apply only with
+events that do not fit the remaining limit are deferred. Expected dates alone
+cannot authorize deletion. Restricted or incomplete report dependencies stop
+the run before the next submission. Use --apply only with
 complete operator visibility and quiescent writers. Stream batches are separate
 transactions. An abort stops later stages and does not roll back earlier ones.`;
 
@@ -47,7 +49,7 @@ export function parsePruneArgs(argv, env = process.env) {
       case '--env-project': opts.project = next(); break;
       case '--port': opts.port = Number(next()); break;
       case '-h': case '--help': opts.help = true; break;
-      default: throw new Error('Unknown option ' + arg);
+      default: throw new Error('Unknown option ' + (arg.match(/^--?[a-zA-Z][a-zA-Z0-9-]*(?==|$)/)?.[0] ?? '(invalid)'));
     }
   }
   limits(opts);
@@ -58,23 +60,26 @@ export function parsePruneArgs(argv, env = process.env) {
 // Select only the necessary stored fields. In particular, do not materialize
 // derived links, time series or any ValidationSplit rows.
 const fields = {
-  Underlying: ['underlyingId', 'kind', 'assetClass', 'expectedResolutionAt', 'mutuallyExclusiveRefs', 'impliesRefs'],
+  Underlying: ['underlyingId', 'kind', 'assetClass', 'expectedResolutionAt', 'mutuallyExclusiveRefs', 'impliesRefs',
+    'eventCheckpoint.lifecycleStage', 'eventCheckpoint.windowRegime', 'eventCheckpoint.observedAt', 'eventCheckpoint.knownAt'],
   Instrument: ['instrumentId', 'productKind', 'status', 'underlyingRef', 'quoteUnderlyingRef',
-    'parityPeerRefs', 'componentInstrumentRefs', 'predictionSpec.closesAt'],
+    'parityPeerRefs', 'componentInstrumentRefs', 'predictionSpec.closesAt', 'predictionSpec.resolutionState'],
   Market: ['marketId', 'instrumentRef', 'venueRef', 'status'],
   MarketRegime: ['regimeId', 'marketRef', 'eventAt', 'knownAt'],
-  Opportunity: ['opportunityId', 'mandateRef', 'paradigm', 'opportunityFamily', 'detectedAt', 'knownAt', 'executable'],
+  Opportunity: ['opportunityId', 'mandateRef', 'programRef', 'paradigm', 'opportunityFamily', 'detectedAt', 'knownAt', 'executable'],
   OpportunityLeg: ['legId', 'opportunityRef', 'marketRef', 'entryAt', 'exitAt'],
   SettlementUnit: ['unitId', 'underlyingRef'],
-  PlaybookProgram: ['programId', 'targetUnderlyingRefs'],
-  TradingMandate: ['mandateId', 'state', 'observedState', 'desiredState', 'targetMarketRefs', 'programRef'],
+  PlaybookProgram: ['programId', 'studyRef', 'baselineProgramRef', 'primaryEvaluationRef', 'targetUnderlyingRefs',
+    'modelArtifactResourceId', 'strategyConfigJson'],
+  TradingMandate: ['mandateId', 'state', 'observedState', 'desiredState', 'targetMarketRefs', 'programRef', 'lastTelemetryRef'],
+  ExecutionTelemetry: ['telemetryId', 'mandateRef', 'marketRef'],
   PositionGroup: ['groupId', 'state', 'mandateRef'],
   Position: ['positionId', 'side', 'quantity', 'marketRef', 'groupRef'],
   OperationalReview: ['reviewId', 'status', 'targetId', 'marketRegimeRef', 'opportunityRef',
     'mandateRef', 'positionGroupRef', 'positionRef', 'studyRef', 'programRef'],
-  Study: ['studyId', 'state', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'forwardPlanJson',
+  Study: ['studyId', 'state', 'parentStudyRef', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'forwardPlanJson',
     'cexReplayRequestJson', 'cexReplayReceiptJson', 'problem', 'falsifiableHypothesis', 'acceptanceCriteria'],
-  EvaluationReport: ['reportId', 'studyRef', 'programRef', 'modelArtifactResourceId', 'restatesReportId'],
+  EvaluationReport: ['reportId', 'markings'],
 };
 
 async function readType(client, type, select = fields[type], filter) {
@@ -91,6 +96,9 @@ async function readType(client, type, select = fields[type], filter) {
       if (ref?.type !== type || typeof id !== 'string' || !id.trim() || p?.[select[0]] !== id || rows.has(id)) {
         throw new Error('Invalid or duplicate ' + type + ' identity');
       }
+      // The engine projects an explicit null for every absent optional property.
+      // A missing column could hide a protection or an active checkpoint.
+      if (select.some(key => !Object.hasOwn(p, key))) throw new Error('Incomplete ' + type + ' inventory projection');
       rows.set(id, { type, id, p });
     }
     cursor = page.cursor;
@@ -105,14 +113,30 @@ async function readType(client, type, select = fields[type], filter) {
 async function inventory(client) {
   const data = {};
   for (const type of Object.keys(fields)) data[type] = await readType(client, type);
-  // Report references can also occur in prediction detail JSON. Exclude
-  // restricted content at the server, keeping the identifier-only scan above.
-  const reports = await readType(client, 'EvaluationReport', ['reportId', 'predictionMetricsJson'], UNMARKED_SQL_FILTER_GUARD);
-  for (const { id, p } of reports.values()) {
-    const report = data.EvaluationReport.get(id);
-    if (!report) throw new Error('EvaluationReport inventory changed');
-    report.p.predictionMetricsJson = p.predictionMetricsJson;
+  // There is no complete dependency projection for restricted reports. Stop
+  // before requesting detail, and keep the server filter in case markings change.
+  const metadata = data.EvaluationReport;
+  for (const { p } of metadata.values()) {
+    if (!Array.isArray(p.markings) || p.markings.length) {
+      throw new Error('EvaluationReport dependencies unavailable for restricted or unknown markings');
+    }
   }
+  const detail = ['reportId', 'studyRef', 'programRef', 'modelArtifactResourceId', 'restatesReportId', 'predictionMetricsJson'];
+  const reports = await readType(client, 'EvaluationReport', detail, UNMARKED_SQL_FILTER_GUARD);
+  if (reports.size !== metadata.size) throw new Error('Incomplete EvaluationReport inventory');
+  for (const { id, p } of reports.values()) {
+    if (!metadata.has(id) || typeof p.studyRef !== 'string' || !p.studyRef.trim()) {
+      throw new Error('Incomplete EvaluationReport dependencies');
+    }
+    if (p.predictionMetricsJson !== null) {
+      try {
+        const parsed = JSON.parse(p.predictionMetricsJson);
+        if (!parsed || typeof parsed !== 'object') throw new Error();
+        p.predictionMetricsJson = parsed;
+      } catch { throw new Error('Invalid EvaluationReport dependency JSON'); }
+    }
+  }
+  data.EvaluationReport = reports;
   return data;
 }
 
@@ -124,7 +148,7 @@ function isProtectedRoot({ type, p }) {
     case 'Position':
       // No status column on Position. Only explicit flat, exact decimal zero is safe.
       return p.side !== 'flat' || !/^[+-]?0+(?:\.0+)?$/.test(p.quantity);
-    case 'OperationalReview': return !['resolved', 'dismissed', 'mitigated'].includes(p.status);
+    case 'OperationalReview': return !['resolved', 'dismissed'].includes(p.status);
     case 'Study': return !['Stopped', 'Concluded'].includes(p.state);
     case 'EvaluationReport': // immutable, no retirement state
     case 'SettlementUnit': return true;
@@ -132,45 +156,58 @@ function isProtectedRoot({ type, p }) {
   }
 }
 
-// Track refs from active roots through mandates, programs, groups and studies.
-// Match resource IDs in arrays and structured JSON as well as scalar *Ref fields.
-function protectedIds(data) {
+// A root can reach an event through either side of a relationship, including
+// scalar history keys. Cross event boundaries only through actual dependencies,
+// never through common labels, venue IDs, quantities or lifecycle states.
+function protectedIds(data, neighbors) {
   const ids = new Set();
-  const dependents = new Map();
-  const add = (from, to) => {
-    if (!dependents.has(from)) dependents.set(from, []);
-    dependents.get(from).push(to);
+  const edges = new Map();
+  const connect = (a, b) => {
+    if (!b || a === b) return;
+    if (!edges.has(a)) edges.set(a, new Set());
+    if (!edges.has(b)) edges.set(b, new Set());
+    edges.get(a).add(b);
+    edges.get(b).add(a);
   };
-  for (const [type, rows] of Object.entries(data)) {
-    if (stages.includes(type)) continue;
-    for (const row of rows.values()) {
-      if (isProtectedRoot(row)) ids.add(row.id);
-      if (type === 'Position' && row.p.groupRef) {
-        add(row.p.groupRef, row.id);
-        if (!data.PositionGroup.has(row.p.groupRef)) ids.add(row.id);
+  for (const [row, peers] of neighbors) for (const peer of peers) connect(row.id, peer.id);
+  const known = new Set(Object.values(data).flatMap(rows => [...rows.keys()]));
+  function collect(id, value) {
+    if (typeof value === 'string') {
+      if (known.has(value)) connect(id, value);
+      if (/^\s*[\[{]/.test(value)) {
+        try { collect(id, JSON.parse(value)); } catch { /* free-form study text */ }
       }
-      const collect = value => {
-        if (typeof value === 'string') {
-          add(row.id, value);
-          if (/^\s*[\[{]/.test(value)) {
-            try { collect(JSON.parse(value)); } catch { /* plain text */ }
-          }
-          for (const token of value.match(/src:[\w.:/-]+/g) ?? []) {
-            add(row.id, token);
-            if (token.endsWith('.')) add(row.id, token.slice(0, -1));
-          }
-        } else if (value && typeof value === 'object') {
-          for (const child of Object.values(value)) collect(child);
-        }
-      };
-      collect(row.p);
+      for (const token of value.match(/(?:src|gov):[\w.:/-]+/g) ?? []) {
+        connect(id, token);
+        if (token.endsWith('.')) connect(id, token.slice(0, -1));
+      }
+    } else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        if (known.has(key)) connect(id, key);
+        collect(id, child);
+      }
     }
   }
-  // Set iteration also visits newly reached dependencies.
-  for (const id of ids) for (const ref of dependents.get(id) ?? []) ids.add(ref);
-  for (const { id, p } of data.Opportunity.values()) {
-    if (p.mandateRef && (ids.has(p.mandateRef) || !data.TradingMandate.has(p.mandateRef))) ids.add(id);
+  for (const [type, rows] of Object.entries(data)) {
+    if (stages.includes(type) && type !== 'Opportunity') continue;
+    for (const row of rows.values()) {
+      const { id, p } = row;
+      if (isProtectedRoot(row)) ids.add(id);
+      if (type === 'Position' && p.groupRef && !data.PositionGroup.has(p.groupRef)) ids.add(id);
+      if (type === 'Opportunity' && p.mandateRef && !data.TradingMandate.has(p.mandateRef)) ids.add(id);
+      for (const [key, value] of Object.entries(p)) {
+        if (value == null || key === fields[type][0]) continue;
+        if (/Refs?$/.test(key) || key === 'targetId') {
+          for (const target of Array.isArray(value) ? value : [value]) connect(id, target);
+        } else if (/Ids?$|Json$/.test(key) || ['problem', 'falsifiableHypothesis', 'acceptanceCriteria'].includes(key)) {
+          collect(id, value);
+        }
+      }
+    }
   }
+  // Set iteration visits newly reached dependencies, including reverse program
+  // matches and their legs, until the entire connected chain is protected.
+  for (const id of ids) for (const ref of edges.get(id) ?? []) ids.add(ref);
   return ids;
 }
 
@@ -244,22 +281,21 @@ function components(data) {
     }
     if ([...group].every(r => !blocked.has(r) && isPrediction(r))) groups.push([...group]);
   }
-  return groups;
+  return { groups, neighbors };
 }
 
-const terminal = new Set(['settled', 'halted', 'delisted']);
 function expired(group, cutoff) {
   const old = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)
     && Date.parse(value) < cutoff;
-  const byType = type => group.filter(row => row.type === type);
-  const instruments = byType('Instrument');
-  const markets = byType('Market');
-  // A stale quote by itself is not settlement of a trading contract. Use the
-  // latest observation as an age floor and require expiry or a terminal status.
+  const underlyings = group.filter(row => row.type === 'Underlying');
+  const instruments = group.filter(row => row.type === 'Instrument');
+  // Expected dates, scheduled closes and observation times establish age only.
+  // A disconnected opportunity, temporary halt or stale quote never proves expiry.
+  if (!underlyings.length) return false;
   let dated = false;
   for (const { type, p } of group) {
-    const clocks = [p.expectedResolutionAt, p['predictionSpec.closesAt'], p.predictionSpec?.closesAt,
-      p.eventAt, p.knownAt, p.detectedAt, p.entryAt, p.exitAt].filter(t => t != null);
+    const clocks = [p.expectedResolutionAt, p['predictionSpec.closesAt'], p['eventCheckpoint.observedAt'],
+      p['eventCheckpoint.knownAt'], p.eventAt, p.knownAt, p.detectedAt, p.entryAt, p.exitAt].filter(t => t != null);
     if (clocks.some(t => !old(t))) return false;
     if (clocks.length) dated = true;
     if (type === 'MarketRegime' && !old(p.eventAt)) return false;
@@ -267,24 +303,32 @@ function expired(group, cutoff) {
     if (type === 'OpportunityLeg' && !old(p.entryAt)) return false;
   }
   if (!dated) return false;
-  return byType('Underlying').every(({ id, p }) => {
-    if (old(p.expectedResolutionAt)) return true;
+  return underlyings.every(({ id, p }) => {
+    const stage = p['eventCheckpoint.lifecycleStage'];
+    const window = p['eventCheckpoint.windowRegime'];
+    const observed = p['eventCheckpoint.observedAt'];
+    const checkpoint = [stage, window, observed, p['eventCheckpoint.knownAt']].some(v => v != null);
+    if (checkpoint && (stage !== 'settled' || !old(observed) || !['quiescent_safe', 'frozen'].includes(window))) return false;
     const contracts = instruments.filter(i => i.p.underlyingRef === id);
-    return contracts.length > 0 && contracts.every(i => {
-      if (terminal.has(i.p.status) || old(i.p['predictionSpec.closesAt'] ?? i.p.predictionSpec?.closesAt)) return true;
-      const listings = markets.filter(m => m.p.instrumentRef === i.id);
-      return listings.length > 0 && listings.every(m => terminal.has(m.p.status));
+    if (!contracts.length) return checkpoint;
+    return contracts.every(({ p: contract }) => {
+      const state = contract['predictionSpec.resolutionState'];
+      if (['settled', 'resolved', 'void'].includes(state)) return true;
+      if (state === 'closed') return old(contract['predictionSpec.closesAt']);
+      if (state != null) return false;
+      return checkpoint || ['settled', 'delisted'].includes(contract.status);
     });
   });
 }
 
 const perType = fn => Object.fromEntries(stages.map(type => [type, fn(type)]));
 function plan(data, cutoff, maxDelete) {
-  const protectedSet = protectedIds(data);
+  const { groups: componentsByEvent, neighbors } = components(data);
+  const protectedSet = protectedIds(data, neighbors);
   const protectedSkipped = perType(() => 0);
   const eligibleCounts = perType(() => 0);
   const candidates = perType(() => []);
-  const groups = components(data).filter(group => expired(group, cutoff));
+  const groups = componentsByEvent.filter(group => expired(group, cutoff));
   // Stable selection across pages and repeated dry runs, independent of query order.
   for (const group of groups) group.sort((a, b) => a.id.localeCompare(b.id));
   groups.sort((a, b) => a[0].id.localeCompare(b[0].id));
@@ -347,7 +391,9 @@ export async function pruneSettledPredictionObjects(opts, {
     deletedCounts: perType(() => 0), transactions: [],
   };
   try {
-    const client = await getClient(opts, opts.principal);
+    let client;
+    try { client = await getClient(opts, opts.principal); }
+    catch { throw new Error('Cannot initialize Foundry client. Check --foundry-url and --token or --token-file'); }
     const data = await inventory(client);
     Object.assign(receipt, plan(data, cutoff, maxDelete));
     if (receipt.dryRun) return receipt;

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Ontology, validator } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { Actions } from '@mdn-foundry/engine/packages/runtime/actions.js';
@@ -19,12 +20,32 @@ const clocks = {
 };
 // Synthetic *manifest* fixtures only, never market rows or purported live evidence.
 const venues = ['bybit', 'bitget', 'binance', 'okx', 'example-venue'];
-const rawBytes = Buffer.from(JSON.stringify(clocks) + '\n');
-const fundingBytes = Buffer.from(JSON.stringify({ ...clocks, venues }) + '\n');
+const rawVenues = ['binance', 'bitget', 'bybit', 'okx'];
+const bytes = data => Buffer.from(JSON.stringify(data) + '\n');
+const rawParts = (day, bucket, hour, codec) => rawVenues.map(venue => ({
+  uri: 'gs://' + bucket + '/market_raw/' + day + '/' + venue + '_trades_' + hour + '.ndjson.' + codec,
+  sha256: sha(day + venue + hour), venues: [venue],
+  first_ms: Date.parse(day + 'T' + hour + ':00:00Z'), last_ms: Date.parse(day + 'T' + hour + ':59:59.999Z'),
+}));
+const rawManifest = {
+  schema: 'monday.market_raw.v1', ...clocks, venues: rawVenues,
+  parts: [...rawParts('2025-01-01', 'monday-oi-research-2026', '00', 'gz'),
+    ...rawParts('2025-01-01', 'monday-oi-research-2026', '10', 'gz')
+      .map(p => ({ ...p, last_ms: p.first_ms }))],
+};
+const fundingManifest = {
+  schema: 'monday.funding_lake.v1', ...clocks, venues,
+  parts: [{ uri: 'gs://monday-oi-research-2026/funding_lake/2025-01-01.ndjson.gz',
+    sha256: sha('funding-part'), venues, first_ms: Date.parse(clocks.coverageStartUtc),
+    last_ms: Date.parse(clocks.coverageEndUtc) }],
+};
+const rawBytes = bytes(rawManifest);
+const fundingBytes = bytes(fundingManifest);
 const archive = {
   schema: 'monday.nba_quote_archive.v1', tail_sha256: sha('test-tail'), frame_count: 2,
   parts: [{ day: '2025-01-01', first_ms: Date.parse(clocks.coverageStartUtc),
-    last_ms: Date.parse(clocks.coverageEndUtc), sha256: sha('test-partition') }],
+    last_ms: Date.parse(clocks.coverageEndUtc), sha256: sha('test-partition'), frames: 2,
+    market_rows: 4, acquisition_errors: 0, empty_frames: 0, ambiguous_rows: 0 }],
 };
 const nbaBytes = Buffer.from(JSON.stringify(archive, null, 2) + '\n');
 const raw = {
@@ -46,6 +67,17 @@ function file(t, bytes) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'manifest.json');
   writeFileSync(path, bytes);
+  return path;
+}
+
+function bundle(t, entries = pointers.map((pointer, i) => [pointer, [rawBytes, fundingBytes, nbaBytes][i]])) {
+  const path = file(t, '[]');
+  const list = entries.map(([pointer, content], i) => {
+    const manifestFile = 'index-' + i + '.json';
+    writeFileSync(join(dirname(path), manifestFile), content);
+    return { ...pointer, manifestFile };
+  });
+  writeFileSync(path, JSON.stringify(list));
   return path;
 }
 
@@ -89,10 +121,10 @@ test('dry-run previews all three IDs offline and never substitutes placeholder d
   assert.equal(preview.requiresManifest, true);
   assert.deepEqual(preview.sources.map(s => s.sourceId), pointers.map(p => 'gov:hist-src:' + p.sourceSlug));
   assert.ok(preview.sources.every(p => !p.indexSha256));
-  const args = ['--manifest-file', file(t, JSON.stringify(pointers)), '--token', 'test-secret'];
+  const args = ['--manifest-file', bundle(t), '--token', 'test-secret'];
   const result = await syncInternalGcsCatalogs(parseCatalogArgs(args, {}), offline);
   assert.equal(result.dryRun, true);
-  assert.deepEqual(result.sources, pointers.map(p => buildInternalGcsCatalog(p)));
+  assert.deepEqual(result.sources, pointers.map((p, i) => buildInternalGcsCatalog(p, [rawBytes, fundingBytes, nbaBytes][i])));
   assert.ok(!JSON.stringify(result).includes('test-secret'));
   await assert.rejects(syncInternalGcsCatalogs(parseCatalogArgs(['--apply'], {}), offline), /manifest evidence/);
   assert.throws(() => parseCatalogArgs(['--apply', '--dry-run']), /Choose/);
@@ -100,7 +132,7 @@ test('dry-run previews all three IDs offline and never substitutes placeholder d
 
 test('three real MondayV3 action submissions, exact readback, zero-write replay and causal update', async t => {
   const client = engine();
-  const opts = parseCatalogArgs(['--apply', '--manifest-file', file(t, JSON.stringify(pointers))], {});
+  const opts = parseCatalogArgs(['--apply', '--manifest-file', bundle(t)], {});
   const run = () => syncInternalGcsCatalogs(opts, { getClient: () => client });
   const first = await run();
   assert.deepEqual(first.registered, pointers.map(p => 'gov:hist-src:' + p.sourceSlug));
@@ -125,10 +157,13 @@ test('three real MondayV3 action submissions, exact readback, zero-write replay 
   }
   assert.deepEqual((await run()).unchanged, first.registered);
   assert.equal(client.calls.length, 3);
-  const next = { ...raw, manifestSha256: sha('test update') };
-  opts.manifestFile = file(t, JSON.stringify([next]));
+  const changed = structuredClone(rawManifest);
+  changed.parts[0].sha256 = sha('corrected partition');
+  const update = () => bundle(t, [[{ ...raw, knownAt: changed.knownAt, manifestSha256: sha(bytes(changed)) }, bytes(changed)]]);
+  opts.manifestFile = update();
   await assert.rejects(run(), /operator/); // changed digest at identical knownAt
-  opts.manifestFile = file(t, JSON.stringify([{ ...next, knownAt: '2025-01-02T00:00:00.000Z' }]));
+  changed.knownAt = '2025-01-02T00:00:00.000Z';
+  opts.manifestFile = update();
   assert.deepEqual((await run()).registered, [first.registered[0]]);
   assert.equal(client.store.get(first.registered[0]).properties.createdAt, clocks.knownAt);
   assert.deepEqual((await run()).unchanged, [first.registered[0]]);
@@ -141,10 +176,10 @@ test('NBA raw manifest file hashes original bytes, derives coverage, checks dige
   const args = ['--source', nba.sourceSlug, '--manifest-uri', nba.manifestUri, '--manifest-file', file(t, nbaBytes),
     '--known-at', clocks.knownAt, '--upstream-updated-at', clocks.upstreamUpdatedAt];
   const result = await syncInternalGcsCatalogs(parseCatalogArgs(args, {}));
-  assert.deepEqual(result.sources, [buildInternalGcsCatalog(nba)]);
+  assert.deepEqual(result.sources, [buildInternalGcsCatalog(nba, nbaBytes)]);
   assert.doesNotMatch(JSON.stringify(result), new RegExp(archive.tail_sha256 + '|' + archive.parts[0].sha256));
   assert.throws(() => buildInternalGcsCatalog(nba, nbaBytes.subarray(0, -1)), /SHA-256/);
-  assert.throws(() => buildInternalGcsCatalog({ ...nba, manifestSha256: sha('different') }), /filename/);
+  assert.throws(() => buildInternalGcsCatalog({ ...nba, manifestUri: nba.manifestUri.replace(sha(nbaBytes), sha('different')) }, nbaBytes), /filename/);
   const invalid = Buffer.from(JSON.stringify({ ...archive, parts: [{ ...archive.parts[0], day: '2025-02-01' }] }));
   assert.throws(() => buildInternalGcsCatalog({
     ...nba, manifestSha256: sha(invalid), manifestUri: nba.manifestUri.replace(sha(nbaBytes), sha(invalid)),
@@ -153,24 +188,95 @@ test('NBA raw manifest file hashes original bytes, derives coverage, checks dige
 
 test('CEX metadata uses both ADR-0009 regions at the cutover and preserves distinct funding venues', () => {
   const end = '2026-12-29T00:00:00.000Z';
-  const p = buildInternalGcsCatalog({ ...raw, knownAt: end, upstreamUpdatedAt: end, coverageEndUtc: end });
+  const cutover = { ...rawManifest, knownAt: end, upstreamUpdatedAt: end,
+    coverageStartUtc: '2026-12-27T23:00:00.000Z', coverageEndUtc: '2026-12-28T00:59:59.999Z',
+    parts: [...rawParts('2026-12-27', 'monday-oi-research-2026', '23', 'gz'),
+      ...rawParts('2026-12-28', 'monday-market-raw-tyo-2026', '00', 'zst')] };
+  const p = buildInternalGcsCatalog({ sourceSlug: raw.sourceSlug, manifestUri: raw.manifestUri,
+    manifestSha256: sha(bytes(cutover)) }, bytes(cutover));
   const bybit = JSON.parse(p.supportedSeriesJson).filter(s => s.venue === 'bybit');
   assert.deepEqual(bybit.map(s => s.seriesPath.split('/')[2]), ['monday-oi-research-2026', 'monday-market-raw-tyo-2026']);
   assert.equal(Date.parse(bybit[0].coverageEndUtc) + 1, Date.parse(bybit[1].coverageStartUtc));
-  assert.deepEqual(buildInternalGcsCatalog({ ...funding, venues: undefined }, fundingBytes), buildInternalGcsCatalog(funding));
-  assert.throws(() => buildInternalGcsCatalog({ ...funding, venues: venues.slice(1) }), /five/);
-  assert.throws(() => buildInternalGcsCatalog({ ...raw, knownAt: clocks.coverageStartUtc }), /chronology/);
-  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestSha256: undefined }), /SHA-256/);
-  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestUri: funding.manifestUri }), /URI/);
-  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestUri: raw.manifestUri + '?signature=x' }), /URI/);
+  assert.deepEqual(buildInternalGcsCatalog({ ...funding, venues: undefined }, fundingBytes), buildInternalGcsCatalog(funding, fundingBytes));
+  assert.throws(() => buildInternalGcsCatalog({ ...funding, venues: venues.slice(1) }, fundingBytes), /venue/i);
+  assert.throws(() => buildInternalGcsCatalog({ ...raw, knownAt: clocks.coverageStartUtc }, rawBytes), /disagrees/);
+  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestSha256: undefined }, rawBytes), /SHA-256/);
+  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestUri: funding.manifestUri }, rawBytes), /URI/);
+  assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestUri: raw.manifestUri + '?signature=x' }, rawBytes), /URI/);
   assert.throws(() => buildInternalGcsCatalog({ ...raw, coverageStartUtc: clocks.coverageEndUtc }, rawBytes), /disagrees/);
 });
 
-test('digest-only CLI validates evidence before contacting Foundry and requires post-write readback', async () => {
+test('digest-only CLI refuses registration before contacting Foundry and verified writes require readback', async t => {
   const args = ['--source', raw.sourceSlug, '--manifest-uri', raw.manifestUri, '--manifest-sha256', raw.manifestSha256,
     '--coverage-start', clocks.coverageStartUtc, '--coverage-end', clocks.coverageEndUtc, '--known-at', clocks.knownAt,
     '--upstream-updated-at', clocks.upstreamUpdatedAt, '--org', 'monday', '--ontology', 'MondayV3'];
-  assert.deepEqual((await syncInternalGcsCatalogs(parseCatalogArgs(args, {}))).sources, [buildInternalGcsCatalog(raw)]);
+  const offline = { getClient: () => assert.fail('unexpected connection') };
+  await assert.rejects(syncInternalGcsCatalogs(parseCatalogArgs([...args, '--apply'], {}), offline), /manifest file/i);
+  await assert.rejects(syncInternalGcsCatalogs(parseCatalogArgs(['--apply', '--manifest-file',
+    file(t, JSON.stringify(pointers))], {}), offline), /manifest file/i);
+  args.push('--manifest-file', file(t, rawBytes));
+  assert.deepEqual((await syncInternalGcsCatalogs(parseCatalogArgs(args, {}))).sources, [buildInternalGcsCatalog(raw, rawBytes)]);
   const client = { query: async () => ({ items: [] }), apply: async () => ({ ok: true }) };
   await assert.rejects(syncInternalGcsCatalogs(parseCatalogArgs([...args, '--apply'], {}), { getClient: () => client }), /Readback/);
+});
+
+test('no digest-only, trivial, sentinel or mismatched manifest evidence is admitted', () => {
+  assert.throws(() => buildInternalGcsCatalog(raw), /manifest file/i);
+  for (const digest of ['0'.repeat(64), 'a'.repeat(64), 'deadbeef'.repeat(8), '0123456789abcdef'.repeat(4),
+    sha(''), sha('{}'), sha('placeholder'), sha('unrelated')]) {
+    assert.throws(() => buildInternalGcsCatalog({ ...raw, manifestSha256: digest }, rawBytes), /SHA-256/);
+  }
+});
+
+test('CEX indexes enforce lake identity, closed metadata, partition locations, venue coverage and actual bounds', () => {
+  for (const [pointer, source] of [[raw, rawManifest], [funding, fundingManifest]]) {
+    const rejects = value => {
+      const content = bytes(value);
+      assert.throws(() => buildInternalGcsCatalog({ ...pointer, manifestSha256: sha(content) }, content));
+    };
+    for (const bad of [null, {}, [], clocks, { ...source, schema: 'monday.other.v1' }, { ...source, rows: [] },
+      { ...source, venues: [] }, { ...source, parts: [] }, { ...source, upstreamUpdatedAt: undefined },
+      { ...source, knownAt: 'invalid' }, { ...source, parts: [...source.parts, source.parts[0]] },
+      { ...source, coverageStartUtc: '2024-12-31T23:59:59.000Z' }]) rejects(bad);
+    for (const patch of [
+      { sha256: 'f'.repeat(64) }, { sha256: sha('placeholder') }, { venues: [] }, { venues: ['unknown'] },
+      { first_ms: 0 }, { last_ms: null }, { uri: 'gs://other/elsewhere.ndjson.gz' }, { quotes: [] },
+    ]) {
+      const bad = structuredClone(source);
+      Object.assign(bad.parts[0], patch);
+      rejects(bad);
+    }
+    rejects({ ...source, parts: source.parts.filter(p => !p.venues.includes('binance')) });
+  }
+});
+
+test('NBA manifests match the writer schema, frame counts, partition evidence and calendar bounds', () => {
+  const rejects = data => {
+    const content = bytes(data), digest = sha(content);
+    assert.throws(() => buildInternalGcsCatalog({ ...nba, manifestSha256: digest,
+      manifestUri: nba.manifestUri.replace(nba.manifestSha256, digest) }, content));
+  };
+  for (const bad of [null, {}, { ...archive, schema: 'v2' }, { ...archive, tail_sha256: '0'.repeat(64) },
+    { ...archive, frame_count: 3 }, { ...archive, parts: [] }, { ...archive, quotes: [] }]) rejects(bad);
+  for (const patch of [{ frames: 0 }, { sha256: '1234'.repeat(16) }, { first_ms: 0 }, { market_rows: -1 },
+    { empty_frames: 2, market_rows: 0 }, { empty_frames: 3 }, { acquisition_errors: null }, { ambiguous_rows: 5 }, { rawPayload: 'bad' }]) {
+    rejects({ ...archive, parts: [{ ...archive.parts[0], ...patch }] });
+  }
+});
+
+test('invalid last manifest fails a whole batch before contacting Foundry', async t => {
+  const bad = bytes({});
+  const path = bundle(t, [[raw, rawBytes], [{ ...funding, manifestSha256: sha(bad) }, bad]]);
+  await assert.rejects(syncInternalGcsCatalogs(parseCatalogArgs(['--manifest-file', path, '--apply'], {}), {
+    getClient: () => assert.fail('unexpected connection'),
+  }), /manifest/i);
+});
+
+test('catalog CLI errors never print option values or file paths', () => {
+  for (const args of [['--token=private-value'], ['--key=private-value'], ['private-value'], ['--manifest-file', 'private-value']]) {
+    const result = spawnSync(process.execPath, ['scripts/sync-internal-gcs-catalogs.mjs', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stderr + result.stdout, /private-value/);
+    if (args[0].startsWith('--')) assert.ok(result.stderr.includes(args[0].split('=')[0]));
+  }
 });

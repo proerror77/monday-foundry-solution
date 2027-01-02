@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { streamBatchSchema } from '@mdn-foundry/engine/packages/runtime/inbound-listeners.js';
@@ -19,11 +20,12 @@ const money = { assetId: 'USD', amount: '1' };
 const evidenceDigest = 'a'.repeat(64);
 
 function row(type, id, properties = {}) {
-  return { ref: { type, id }, properties: { [model.object(type).primaryKey]: id, title: type, ...properties } };
+  return { ref: { type, id }, properties: { [model.object(type).primaryKey]: id, title: type,
+    ...(type === 'EvaluationReport' && { markings: [], studyRef: 'report-study' }), ...properties } };
 }
 
 // Exercise the actual projector key variants, including NBA without an
-// expectedResolutionAt, and expired Polymarket projections still marked trading.
+// expectedResolutionAt, and Polymarket with an explicit resolution.
 function event(tag = 'nba', game = 'game-1') {
   const nba = tag === 'nba';
   const u = 'src:underlying:' + tag + ':' + game;
@@ -35,7 +37,8 @@ function event(tag = 'nba', game = 'game-1') {
   const rows = [
     row('Underlying', u, { kind: 'world_event', assetClass: 'prediction_market', symbol: 'GAME',
       ...(!nba ? { expectedResolutionAt: old } : {}) }),
-    row('Instrument', i, { productKind: 'prediction_outcome', underlyingRef: u, status: nba ? 'settled' : 'trading' }),
+    row('Instrument', i, { productKind: 'prediction_outcome', underlyingRef: u, status: nba ? 'settled' : 'delisted',
+      ...(!nba && { predictionSpec: { eventId: game, marketId: m, outcomeId: 'yes', resolutionState: 'resolved' } }) }),
     row('Market', m, { venueRef: 'src:market:polymarket', instrumentRef: i, status: nba ? 'halted' : 'trading' }),
     row('MarketRegime', r, { marketRef: m, regimeState: 'normal', eventAt: old, knownAt: old,
       sourceSystem: 'test', evidenceDigest }),
@@ -87,7 +90,8 @@ function engine(rows, { pageSize = 100, submit, status, onApplied, queryOverride
         if (override) return override;
         const offset = Number(cursor ?? 0);
         const end = offset + Math.min(pageSize, limit);
-        const all = [...objects.values()].filter(o => o.ref.type === type);
+        const all = [...objects.values()].filter(o => o.ref.type === type && (!query.filter
+          || !o.properties.markings?.some(mark => ['SEALED_HOLDOUT', 'FOLD_VALIDATION'].includes(mark))));
         const items = all.slice(offset, end).map(({ ref, properties }) => ({
           ref, properties: Object.fromEntries(select.map(k =>
             [k, k.split('.').reduce((p, key) => p?.[key], properties) ?? null])),
@@ -250,14 +254,14 @@ test('shared outcome peers, multi-market legs and a late-page protected market p
   assert.deepEqual((await mixed.run()).protectedSkipped, { ...counts(2), OpportunityLeg: 3 });
 });
 
-test('legless NCAA forecasts follow their instrument through the event deadline and open mandates', async () => {
+test('legless NCAA forecasts follow their settled instrument and open mandates', async () => {
   const suffix = 'ncaaw:2026-12-17:1234';
   const u = 'src:underlying:' + suffix;
   const i = 'src:instrument:' + suffix + ':away';
   const m = 'src:market:model:' + suffix + ':away';
   const rows = [
     row('Underlying', u, { kind: 'world_event', assetClass: 'prediction_market', expectedResolutionAt: old }),
-    row('Instrument', i, { productKind: 'prediction_outcome', underlyingRef: u, status: 'trading' }),
+    row('Instrument', i, { productKind: 'prediction_outcome', underlyingRef: u, status: 'settled' }),
     row('Market', m, { instrumentRef: i, venueRef: 'src:market:espn-d1-model-reference', status: 'trading' }),
     row('MarketRegime', 'src:regime:model:' + suffix + ':away', { marketRef: m, eventAt: old }),
     row('Opportunity', 'src:opp:' + suffix + ':away', { paradigm: 'prediction_parity', executable: false, detectedAt: old }),
@@ -342,5 +346,150 @@ test('missing, truncated, cyclic or unauthorized protection inventories abort be
     const client = engine(event().rows, { queryOverride: q => q.type === 'Position' ? result() : null });
     await assert.rejects(client.run(['--apply']), /inventory|identity|cursor|403/);
     assert.deepEqual(client.calls, []);
+  }
+});
+
+test('only resolved and dismissed reviews release their targets', async () => {
+  const a = event();
+  for (const status of ['mitigated', 'hard_blocked', 'acknowledged', 'pending_review', 'investigating', 'new_state', null]) {
+    const client = engine([...a.rows, row('OperationalReview', 'review', { status, targetId: a.r })]);
+    assert.deepEqual((await client.run(['--apply'])).protectedSkipped, counts(1), status);
+    assert.deepEqual(client.calls, []);
+  }
+  for (const status of ['resolved', 'dismissed']) {
+    const client = engine([...a.rows, row('OperationalReview', 'review', { status, targetId: a.o })]);
+    assert.deepEqual((await client.run()).eligibleCounts, counts(1));
+  }
+});
+
+test('study parent and program references protect matched opportunities in both directions', async () => {
+  const a = event();
+  a.rows[4].properties.programRef = 'matched';
+  const program = row('PlaybookProgram', 'matched', { studyRef: 'parent' });
+  const stopped = row('Study', 'parent', { state: 'Stopped' });
+  const client = engine([...a.rows, program, stopped,
+    row('Study', 'active', { state: 'Executing', parentStudyRef: 'parent' })]);
+  assert.deepEqual((await client.run(['--apply'])).protectedSkipped, counts(1));
+  assert.deepEqual(client.calls, []);
+
+  const reverse = engine([...a.rows, row('Study', 'parent', { state: 'Planning' }),
+    row('Study', 'child', { state: 'Concluded', parentStudyRef: 'parent' }),
+    row('PlaybookProgram', 'matched', { studyRef: 'child' })]);
+  assert.deepEqual((await reverse.run()).protectedSkipped, counts(1));
+});
+
+test('mandates protect baseline targets, telemetry markets and matched programs transitively', async () => {
+  const a = event(), b = event('poly', 'second');
+  a.rows[4].properties.programRef = 'baseline';
+  const mandate = row('TradingMandate', 'mandate', { state: 'Authorized', programRef: 'challenger' });
+  const programs = [
+    row('PlaybookProgram', 'challenger', { baselineProgramRef: 'baseline' }),
+    row('PlaybookProgram', 'baseline', { targetUnderlyingRefs: [b.u] }),
+  ];
+  const client = engine([...a.rows, ...b.rows, ...programs, mandate]);
+  assert.deepEqual((await client.run(['--apply'])).protectedSkipped, counts(2));
+  assert.deepEqual(client.calls, []);
+  for (const ref of [{ lastTelemetryRef: 'last' }, {}]) {
+    const telemetry = engine([...b.rows,
+      row('TradingMandate', 'mandate', { state: 'Suspended', ...ref }),
+      row('ExecutionTelemetry', 'last', { marketRef: b.m, mandateRef: ref.lastTelemetryRef ? 'other' : 'mandate' })]);
+    assert.deepEqual((await telemetry.run(['--apply'])).protectedSkipped, counts(1));
+    assert.deepEqual(telemetry.calls, []);
+  }
+});
+
+test('protection crosses legs, reverse program matches and their other events to a fixed point', async () => {
+  const a = event(), b = event('poly', 'other'), independent = event('nba', 'separate');
+  for (const e of [a, b]) e.rows[4].properties.programRef = 'shared';
+  const client = engine([...a.rows, ...b.rows, ...independent.rows, row('PlaybookProgram', 'shared'),
+    row('Position', 'open', { side: 'long', quantity: '1', marketRef: a.m })]);
+  const plan = await client.run(['--apply']);
+  assert.deepEqual(plan.protectedSkipped, counts(2));
+  assert.deepEqual(plan.deletedCounts, counts(1));
+  assert.deepEqual(plan.candidates.Market, [independent.m]);
+});
+
+test('restricted or unknown markings abort before requesting report contents', async () => {
+  const a = event();
+  for (const markings of [['SEALED_HOLDOUT'], ['FOLD_VALIDATION'], null]) {
+    const client = engine([...a.rows, row('EvaluationReport', 'report', { markings })]);
+    await assert.rejects(client.run(['--apply']), /EvaluationReport/);
+    assert.deepEqual(client.calls, []);
+    const queries = client.queries.filter(q => q.type === 'EvaluationReport');
+    assert.ok(queries.every(q => !q.select.includes('predictionMetricsJson')));
+  }
+});
+
+test('omitted or invalid report dependency details abort the entire plan, including between stages', async () => {
+  const a = event();
+  for (const result of [{ items: [] }, { items: [row('EvaluationReport', 'report')] },
+    ...[{ predictionMetricsJson: '{bad json' }, { studyRef: null }, { reportId: 'other' }].map(patch => ({
+      items: [row('EvaluationReport', patch.reportId ?? 'report', { programRef: null, modelArtifactResourceId: null,
+        restatesReportId: null, predictionMetricsJson: null, ...patch })],
+    }))]) {
+    const client = engine([...a.rows, row('EvaluationReport', 'report')], {
+      queryOverride: q => q.select.includes('predictionMetricsJson') ? Response.json(result) : null,
+    });
+    await assert.rejects(client.run(['--apply']), /EvaluationReport/);
+    assert.deepEqual(client.calls, []);
+  }
+  const client = engine(a.rows, {
+    onApplied: objects => objects.set('report', row('EvaluationReport', 'report', { markings: ['FOLD_VALIDATION'] })),
+  });
+  await assert.rejects(client.run(['--apply']), /EvaluationReport/);
+  assert.deepEqual(client.calls, ['OpportunityLegSource', 'index_status tx-OpportunityLegSource']);
+});
+
+test('a halt, stale schedule or disconnected observation cannot establish settlement', async () => {
+  const a = event();
+  a.rows[1].properties.status = 'trading';
+  for (const rows of [a.rows, [a.rows[4]], [row('Underlying', a.u, {
+    kind: 'world_event', assetClass: 'prediction_market', expectedResolutionAt: old,
+  })]]) {
+    const client = engine(rows);
+    assert.deepEqual((await client.run(['--apply'])).eligibleCounts, counts(0));
+    assert.deepEqual(client.calls, []);
+  }
+  a.rows[0].properties.expectedResolutionAt = old;
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(0));
+  a.rows[1].properties.predictionSpec = { closesAt: old, resolutionState: 'open' };
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(0));
+  a.rows[1].properties.predictionSpec.resolutionState = 'resolved';
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(1));
+});
+
+test('a nonterminal checkpoint vetoes even stale, apparently settled predictions', async () => {
+  const a = event();
+  a.rows[0].properties.expectedResolutionAt = old;
+  for (const lifecycleStage of ['in_progress_active', 'pre_event', 'quiescent_intermission', 'late_freeze', 'unknown']) {
+    a.rows[0].properties.eventCheckpoint = { lifecycleStage, observedAt: old, windowRegime: 'quiescent_safe' };
+    const client = engine(a.rows);
+    assert.deepEqual((await client.run(['--apply'])).eligibleCounts, counts(0));
+    assert.deepEqual(client.calls, []);
+  }
+  a.rows[0].properties.eventCheckpoint = { lifecycleStage: 'settled', observedAt: old, windowRegime: 'frozen' };
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(1));
+  a.rows[0].properties.eventCheckpoint.windowRegime = 'live_latency_exposed';
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(0));
+  a.rows[0].properties.eventCheckpoint.windowRegime = 'frozen';
+  a.rows[0].properties.eventCheckpoint.observedAt = atCutoff;
+  assert.deepEqual((await engine(a.rows).run()).eligibleCounts, counts(0));
+});
+
+test('a missing checkpoint projection cannot be mistaken for an absent checkpoint', async () => {
+  const a = event();
+  const client = engine(a.rows, {
+    queryOverride: q => q.type === 'Underlying' ? Response.json({ items: [a.rows[0]] }) : null,
+  });
+  await assert.rejects(client.run(['--apply']), /Incomplete Underlying inventory projection/);
+  assert.deepEqual(client.calls, []);
+});
+
+test('pruner parse errors never print option values', () => {
+  for (const arg of ['--token=private-value', '--key=private-value', 'private-value']) {
+    const result = spawnSync(process.execPath, ['scripts/prune-settled-prediction-objects.mjs', arg], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stderr + result.stdout, /private-value/);
+    if (arg.startsWith('--')) assert.ok(result.stderr.includes(arg.split('=')[0]));
   }
 });

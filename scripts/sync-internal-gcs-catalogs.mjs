@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { applyTargetOption, createTargetDefaults, resolveFoundryClient, UNIFIED_TARGET_USAGE } from '../lib/foundry-target.mjs';
@@ -10,14 +11,17 @@ import { guards } from '../solution-v3/package/implementation.mjs';
 const usage = `node scripts/sync-internal-gcs-catalogs.mjs [--dry-run | --apply]
   No arguments previews the catalog IDs. No GCS or Foundry access in dry-run.
   For one source supply --source <slug> --manifest-uri <gs://bucket/path/file.json>
-  --manifest-file <local copy of exact index bytes> and/or --manifest-sha256 <hex>
-  --known-at <UTC> --upstream-updated-at <UTC> --coverage-start <UTC> --coverage-end <UTC>
-  --venues <comma-separated five venue slugs> for funding.
-  UTC fields and venues can come from a CEX index. NBA file coverage comes from parts.
-  For multiple sources use --manifest-file alone with a JSON array of pointers:
-  [{sourceSlug, manifestUri, manifestSha256, coverageStartUtc, coverageEndUtc,
-    upstreamUpdatedAt, knownAt, venues?}]. Each digest must identify its own GCS
-  manifest. The pointer list itself is never hashed as evidence.
+  --manifest-file <exact local bytes> and --manifest-sha256 <hex> (optional only
+  with a matching <sha256>.json filename, which is required for NBA).
+  CEX index fields are schema (monday.market_raw.v1 or monday.funding_lake.v1),
+  coverageStartUtc, coverageEndUtc, upstreamUpdatedAt, knownAt, venues and parts.
+  Each part requires uri, sha256, venues, first_ms and last_ms. Raw parts cover
+  one venue per UTC hour. Daily funding parts cover five venues across the index.
+  For NBA quote_archive/v1 supply --known-at <UTC> --upstream-updated-at <UTC>.
+  Optional --coverage-start <UTC> --coverage-end <UTC> --venues <comma-separated>
+  must agree with the manifest. For multiple sources use --manifest-file alone
+  with a JSON array of {sourceSlug, manifestUri, manifestSha256, manifestFile,
+  upstreamUpdatedAt?, knownAt?}. Each manifestFile names a sibling JSON file.
   --principal <name> --env-project <name> --port <number>  Local Compose options
 ${UNIFIED_TARGET_USAGE}`;
 
@@ -44,22 +48,36 @@ export function parseCatalogArgs(argv, env = process.env) {
     else if (arg === '--apply') opts.apply = true;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
-    else throw new Error('Unknown option ' + arg);
+    else throw new Error('Unknown option ' + (arg.match(/^--?[a-zA-Z][a-zA-Z0-9-]*(?==|$)/)?.[0] ?? '(invalid)'));
   }
   if (opts.apply && opts.dryRun) throw new Error('Choose --dry-run or --apply');
   opts.dryRun = !opts.apply;
   return opts;
 }
 
+function readManifest(path) {
+  try {
+    if (!lstatSync(path).isFile()) throw new Error();
+    return readFileSync(path);
+  } catch { throw new Error('Cannot read --manifest-file as a regular file'); }
+}
+
 function buildSources({ pointer, manifestFile }) {
-  const bytes = manifestFile ? readFileSync(manifestFile) : undefined;
+  const bytes = manifestFile ? readManifest(manifestFile) : undefined;
   if (Object.keys(pointer).length) return [buildInternalGcsCatalog(pointer, bytes)];
   if (!bytes) return [];
-  const list = JSON.parse(bytes.toString('utf8'));
-  if (!Array.isArray(list) || !list.length || new Set(list.map(p => p.sourceSlug)).size !== list.length) {
+  let list;
+  try { list = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  catch { throw new Error('Invalid --manifest-file JSON'); }
+  if (!Array.isArray(list) || !list.length || new Set(list.map(p => p?.sourceSlug)).size !== list.length) {
     throw new Error('Use --source for a single manifest or supply a nonempty array of distinct pointers');
   }
-  return list.map(p => buildInternalGcsCatalog(p));
+  return list.map(p => {
+    if (typeof p?.manifestFile !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.json$/.test(p.manifestFile)) {
+      throw new Error('Each pointer requires a sibling manifest file in --manifest-file');
+    }
+    return buildInternalGcsCatalog(p, readManifest(join(dirname(manifestFile), p.manifestFile)));
+  });
 }
 
 async function readCatalog(client, sourceId) {
@@ -90,7 +108,9 @@ export async function syncInternalGcsCatalogs(opts, { getClient = resolveFoundry
   }
   if (dryRun) return { dryRun, sources };
 
-  const client = await getClient(opts, opts.principal);
+  let client;
+  try { client = await getClient(opts, opts.principal); }
+  catch { throw new Error('Cannot initialize Foundry client. Check --foundry-url and --token or --token-file'); }
   const result = { dryRun, registered: [], unchanged: [] };
   for (const payload of sources) {
     const { sourceId } = payload;

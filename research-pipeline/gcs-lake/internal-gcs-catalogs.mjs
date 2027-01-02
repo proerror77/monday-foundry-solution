@@ -1,6 +1,7 @@
 // Metadata only. Registration never publishes GCS objects or creates an empty
 // boundary projection. Backfills still need Monday's authoritative boundaries.
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { canonicalJsonBoundary } from '../../solution-v3/handlers/protected-window-boundary.mjs';
 
 const RAW = 'monday-cex-market-raw';
@@ -10,7 +11,10 @@ const TOKYO = 'gs://monday-market-raw-tyo-2026/market_raw/';
 const HISTORICAL = 'gs://monday-oi-research-2026/market_raw/';
 const FUNDING_ROOT = 'gs://monday-oi-research-2026/funding_lake/';
 const CUTOVER = '2026-12-28T00:00:00.000Z'; // ADR-0009, Tokyo addendum
-const SHA256 = /^[a-f0-9]{64}$/;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const sentinels = new Set(['', '{}', '[]', 'null', 'placeholder', 'test', 'synthetic', 'unknown', 'dummy'].map(sha256));
+const digest = z.string().regex(/^[a-f0-9]{64}$/).refine(value =>
+  new Set(value).size >= 8 && !/^(.{1,32})\1+$/.test(value) && !sentinels.has(value));
 const https = uri => uri.replace(/^gs:\/\//, 'https://storage.googleapis.com/');
 
 const lakes = {
@@ -63,49 +67,122 @@ function timestamp(value, key) {
   return new Date(value).toISOString();
 }
 
-// 04073afdf: the manifest hash covers exact bytes (including whitespace), not
-// the parsed JSON or any individual Parquet partition or frame digest.
+// The CEX indexes declare UTC coverage and observation clocks. Each part
+// binds those claims to a specific venue set, GCS location and byte digest.
+const venuesSchema = z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).min(1).max(5)
+  .refine(v => new Set(v).size === v.length);
+const milliseconds = z.int().positive().max(253402300799999);
+const part = { sha256: digest, first_ms: milliseconds, last_ms: milliseconds };
+const cexIndex = z.strictObject({
+  schema: z.enum([lakes[RAW].family, lakes[FUNDING].family]),
+  coverageStartUtc: z.string(), coverageEndUtc: z.string(), upstreamUpdatedAt: z.string(), knownAt: z.string(),
+  venues: venuesSchema,
+  parts: z.array(z.strictObject({ ...part, uri: z.string(), venues: venuesSchema })).min(1),
+});
+// 04073afdf, python/nba_backtest/quote_archive.py::seal
+const nbaIndex = z.strictObject({
+  schema: z.literal(lakes[NBA].family), tail_sha256: digest, frame_count: z.int().positive(),
+  parts: z.array(z.strictObject({
+    ...part, day: z.iso.date(), frames: z.int().positive(), market_rows: z.int().nonnegative(),
+    acquisition_errors: z.int().nonnegative(), empty_frames: z.int().nonnegative(), ambiguous_rows: z.int().nonnegative(),
+  })).min(1),
+});
+
+const iso = ms => new Date(ms).toISOString();
+const sameVenues = (a, b) => Array.isArray(a) && a.length === b.length && b.every(v => a.includes(v));
+
 function nbaCoverage(manifest) {
-  if (manifest?.schema !== lakes[NBA].family || !Array.isArray(manifest.parts) || !manifest.parts.length) {
-    throw new Error('Invalid NBA quote archive manifest');
-  }
   let previousDay = '';
-  for (const { day, first_ms, last_ms, sha256 } of manifest.parts) {
-    if (!SHA256.test(sha256) || !Number.isSafeInteger(first_ms) || !Number.isSafeInteger(last_ms)
-        || first_ms <= 0 || first_ms > last_ms || day <= previousDay
-        || [first_ms, last_ms].some(ms => new Date(ms).toISOString().slice(0, 10) !== day)) {
+  let frames = 0;
+  for (const p of manifest.parts) {
+    const observed = p.frames - p.acquisition_errors - p.empty_frames;
+    if (p.first_ms > p.last_ms || p.day <= previousDay
+        || [p.first_ms, p.last_ms].some(ms => iso(ms).slice(0, 10) !== p.day)
+        || observed < 0 || p.market_rows < observed * 2 || p.market_rows % 2
+        || (!observed && p.market_rows) || p.ambiguous_rows > p.market_rows) {
       throw new Error('Invalid NBA manifest partition');
     }
-    previousDay = day;
+    previousDay = p.day;
+    frames += p.frames;
   }
-  return {
-    coverageStartUtc: new Date(manifest.parts[0].first_ms).toISOString(),
-    coverageEndUtc: new Date(manifest.parts.at(-1).last_ms).toISOString(),
-  };
+  if (frames !== manifest.frame_count || !manifest.parts.some(p => p.market_rows > 0)) {
+    throw new Error('Invalid NBA manifest frame count or empty quote coverage');
+  }
+  return { coverageStartUtc: iso(manifest.parts[0].first_ms), coverageEndUtc: iso(manifest.parts.at(-1).last_ms) };
+}
+
+function cexCoverage(slug, manifest) {
+  const raw = slug === RAW;
+  if (raw ? !sameVenues(manifest.venues, lakes[RAW].venues) : manifest.venues.length !== 5) {
+    throw new Error('Invalid CEX manifest venue set');
+  }
+  const ranges = new Map();
+  const seen = new Set();
+  for (const { uri, venues, first_ms, last_ms } of manifest.parts) {
+    const start = iso(first_ms), end = iso(last_ms), day = start.slice(0, 10);
+    const prefix = raw ? (start < CUTOVER ? HISTORICAL : TOKYO) : FUNDING_ROOT;
+    if (seen.has(uri) || start > end || end.slice(0, 10) !== day || !venues.every(v => manifest.venues.includes(v))) {
+      throw new Error('Invalid CEX manifest partition or venue coverage');
+    }
+    seen.add(uri);
+    if (raw) {
+      const hour = start.slice(11, 13);
+      const base = prefix + day + '/' + venues[0] + '_';
+      const stream = uri.slice(base.length).match(/^([a-z0-9][a-z0-9_-]*)_\d{2}\.ndjson\.(?:gz|zst)$/)?.[1];
+      const codec = prefix === HISTORICAL || (venues[0] === 'bybit' && stream === 'ob1') ? 'gz' : 'zst';
+      if (venues.length !== 1 || !stream || hour !== end.slice(11, 13)
+          || uri !== base + stream + '_' + hour + '.ndjson.' + codec) {
+        throw new Error('Invalid market_raw manifest partition');
+      }
+    } else if (uri !== prefix + day + '.ndjson.gz') {
+      throw new Error('Invalid funding_lake manifest partition');
+    }
+    for (const venue of venues) {
+      const key = prefix + venue;
+      const range = ranges.get(key) ?? { prefix, venue, start, end };
+      if (start < range.start) range.start = start;
+      if (end > range.end) range.end = end;
+      ranges.set(key, range);
+    }
+  }
+  // At the regional cutover do not extend one venue's coverage using another's clocks.
+  const series = [...ranges.values()];
+  if (!manifest.venues.every(v => series.some(s => s.venue === v))
+      || timestamp(manifest.coverageStartUtc, 'coverageStartUtc') !== series.map(s => s.start).sort()[0]
+      || timestamp(manifest.coverageEndUtc, 'coverageEndUtc') !== series.map(s => s.end).sort().at(-1)) {
+    throw new Error('CEX manifest coverage disagrees with partitions');
+  }
+  return series.sort((a, b) => a.start.localeCompare(b.start) || a.venue.localeCompare(b.venue));
 }
 
 export function buildInternalGcsCatalog(input, manifestBytes) {
   const { sourceSlug, manifestUri, manifestSha256 } = input;
-  if (!Object.hasOwn(lakes, sourceSlug)) throw new Error('Unknown internal GCS source');
+  if (typeof sourceSlug !== 'string' || !Object.hasOwn(lakes, sourceSlug)) throw new Error('Invalid --source');
   const lake = lakes[sourceSlug];
-  const indexSha256 = manifestBytes === undefined ? manifestSha256
-    : createHash('sha256').update(manifestBytes).digest('hex');
-  if (typeof indexSha256 !== 'string' || !SHA256.test(indexSha256)
-      || (manifestSha256 !== undefined && manifestSha256 !== indexSha256)) {
+  if (!Buffer.isBuffer(manifestBytes) || !manifestBytes.length) throw new Error('A nonempty manifest file is required');
+  if (typeof manifestUri !== 'string') throw new Error('Invalid GCS manifest URI');
+  const root = sourceSlug === NBA
+    ? manifestUri.match(/^gs:\/\/monday-[a-z0-9-]+\/nba_prediction_lake\/quote_archive\/v1\//)?.[0]
+    : sourceSlug === FUNDING ? FUNDING_ROOT : [TOKYO, HISTORICAL].find(r => manifestUri.startsWith(r));
+  const name = manifestUri.slice(root?.length);
+  const namedDigest = name.match(/^([a-fA-F0-9]{64})\.json$/)?.[1];
+  if (!root || !manifestUri.startsWith(root) || !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.json$/.test(name)
+      || (sourceSlug === NBA && !namedDigest)) throw new Error('Invalid GCS manifest URI or digest filename');
+
+  // Hash the original bytes, including whitespace. Require a separately supplied
+  // digest or content-addressed GCS filename, and check both when present.
+  const indexSha256 = sha256(manifestBytes);
+  if (!digest.safeParse(indexSha256).success || (manifestSha256 ?? namedDigest) !== indexSha256) {
     throw new Error('Missing, invalid or mismatched manifest SHA-256');
   }
-  const root = sourceSlug === NBA
-    ? manifestUri?.match(/^gs:\/\/monday-[a-z0-9-]+\/nba_prediction_lake\/quote_archive\/v1\//)?.[0]
-    : sourceSlug === FUNDING ? FUNDING_ROOT : [TOKYO, HISTORICAL].find(r => manifestUri?.startsWith(r));
-  const name = manifestUri?.slice(root?.length);
-  if (!root || !manifestUri?.startsWith(root) || !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.json$/.test(name)
-      || (sourceSlug === NBA && name !== indexSha256 + '.json')
-      || (/^[a-f0-9]{64}\.json$/.test(name) && name !== indexSha256 + '.json')) {
-    throw new Error('Invalid GCS manifest URI or digest filename for ' + sourceSlug);
-  }
-
-  const manifest = manifestBytes === undefined ? null : JSON.parse(manifestBytes.toString('utf8'));
-  const metadata = manifest && sourceSlug === NBA ? nbaCoverage(manifest) : manifest;
+  if (namedDigest && namedDigest !== indexSha256) throw new Error('Invalid GCS manifest digest filename');
+  let parsed;
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)); }
+  catch { throw new Error('Invalid --manifest-file JSON'); }
+  const result = (sourceSlug === NBA ? nbaIndex : cexIndex).safeParse(parsed);
+  if (!result.success || result.data.schema !== lake.family) throw new Error('Invalid manifest schema or partition metadata');
+  const manifest = result.data;
+  const metadata = sourceSlug === NBA ? nbaCoverage(manifest) : manifest;
   function time(key) {
     const value = timestamp(input[key] ?? metadata?.[key], key);
     if (metadata?.[key] !== undefined && timestamp(metadata[key], key) !== value) {
@@ -122,18 +199,14 @@ export function buildInternalGcsCatalog(input, manifestBytes) {
     throw new Error('Invalid manifest coverage or observation chronology');
   }
 
-  // The funding writer's venue set is manifest evidence, not a guess about a fifth CEX.
-  const venues = lake.venues ?? metadata?.venues ?? input.venues;
-  if (!lake.venues && (!Array.isArray(venues) || venues.length !== 5 || new Set(venues).size !== 5
-      || venues.some(v => typeof v !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(v)))) {
-    throw new Error('Funding requires five distinct manifest venue slugs');
+  const supportedVenues = [...(lake.venues ?? manifest.venues)].sort();
+  if (input.venues !== undefined && !sameVenues(input.venues, supportedVenues)) {
+    throw new Error('Manifest disagrees with --venues');
   }
-  const supportedVenues = [...venues].sort();
-  const ranges = sourceSlug !== RAW ? [[root, coverageStartUtc, coverageEndUtc]] : [
-    [HISTORICAL, coverageStartUtc, coverageEndUtc < CUTOVER ? coverageEndUtc : '2026-12-27T23:59:59.999Z'],
-    [TOKYO, coverageStartUtc < CUTOVER ? CUTOVER : coverageStartUtc, coverageEndUtc],
-  ].filter(([, start, end]) => start <= end);
-  const series = ranges.flatMap(([prefix, start, end]) => supportedVenues.map(venue => ({
+  const ranges = sourceSlug === NBA
+    ? supportedVenues.map(venue => ({ prefix: root, venue, start: coverageStartUtc, end: coverageEndUtc }))
+    : cexCoverage(sourceSlug, manifest);
+  const series = ranges.map(({ prefix, venue, start, end }) => ({
     seriesPath: prefix + lake.layout.replace('{venue}', venue) + '#' + venue,
     seriesKind: lake.kind, venue, granularity: lake.granularity,
     marketKind: sourceSlug === NBA ? 'prediction_market' : 'perpetual',
@@ -141,7 +214,7 @@ export function buildInternalGcsCatalog(input, manifestBytes) {
     partitionUnit: 'none', urlTemplate: https(prefix) + lake.layout.replace('{venue}', venue),
     columns: Object.keys(lake.units), physicalUnits: lake.units,
     coverageStartUtc: start, coverageEndUtc: end,
-  })));
+  }));
   return {
     sourceId: 'gov:hist-src:' + sourceSlug, sourceSlug, title: lake.title, providerName: 'Monday',
     sourceSystem: 'monday:gcs', status: 'active', datasetFamily: lake.family,
