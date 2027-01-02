@@ -136,6 +136,15 @@ export const strategyDomain = domain(
       configDigest: valueField('编译后的运行配置与风控包 SHA-256 摘要', 'Sha256Digest', true, ui('期望配置 SHA-256', '资金与派发配置')),
       observedDigest: valueField('前线宿主机实测运行的配置/签名包 SHA-256 摘要（与 configDigest 失配触发漂移告警）', 'Sha256Digest', false, ui('实测运行 SHA-256', '资金与派发配置')),
       riskState: field('风控健康摘要', text, false, ui('风控健康摘要', '风控与毒流监测')),
+      blockingRegimeCount: derivedField(
+        '授权市场中最新体制为毒流、拥堵或结算前跳变的数量',
+        count,
+        {
+          op: 'linked', path: [{ link: 'targetMarkets' }], aggregate: 'count',
+          where: { op: 'in', field: 'lastRegimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
+        },
+        ui('最新异常体制数', '风控与毒流监测'),
+      ),
       reviewCount: derivedField(
         '挂载在该作战令上的异常复核工单数',
         count,

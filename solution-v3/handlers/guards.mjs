@@ -891,20 +891,123 @@ function hasUnresolvedReview(reviews) {
   });
 }
 
-function latestRegimeByEventAt(regimes) {
+// Date.parse normalizes the offset but discards everything after milliseconds.
+// Keep the remaining six digits as integer nanoseconds, never a floating epoch.
+function regimeOrder(eventAt, state, id) {
+  const ms = Date.parse(eventAt);
+  const fraction = /\.\d{3}(\d{1,6})/.exec(eventAt)?.[1];
+  const ns = Number.isFinite(ms)
+    ? BigInt(ms) * 1_000_000n + (fraction ? BigInt(fraction.padEnd(6, '0')) : 0n)
+    : null;
+  const severity = BLOCKING_REGIME_STATES_GUARD.has(state) ? 2 : state === 'illiquid' ? 1 : 0;
+  return { ns, severity, id: id ?? '' };
+}
+
+function observationOrder(row) {
+  const p = row.properties;
+  return regimeOrder(p.eventAt ?? p.observedAt, p.regimeState, row.ref?.id);
+}
+
+// At the same instant a normal observation cannot clear a blocking state.
+// Compare IDs last so packet order cannot change the winner within a tier.
+function regimeOutranks(a, b) {
+  if (a.ns !== b.ns) return a.ns !== null && (b.ns === null || a.ns > b.ns);
+  if (a.severity !== b.severity) return a.severity > b.severity;
+  return a.id > b.id;
+}
+
+export function latestRegimeByEventAt(regimes) {
   let latest = null;
-  let latestTs = Number.NEGATIVE_INFINITY;
-  for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt;
-    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
-    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
-    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
-      latest = reg;
-      latestTs = score;
+  let order;
+  for (const row of regimes ?? []) {
+    const candidate = observationOrder(row);
+    if (!latest || regimeOutranks(candidate, order)) {
+      latest = row;
+      order = candidate;
     }
   }
   return latest;
 }
+
+// Stored comparisons are lexical. Include the entire boundary second (with
+// or without fractions). Non-UTC spellings can differ by up to a day, so use
+// a wider bound for those and retain the exact Date.parse check in each reader.
+export function regimeWindowFilter(fromMs, throughMs) {
+  const second = ms => new Date(ms).toISOString().slice(0, 19);
+  const bounds = padding => [
+    { op: 'gte', property: 'eventAt', value: second(fromMs - padding) },
+    ...(throughMs === undefined ? [] : [
+      { op: 'lt', property: 'eventAt', value: second(throughMs + padding + 1000) },
+    ]),
+  ];
+  return { op: 'any', predicates: [
+    { op: 'all', predicates: bounds(0) },
+    { op: 'all', predicates: [
+      { op: 'not', predicate: { op: 'contains', property: 'eventAt', value: 'Z' } },
+      ...bounds(86_400_000),
+    ] },
+  ] };
+}
+
+// Plain stored queries use keyset cursors. Fold one page at a time so a full
+// upgrade retains one winner per market, independently of the history length.
+export const regimePages = async function* (objects, spec) {
+  let cursor;
+  do {
+    const page = await objects.query({ type: 'MarketRegime', ...spec, limit: 100, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page?.items) || (page.cursor && page.cursor === cursor)) {
+      throw new Error('Incomplete MarketRegime query');
+    }
+    yield page.items;
+    cursor = page.cursor;
+  } while (cursor);
+};
+
+export const latestMarketRegimes = async (objects, marketRef, candidate) => {
+  const latest = new Map();
+  const spec = marketRef ? { where: { marketRef } } : {};
+  if (candidate) {
+    latest.set(marketRef, candidate);
+    const floor = Date.parse(candidate.properties.eventAt ?? candidate.properties.observedAt);
+    if (Number.isFinite(floor)) spec.filter = regimeWindowFilter(floor);
+  }
+  try {
+    for await (const page of regimePages(objects, spec)) {
+      for (const row of page) {
+        const key = row.properties.marketRef;
+        if (!key || (marketRef && marketRef !== key)) throw new Error('Invalid MarketRegime market key');
+        const previous = latest.get(key);
+        latest.set(key, previous ? latestRegimeByEventAt([previous, row]) : row);
+      }
+    }
+  } catch (err) {
+    // Even the narrowed interval can contain over 10,000 observations. A
+    // simple indexed equality query does not use the extended candidate set.
+    if (!spec.filter || err.code !== 'LIMIT_EXCEEDED') throw err;
+    return latestMarketRegimes(objects, marketRef);
+  }
+  return latest;
+};
+
+export function regressedRegime(market, latest) {
+  const { lastRegimeEventAt, lastRegimeState, lastRegimeRef } = market.properties;
+  if (!lastRegimeEventAt) return false;
+  const accepted = regimeOrder(lastRegimeEventAt, lastRegimeState, lastRegimeRef);
+  return accepted.ns === null || !latest || regimeOutranks(accepted, observationOrder(latest));
+}
+
+// Approval and readiness must also see a newer fact awaiting relation repair.
+// Capacity can read the standing pointer directly once it has been populated.
+export const currentMarketRegime = async (objects, market, verifyHistory = true) => {
+  const marketRef = market.ref.id;
+  const id = market.properties?.lastRegimeRef;
+  const current = id ? await tryRead(objects, { type: 'MarketRegime', id }) : null;
+  if (id && current?.properties?.marketRef !== marketRef) return null;
+  const latest = current && !verifyHistory
+    ? current
+    : (await latestMarketRegimes(objects, marketRef, current)).get(marketRef);
+  return regressedRegime(market, latest) ? null : latest;
+};
 
 async function tryRead(objects, ref) {
   try {
@@ -1284,8 +1387,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
       }
 
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAt(regimes);
+      const latestReg = await currentMarketRegime(objects, mkt);
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) return false;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {
@@ -2475,6 +2578,23 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     },
 
+    async CanRelateV3DomainRecords({ domain, objectTypes }, { objects } = {}) {
+      // The runtime expands the caller's domain grants to concrete view_objects
+      // permissions. Never trust a role label or a domain supplied as evidence.
+      const { model, access } = objects ?? {};
+      const group = model?.document?.typeGroups?.find(g => g.apiName === domain);
+      if (!group || typeof access?.allows !== 'function') return false;
+      const types = objectTypes === undefined ? group.objectTypes : objectTypes;
+      if (!Array.isArray(types) || !types.length || new Set(types).size !== types.length) return false;
+      const ontology = model.document.id;
+      const canRead = type => access.allows({ ontology, permission: 'view_objects', resource: `${ontology}/object/${type}` });
+      // Regime batches also update the standing Market pointer.
+      if (types.includes('MarketRegime') && !canRead('Market')) return false;
+      return types.every(type => group.objectTypes.includes(type)
+        && !(objectTypes && type === 'ResearchRun')
+        && canRead(type));
+    },
+
     async CanUpdateOpportunityCostAssumption({ opportunity, totalCostBps, coverage }, { objects, principal, scenarioEvaluation }) {
       if (!opportunity?.id || SOURCE_MIRROR_KEY_RE.test(opportunity.id)
           || !Number.isFinite(totalCostBps) || totalCostBps < 0) return false;
@@ -3206,7 +3326,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       tryRead(objects, { type: 'Factor', id: factorRef.trim() }),
       queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAll(objects, { type: 'Study' }),
-      queryAll(objects, { type: 'FactorVersion' }),
+      // Check both possible collisions without loading every historical version.
+      queryAll(objects, { type: 'FactorVersion', filter: { op: 'any', predicates: [
+        { op: 'in', property: 'factorVersionId', values: [factorVersionId] },
+        { op: 'in', property: 'immutabilityDigest', values: [expectedDigest] },
+      ] } }),
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;

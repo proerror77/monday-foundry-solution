@@ -39,7 +39,7 @@
   },
   {
     "name": "ReviewPartialCostOpportunity",
-    "description": "当非可执行交易机会（如链上 MEV Shadow 或跨所候选）的摩擦成本覆盖度为 partial 时，自动开出成本补全复核单",
+    "description": "对非基准且未被明确拒绝的候选机会开出成本补全复核单，包含尚未分诊的资金费率机会",
     "workflow": {
       "name": "ReviewPartialCostOpportunityWorkflow",
       "description": "保持 Opportunity 不可变（executable=false），通过多态 Reviewable 接口自动挂载成本核查工单",
@@ -70,7 +70,26 @@
         "type": "Opportunity",
         "where": {
           "costCoverage": "partial",
-          "executable": false
+          "executable": false,
+          "isBenchmark": false
+        },
+        "filter": {
+          "op": "all",
+          "predicates": [
+            {
+              "op": "ne",
+              "property": "riskState",
+              "value": "rejected"
+            },
+            {
+              "op": "in",
+              "property": "rejectionReason",
+              "values": [
+                "none",
+                null
+              ]
+            }
+          ]
         }
       },
       "enabled": true
@@ -116,7 +135,7 @@
   },
   {
     "name": "ReviewToxicFlowRegime",
-    "description": "当市场体制诊断出现高频毒流爆发（toxic_flow_spike）、链上拥堵（chain_congested）或结算前跳变（pre_resolution_jump）时自动创建体制预警复核单",
+    "description": "仅在期望或实测活跃的作战令所覆盖市场最新体制出现毒流、拥堵或结算前跳变时，按作战令开单",
     "workflow": {
       "name": "ReviewToxicFlowRegimeWorkflow",
       "description": "记录市场毒流/拥堵/结算前跳变体制异常，提醒核查关联做市、套利或预测作战令是否已自动拉宽点差或挂起",
@@ -144,15 +163,31 @@
     "rule": {
       "name": "ReviewToxicFlowRegime",
       "query": {
-        "type": "MarketRegime",
+        "type": "TradingMandate",
         "where": {},
         "filter": {
-          "op": "in",
-          "property": "regimeState",
-          "values": [
-            "toxic_flow_spike",
-            "chain_congested",
-            "pre_resolution_jump"
+          "op": "all",
+          "predicates": [
+            {
+              "op": "gt",
+              "property": "blockingRegimeCount",
+              "value": 0
+            },
+            {
+              "op": "any",
+              "predicates": [
+                {
+                  "op": "eq",
+                  "property": "desiredState",
+                  "value": "active"
+                },
+                {
+                  "op": "eq",
+                  "property": "observedState",
+                  "value": "active"
+                }
+              ]
+            }
           ]
         }
       },

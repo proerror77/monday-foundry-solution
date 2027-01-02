@@ -1,7 +1,7 @@
 // 域 2：交易机会与执行路径域（2 个精简高抽象对象，零 1:1 冗余表）
 // 统一覆盖趋势 Alpha、跨所/期现套利、HFT 微观失衡、链上 MEV、期权平价、预测市场概率套利与风控再平衡
 import {
-  count, derivedField, domain, entity, field, flag, number, oneOf, ref, reqRef,
+  count, derivedField, domain, entity, field, flag, history, number, oneOf, reqRef,
   sharedField, structField, text, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -13,8 +13,8 @@ export const opportunityDomain = domain(
   [
     entity('Opportunity', '交易机会候选', '带时效衰减窗口与不可变证据的候选多腿状态转移方案（支持 6 大交易范式；研究与扫描态恒为 executable=false）', {
       id: 'opportunityId',
-      mandateRef: ref('TradingMandate', 'discoveredOpportunities', '发现或归属的前线驻场作战令', 'OpportunityMandate', ui('归属作战令', '关联关系')),
-      programRef: ref('PlaybookProgram', 'matchedOpportunities', '命中的策略剧本程序', 'OpportunityProgram', ui('命中策略剧本', '关联关系')),
+      mandateRef: history('TradingMandate', '发现或归属的前线驻场作战令', 'OpportunityMandate', ui('归属作战令', '关联锚点')),
+      programRef: history('PlaybookProgram', '命中的策略剧本程序', 'OpportunityProgram', ui('命中策略剧本', '关联锚点')),
       paradigm: field('高阶交易范式分类', oneOf(
         'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
       ), false, ui('交易范式', '核心分类')),
@@ -88,7 +88,7 @@ export const opportunityDomain = domain(
     entity('OpportunityLeg', '机会执行路径腿', '构成机会有向路由的单步动作（同时支持订单簿挂吃单、CLMM 池交换、预测市场 CTF 铸造/合并/赎回及跨场所划转）', {
       id: 'legId',
       opportunityRef: reqRef('Opportunity', 'legs', '所属交易机会', 'OpportunityLegOpportunity', ui('所属交易机会', '关联关系')),
-      marketRef: reqRef('Market', 'opportunityLegs', '执行该腿的具体市场或链上池子', 'OpportunityLegMarket', ui('执行市场盘口', '关联关系')),
+      marketRef: { ...history('Market', '执行该腿的具体市场或链上池子', 'OpportunityLegMarket', ui('执行市场盘口', '关联锚点')), required: true },
       legIndex: field('路径执行序号（从 0 开始）', count, true, ui('步骤序号', '路径动作', { prominent: true })),
       role: field('多腿协同角色（主动触发腿 / 对冲吃单腿 / 原子步骤）', oneOf('trigger_maker', 'hedge_taker', 'atomic_step'), false, ui('协同角色', '路径动作')),
       mechanic: field('执行物理机制', oneOf(

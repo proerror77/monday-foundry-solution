@@ -175,7 +175,20 @@ const V3_DOMAIN_RELATIONS = [
     "name": "market",
     "to": "Market",
     "many": false,
-    "sourceBacked": true
+    "sourceBacked": true,
+    "history": true,
+    "pointer": {
+      "domain": "Market",
+      "link": "MarketLastRegime",
+      "type": "Market",
+      "key": "lastRegimeRef",
+      "name": "lastRegime",
+      "many": false,
+      "history": false,
+      "to": "MarketRegime",
+      "back": "latestForMarkets",
+      "description": "按事件时间选取的最新市场体制快照，历史快照通过 marketRef 检索"
+    }
   },
   {
     "domain": "Opportunity",
@@ -185,7 +198,8 @@ const V3_DOMAIN_RELATIONS = [
     "name": "mandate",
     "to": "TradingMandate",
     "many": false,
-    "sourceBacked": true
+    "sourceBacked": true,
+    "history": true
   },
   {
     "domain": "Opportunity",
@@ -195,7 +209,8 @@ const V3_DOMAIN_RELATIONS = [
     "name": "program",
     "to": "PlaybookProgram",
     "many": false,
-    "sourceBacked": true
+    "sourceBacked": true,
+    "history": true
   },
   {
     "domain": "Opportunity",
@@ -204,16 +219,6 @@ const V3_DOMAIN_RELATIONS = [
     "link": "OpportunityLegOpportunity",
     "name": "opportunity",
     "to": "Opportunity",
-    "many": false,
-    "sourceBacked": true
-  },
-  {
-    "domain": "Opportunity",
-    "type": "OpportunityLeg",
-    "key": "marketRef",
-    "link": "OpportunityLegMarket",
-    "name": "market",
-    "to": "Market",
     "many": false,
     "sourceBacked": true
   },
@@ -785,56 +790,6 @@ const V3_DOMAIN_RELATIONS = [
     "name": "falsifyingDirective",
     "to": "LearningDirective",
     "many": false,
-    "sourceBacked": false
-  },
-  {
-    "domain": "Research",
-    "type": "FactorVersion",
-    "key": "splitRef",
-    "link": "FactorVersionSplit",
-    "name": "split",
-    "to": "ValidationSplit",
-    "many": false,
-    "sourceBacked": false
-  },
-  {
-    "domain": "Research",
-    "type": "FactorVersion",
-    "key": "studyRef",
-    "link": "FactorVersionStudy",
-    "name": "study",
-    "to": "Study",
-    "many": false,
-    "sourceBacked": false
-  },
-  {
-    "domain": "Research",
-    "type": "FactorVersion",
-    "key": "evaluationReportRefs",
-    "link": "FactorVersionEvaluations",
-    "name": "evaluationReports",
-    "to": "EvaluationReport",
-    "many": true,
-    "sourceBacked": false
-  },
-  {
-    "domain": "Research",
-    "type": "FactorVersion",
-    "key": "failureDirectiveRef",
-    "link": "FactorVersionFailureDirective",
-    "name": "failureDirective",
-    "to": "LearningDirective",
-    "many": false,
-    "sourceBacked": false
-  },
-  {
-    "domain": "Research",
-    "type": "FactorVersion",
-    "key": "consumedByProgramRefs",
-    "link": "FactorVersionPrograms",
-    "name": "consumedByPrograms",
-    "to": "PlaybookProgram",
-    "many": true,
     "sourceBacked": false
   },
   {
@@ -6158,20 +6113,123 @@ function hasUnresolvedReview(reviews) {
   });
 }
 
+// Date.parse normalizes the offset but discards everything after milliseconds.
+// Keep the remaining six digits as integer nanoseconds, never a floating epoch.
+function regimeOrder(eventAt, state, id) {
+  const ms = Date.parse(eventAt);
+  const fraction = /\.\d{3}(\d{1,6})/.exec(eventAt)?.[1];
+  const ns = Number.isFinite(ms)
+    ? BigInt(ms) * 1_000_000n + (fraction ? BigInt(fraction.padEnd(6, '0')) : 0n)
+    : null;
+  const severity = BLOCKING_REGIME_STATES_GUARD.has(state) ? 2 : state === 'illiquid' ? 1 : 0;
+  return { ns, severity, id: id ?? '' };
+}
+
+function observationOrder(row) {
+  const p = row.properties;
+  return regimeOrder(p.eventAt ?? p.observedAt, p.regimeState, row.ref?.id);
+}
+
+// At the same instant a normal observation cannot clear a blocking state.
+// Compare IDs last so packet order cannot change the winner within a tier.
+function regimeOutranks(a, b) {
+  if (a.ns !== b.ns) return a.ns !== null && (b.ns === null || a.ns > b.ns);
+  if (a.severity !== b.severity) return a.severity > b.severity;
+  return a.id > b.id;
+}
+
 function latestRegimeByEventAt(regimes) {
   let latest = null;
-  let latestTs = Number.NEGATIVE_INFINITY;
-  for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt;
-    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
-    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
-    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
-      latest = reg;
-      latestTs = score;
+  let order;
+  for (const row of regimes ?? []) {
+    const candidate = observationOrder(row);
+    if (!latest || regimeOutranks(candidate, order)) {
+      latest = row;
+      order = candidate;
     }
   }
   return latest;
 }
+
+// Stored comparisons are lexical. Include the entire boundary second (with
+// or without fractions). Non-UTC spellings can differ by up to a day, so use
+// a wider bound for those and retain the exact Date.parse check in each reader.
+function regimeWindowFilter(fromMs, throughMs) {
+  const second = ms => new Date(ms).toISOString().slice(0, 19);
+  const bounds = padding => [
+    { op: 'gte', property: 'eventAt', value: second(fromMs - padding) },
+    ...(throughMs === undefined ? [] : [
+      { op: 'lt', property: 'eventAt', value: second(throughMs + padding + 1000) },
+    ]),
+  ];
+  return { op: 'any', predicates: [
+    { op: 'all', predicates: bounds(0) },
+    { op: 'all', predicates: [
+      { op: 'not', predicate: { op: 'contains', property: 'eventAt', value: 'Z' } },
+      ...bounds(86_400_000),
+    ] },
+  ] };
+}
+
+// Plain stored queries use keyset cursors. Fold one page at a time so a full
+// upgrade retains one winner per market, independently of the history length.
+const regimePages = async function* (objects, spec) {
+  let cursor;
+  do {
+    const page = await objects.query({ type: 'MarketRegime', ...spec, limit: 100, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page?.items) || (page.cursor && page.cursor === cursor)) {
+      throw new Error('Incomplete MarketRegime query');
+    }
+    yield page.items;
+    cursor = page.cursor;
+  } while (cursor);
+};
+
+const latestMarketRegimes = async (objects, marketRef, candidate) => {
+  const latest = new Map();
+  const spec = marketRef ? { where: { marketRef } } : {};
+  if (candidate) {
+    latest.set(marketRef, candidate);
+    const floor = Date.parse(candidate.properties.eventAt ?? candidate.properties.observedAt);
+    if (Number.isFinite(floor)) spec.filter = regimeWindowFilter(floor);
+  }
+  try {
+    for await (const page of regimePages(objects, spec)) {
+      for (const row of page) {
+        const key = row.properties.marketRef;
+        if (!key || (marketRef && marketRef !== key)) throw new Error('Invalid MarketRegime market key');
+        const previous = latest.get(key);
+        latest.set(key, previous ? latestRegimeByEventAt([previous, row]) : row);
+      }
+    }
+  } catch (err) {
+    // Even the narrowed interval can contain over 10,000 observations. A
+    // simple indexed equality query does not use the extended candidate set.
+    if (!spec.filter || err.code !== 'LIMIT_EXCEEDED') throw err;
+    return latestMarketRegimes(objects, marketRef);
+  }
+  return latest;
+};
+
+function regressedRegime(market, latest) {
+  const { lastRegimeEventAt, lastRegimeState, lastRegimeRef } = market.properties;
+  if (!lastRegimeEventAt) return false;
+  const accepted = regimeOrder(lastRegimeEventAt, lastRegimeState, lastRegimeRef);
+  return accepted.ns === null || !latest || regimeOutranks(accepted, observationOrder(latest));
+}
+
+// Approval and readiness must also see a newer fact awaiting relation repair.
+// Capacity can read the standing pointer directly once it has been populated.
+const currentMarketRegime = async (objects, market, verifyHistory = true) => {
+  const marketRef = market.ref.id;
+  const id = market.properties?.lastRegimeRef;
+  const current = id ? await tryReadGuard(objects, { type: 'MarketRegime', id }) : null;
+  if (id && current?.properties?.marketRef !== marketRef) return null;
+  const latest = current && !verifyHistory
+    ? current
+    : (await latestMarketRegimes(objects, marketRef, current)).get(marketRef);
+  return regressedRegime(market, latest) ? null : latest;
+};
 
 async function tryReadGuard(objects, ref) {
   try {
@@ -6551,8 +6609,8 @@ function createGuards({ machineryTransitions = {} } = {}) {
         if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
       }
 
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAt(regimes);
+      const latestReg = await currentMarketRegime(objects, mkt);
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) return false;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {
@@ -7742,6 +7800,23 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
     },
 
+    async CanRelateV3DomainRecords({ domain, objectTypes }, { objects } = {}) {
+      // The runtime expands the caller's domain grants to concrete view_objects
+      // permissions. Never trust a role label or a domain supplied as evidence.
+      const { model, access } = objects ?? {};
+      const group = model?.document?.typeGroups?.find(g => g.apiName === domain);
+      if (!group || typeof access?.allows !== 'function') return false;
+      const types = objectTypes === undefined ? group.objectTypes : objectTypes;
+      if (!Array.isArray(types) || !types.length || new Set(types).size !== types.length) return false;
+      const ontology = model.document.id;
+      const canRead = type => access.allows({ ontology, permission: 'view_objects', resource: `${ontology}/object/${type}` });
+      // Regime batches also update the standing Market pointer.
+      if (types.includes('MarketRegime') && !canRead('Market')) return false;
+      return types.every(type => group.objectTypes.includes(type)
+        && !(objectTypes && type === 'ResearchRun')
+        && canRead(type));
+    },
+
     async CanUpdateOpportunityCostAssumption({ opportunity, totalCostBps, coverage }, { objects, principal, scenarioEvaluation }) {
       if (!opportunity?.id || SOURCE_MIRROR_KEY_RE.test(opportunity.id)
           || !Number.isFinite(totalCostBps) || totalCostBps < 0) return false;
@@ -8473,7 +8548,11 @@ function createGuards({ machineryTransitions = {} } = {}) {
       tryReadGuard(objects, { type: 'Factor', id: factorRef.trim() }),
       queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAllGuard(objects, { type: 'Study' }),
-      queryAllGuard(objects, { type: 'FactorVersion' }),
+      // Check both possible collisions without loading every historical version.
+      queryAllGuard(objects, { type: 'FactorVersion', filter: { op: 'any', predicates: [
+        { op: 'in', property: 'factorVersionId', values: [factorVersionId] },
+        { op: 'in', property: 'immutabilityDigest', values: [expectedDigest] },
+      ] } }),
     ]);
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
@@ -10580,7 +10659,8 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
   const fallback = [];
   for (let i = 0; i < unique.length; i += 100) {
     const values = unique.slice(i, i + 100);
-    const filter = { op: 'in', property, values };
+    const membership = { op: 'in', property, values };
+    const filter = extraSpec.filter ? { op: 'all', predicates: [membership, extraSpec.filter] } : membership;
     const chunk = await queryAllQuery(objects, { ...extraSpec, type, filter });
     for (const item of chunk) {
       const id = item?.ref?.id;
@@ -10592,6 +10672,29 @@ async function queryAllByIn(objects, type, property, rawValues, extraSpec = {}) 
     }
   }
   return [...byId.values(), ...fallback];
+}
+
+async function queryRegimeWindow(objects, marketIds, refMs, maxAgeMs) {
+  const fromMs = refMs - maxAgeMs;
+  try {
+    return await queryAllByIn(objects, 'MarketRegime', 'marketRef', marketIds, {
+      filter: regimeWindowFilter(fromMs, refMs),
+    });
+  } catch (err) {
+    // A dense window can itself exceed the extended-query candidate limit.
+    // Fall back to plain keyset pagination and discard stale rows per page.
+    if (err.code !== 'LIMIT_EXCEEDED') throw err;
+    const rows = [];
+    for (const marketRef of new Set(marketIds.filter(Boolean))) {
+      for await (const page of regimePages(objects, { where: { marketRef } })) {
+        for (const row of page) {
+          const time = Date.parse(row.properties.eventAt);
+          if (time >= fromMs && time <= refMs) rows.push(row);
+        }
+      }
+    }
+    return rows;
+  }
 }
 
 function scenarioSafe(fn) {
@@ -12953,21 +13056,6 @@ async function collectVenueApiBlockersQuery(objects, venueIds, scopesByVenue = n
   return { blockingNotices, driftedSurfaces };
 }
 
-function latestRegimeByEventAtQuery(regimes) {
-  let latest = null;
-  let latestTs = Number.NEGATIVE_INFINITY;
-  for (const reg of regimes ?? []) {
-    const raw = reg?.properties?.eventAt;
-    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
-    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
-    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
-      latest = reg;
-      latestTs = score;
-    }
-  }
-  return latest;
-}
-
 function roundFundingNum(value, decimals = 4) {
   if (!Number.isFinite(value)) return null;
   const factor = 10 ** decimals;
@@ -13222,7 +13310,7 @@ function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
 
 async function collectPitPermittedFactorLineagePoolQuery(
   objects,
-  { asOfMs, wallNowMs = Date.now(), datasetFamily = null } = {},
+  { asOfMs, wallNowMs = Date.now(), datasetFamily = null, factorId = null } = {},
 ) {
   const [
     allFactors,
@@ -13235,7 +13323,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
     allPrograms,
   ] = await Promise.all([
     queryAllQuery(objects, { type: 'Factor' }),
-    queryAllQuery(objects, { type: 'FactorVersion' }),
+    queryAllQuery(objects, { type: 'FactorVersion', ...(factorId ? { where: { factorRef: factorId } } : {}) }),
     queryAllQuery(objects, { type: 'FactorFactoryRun' }),
     queryAllQuery(objects, { type: 'ValidationSplit' }),
     queryAllQuery(objects, { type: 'Study' }),
@@ -14757,8 +14845,8 @@ const queries = {
         addMarketScopesToSetQuery(vScopes, mkt, inst, venueDoc);
         if (pp?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       }
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAtQuery(regimes);
+      const latestReg = await currentMarketRegime(objects, mkt);
+      if ((mkt.properties?.lastRegimeRef || mkt.properties?.lastRegimeEventAt) && !latestReg) toxicOrBlockedRegimeCount += 1;
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
@@ -15436,8 +15524,7 @@ const queries = {
     const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 1800;
     const limit = Number.isFinite(input.limit) ? Math.min(100, Math.max(1, Math.floor(input.limit))) : 25;
 
-    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
-      queryAllQuery(objects, { type: 'MarketRegime' }),
+    const [markets, instruments, venues, underlyings] = await Promise.all([
       queryAllQuery(objects, { type: 'Market' }),
       queryAllQuery(objects, { type: 'Instrument' }),
       queryAllQuery(objects, { type: 'ExecutionVenue' }),
@@ -15458,6 +15545,11 @@ const queries = {
 
     // Apply strict Point-in-Time cutoff (0ms future tolerance on both eventAt and arrival time)
     // and freshness window BEFORE selecting each market's latest regime.
+    const fundingMarketIds = [...marketById].filter(([, m]) =>
+      (!m.properties.status || m.properties.status === 'trading')
+      && instrumentById.get(m.properties.instrumentRef)?.properties.productKind === 'perpetual'
+    ).map(([id]) => id);
+    const regimes = await queryRegimeWindow(objects, fundingMarketIds, refMs, maxAgeMs);
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const rp = reg.properties ?? {};
@@ -15473,7 +15565,7 @@ const queries = {
         continue;
       }
       const prev = latestByMarket.get(mktId);
-      latestByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      latestByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
     }
 
     const byUnderlying = new Map();
@@ -16156,7 +16248,7 @@ const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -16179,7 +16271,7 @@ const queries = {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);
-      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
     }
 
     // Group active Markets + PIT observations by canonical venue-free Instrument
@@ -16431,7 +16523,7 @@ const queries = {
       .filter((m) => !m.properties?.status || m.properties.status === 'trading')
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', predMarketIds);
+    const regimes = await queryRegimeWindow(objects, predMarketIds, refMs, maxAgeMs);
 
     const activeDirectives = [];
     for (const d of directives) {
@@ -16522,7 +16614,7 @@ const queries = {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);
-      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
     }
 
     const regimeCounts = {
@@ -16667,7 +16759,7 @@ const queries = {
         // Expanding a standing NBA instrument to all markets would bring back stale anchors.
         markets = frame.scoped ? legMarkets : await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
         const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-        regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+        regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
       }
     } else if (input.underlying) {
       const [uDoc, allVenues] = await Promise.all([
@@ -16682,7 +16774,7 @@ const queries = {
       const instIds = instruments.map((i) => i.ref?.id ?? i.properties?.instrumentId).filter(Boolean);
       markets = await queryAllByIn(objects, 'Market', 'instrumentRef', instIds);
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     } else {
       const [predInsts, allVenues] = await Promise.all([
         queryAllByIn(objects, 'Instrument', 'productKind', PREDICTION_PRODUCT_KINDS_QUERY),
@@ -16699,7 +16791,7 @@ const queries = {
       underlyings = uRows;
       markets = mktRows;
       const mktIds = markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean);
-      regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', mktIds);
+      regimes = await queryRegimeWindow(objects, mktIds, refMs, 3600_000);
     }
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
@@ -16722,7 +16814,7 @@ const queries = {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);
-      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
     }
 
     const assessments = [];
@@ -17046,7 +17138,7 @@ const queries = {
 
     const latestRegimeByMarket = new Map();
     if (riskState === 'bounded') {
-      const regimes = await queryAllQuery(objects, { type: 'MarketRegime' });
+      const regimes = await queryRegimeWindow(objects, legs.map(leg => leg.properties?.marketRef), refMs, 3600_000);
       for (const reg of regimes) {
         const rp = reg.properties ?? {};
         const mktId = rp.marketRef;
@@ -17061,7 +17153,7 @@ const queries = {
           continue;
         }
         const prev = latestRegimeByMarket.get(mktId);
-        latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+        latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
       }
     }
 
@@ -18879,8 +18971,7 @@ const queries = {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryReadQuery(objects, mktRef);
       if (!mkt) continue;
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAtQuery(regimes);
+      const latestReg = await currentMarketRegime(objects, mkt, false);
       const vol24h = Number(latestReg?.properties?.pricingSurface?.volume24hUsd ?? 0);
       const spreadBps = Number(latestReg?.properties?.spreadBps ?? 0);
       if (Number.isFinite(vol24h) && vol24h > 0) {
@@ -19036,7 +19127,7 @@ const queries = {
       })
       .map((m) => m.ref?.id ?? m.properties?.marketId)
       .filter(Boolean);
-    const regimes = await queryAllByIn(objects, 'MarketRegime', 'marketRef', matchingMarketIds);
+    const regimes = await queryRegimeWindow(objects, matchingMarketIds, refMs, maxAgeMs);
 
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
@@ -19058,7 +19149,7 @@ const queries = {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);
-      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAt([prev, reg]) : reg);
     }
 
     const quoteByInstrument = new Map();
@@ -19642,6 +19733,7 @@ const queries = {
     const allowContainmentAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
 
     const pool = await collectPitPermittedFactorLineagePoolQuery(objects, {
+      factorId: allowContainmentAudit ? null : factorId,
       asOfMs,
       wallNowMs: Date.now(),
       datasetFamily,
@@ -19737,6 +19829,7 @@ const queries = {
       : (hasReverseFilter ? 'reverse' : 'forward');
 
     const pool = await collectPitPermittedFactorLineagePoolQuery(objects, {
+      factorId: allowContainmentAudit ? null : factorId,
       asOfMs,
       wallNowMs: Date.now(),
       datasetFamily,
@@ -22009,10 +22102,12 @@ async function queryAllEdit(objects, spec, maxPages = 1000) {
   let cursor;
   for (let page = 0; page < maxPages; page += 1) {
     const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
-    if (Array.isArray(res?.items)) items.push(...res.items);
+    if (!Array.isArray(res?.items)) throw new Error('Incomplete ' + spec.type + ' query');
+    items.push(...res.items);
     cursor = res?.cursor;
     if (!cursor) break;
   }
+  if (cursor) throw new Error('Incomplete ' + spec.type + ' query');
   return items;
 }
 
@@ -22866,6 +22961,12 @@ function createEdits({ domainRelations }) {
       const allowedTypes = objectTypes ? new Set(objectTypes) : null;
       if (allowedTypes?.has('ResearchRun')) throw new Error('Experiment ownership is fixed at request time');
       let specs = domainRelations.filter((r) => r.domain === domain && (allowedTypes ? allowedTypes.has(r.type) : r.sourceBacked !== false));
+      // A domain sweep projects the newest regime once from the regime batch.
+      // Explicit Market batches can also repair their stored pointer directly.
+      const pointer = domainRelations.find(r => r.pointer)?.pointer;
+      if (domain === pointer?.domain && allowedTypes?.has(pointer.type) && !allowedTypes.has(pointer.to)) {
+        specs.push(pointer);
+      }
       const selected = Object.hasOwn(input, 'objectIds');
       if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
         || !objectIds.length || objectIds.length > 32 || !objectIds.every(relationKey)
@@ -22881,63 +22982,158 @@ function createEdits({ domainRelations }) {
       if (Object.hasOwn(input, 'relationNames')) {
         if (!selected || !Array.isArray(relationNames) || !relationNames.length || relationNames.length > 32
           || new Set(relationNames).size !== relationNames.length
-          || !relationNames.every((name) => specs.some((spec) => spec.name === name))) {
+          || !relationNames.every((name) => specs.some((spec) => !spec.history && spec.name === name))) {
           throw new Error('Expected unique relationNames owned by the selected source type');
         }
         specs = specs.filter((spec) => relationNames.includes(spec.name));
       }
       const anchorSuffix = allowedTypes ? `:${[...allowedTypes].sort().join(',')}` : '';
-      const anchor = { type: 'OperationalReview', id: `relate:${domain}${anchorSuffix}` };
+      const anchor = { type: 'OperationalReview', id: `relate:${domain}${anchorSuffix.length > 175 ? ':' + sha256Hex(anchorSuffix) : anchorSuffix}` };
       return context.edit(anchor, async (graph) => {
-        // Read the selected source rows once, in key order, and reuse them across bindings.
-        const sources = [];
-        if (selected) {
-          for (const id of [...objectIds].sort()) {
-            sources.push(await readRelationObject(graph, { type: objectTypes[0], id }));
+        const summary = { domain, linked: 0, unlinked: 0, missingTargetsCount: 0, missingTargetsSample: [] };
+        const additions = [];
+        const pointerUpdates = [];
+        let remainingTargets = 256;
+        function unresolved(spec, count = 1) {
+          // Do not disclose hidden target keys or distinguish absent from denied.
+          summary.missingTargetsCount += count;
+          if (summary.missingTargetsSample.length < 2 && !summary.missingTargetsSample.includes(spec.link)) {
+            summary.missingTargetsSample.push(spec.link);
           }
         }
-        const additions = [];
-        let remainingTargets = 256;
-        for (const spec of specs) {
-          const rows = selected ? sources : await queryAllEdit(graph, { type: spec.type, limit: 100 });
-          for (const row of rows) {
-            const raw = row.properties?.[spec.key];
-            const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
-            const shouldPruneMany = Boolean(spec.many && pruneMany);
-            if (!targetIds.length && !shouldPruneMany) continue;
-            if (selected) {
-              remainingTargets -= targetIds.length;
-              if (remainingTargets < 0 || !targetIds.every(relationKey)) {
-                throw new Error('Expected at most 256 valid relation targets per key batch');
-              }
+        async function target(spec, ref) {
+          try {
+            return await readRelationObject(graph, ref);
+          } catch (err) {
+            // Preserve selected-key atomicity. Only known visibility/absence
+            // failures are recoverable in bulk, never transport or engine errors.
+            if (selected || !(['NOT_FOUND', 'FORBIDDEN'].includes(err.code) || [403, 404].includes(err.status))) throw err;
+            unresolved(spec);
+            return null;
+          }
+        }
+        async function reconcile(row, spec, knownTarget) {
+          const raw = row.properties?.[spec.key];
+          const ids = spec.many ? (Array.isArray(raw) ? raw : []) : (raw == null ? [] : [raw]);
+          // Mandate subscriptions and account grants are authoritative snapshots.
+          // The shadow ETL submits just objectIds, without an explicit prune flag.
+          const exact = !spec.many || pruneMany || (!additionsOnly && spec.type === 'TradingMandate');
+          if (!ids.length && (additionsOnly || !exact)) return;
+          if (selected) {
+            remainingTargets -= ids.length;
+            if (remainingTargets < 0 || !ids.every(relationKey)) {
+              throw new Error('Expected at most 256 valid relation targets per key batch');
             }
-            const current = await graph.follow(row.ref, spec.name);
-            const desiredSet = new Set(targetIds);
-            const stale = (!spec.many || shouldPruneMany)
-              ? current.filter((item) => !desiredSet.has(item.ref.id))
-              : [];
-            if (additionsOnly && stale.length) {
-              throw new Error('Conflicting single-valued relation in additionsOnly batch');
+          }
+          // Foundry masks unreadable cells as null. Only a visible empty key
+          // authorizes removal of previously established links.
+          if (raw == null && graph.access?.cell && !graph.access.cell(graph.model, spec.type, spec.key, row.properties)) {
+            unresolved(spec);
+            return;
+          }
+          if (!selected && graph.access?.canRead && !graph.access.canRead(graph.model, spec.to)) {
+            if (ids.length) unresolved(spec, ids.length);
+            return;
+          }
+          const current = await graph.follow(row.ref, spec.name);
+          const desired = new Set(ids);
+          const stale = exact ? current.filter(item => !desired.has(item.ref.id)) : [];
+          if (additionsOnly && stale.length) throw new Error('Conflicting single-valued relation in additionsOnly batch');
+          const existing = new Set(current.map(item => item.ref.id));
+          const ready = [];
+          for (const id of desired) {
+            if (existing.has(id)) continue;
+            const to = { type: spec.to, id };
+            const replacement = knownTarget ?? await target(spec, to);
+            if (!replacement) continue;
+            if (spec === pointer && replacement.properties.marketRef !== row.ref.id) {
+              throw new Error('Market.lastRegimeRef must refer to the same market');
             }
-            const existing = new Set(current.map((item) => item.ref.id));
-            const missing = [...desiredSet].filter((id) => !existing.has(id))
-              .map((id) => ({ type: spec.link, from: row.ref, to: { type: spec.to, id } }));
-            // A denied or absent replacement must abort before we unlink the previous target.
-            if (selected) {
-              for (const edge of missing) await readRelationObject(graph, edge.to);
+            ready.push({ type: spec.link, from: row.ref, to });
+          }
+          if (additionsOnly) {
+            additions.push(...ready);
+            return;
+          }
+          // A missing replacement is not a clear. Keep the last usable edge.
+          if (!spec.many && ids.length && !existing.has(raw) && !ready.length) return;
+          for (const item of stale) {
+            await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
+            summary.unlinked += 1;
+          }
+          for (const edge of ready) {
+            await graph.link(edge);
+            summary.linked += 1;
+          }
+        }
+
+        for (const [type, bindings] of Object.entries(Object.groupBy(specs, spec => spec.type))) {
+          // Scalar-only Opportunity batches are still valid source receipts.
+          // A bulk sweep has no reason to walk that history.
+          if (!selected && bindings.every(spec => spec.history && !spec.pointer)) continue;
+          const regime = bindings.find(spec => spec.pointer);
+          const rows = [];
+          if (selected) {
+            for (const id of [...objectIds].sort()) rows.push(await readRelationObject(graph, { type, id }));
+          }
+          if (!regime) {
+            const sources = selected ? rows : await queryAllEdit(graph, { type, limit: 100 });
+            for (const spec of bindings) {
+              if (!spec.history) for (const row of sources) await reconcile(row, spec);
             }
-            if (additionsOnly) {
-              additions.push(...missing);
+            continue;
+          }
+
+          // Selected keys identify markets, not an exhaustive slice of history.
+          // A bulk upgrade folds every cursor page once, keeping one row per market.
+          const winners = selected ? new Map() : await latestMarketRegimes(graph);
+          for (const [marketId, batch] of Map.groupBy(rows, row => row.properties.marketRef)) {
+            if (!marketId) {
+              unresolved(regime, batch.length);
               continue;
             }
-            for (const item of stale) await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
-            for (const edge of missing) {
-              if (selected || await tryReadEdit(graph, edge.to)) await graph.link(edge);
+            const latest = await latestMarketRegimes(graph, marketId, latestRegimeByEventAt(batch));
+            winners.set(marketId, latest.get(marketId));
+          }
+          for (const [marketId, winner] of winners) {
+            const market = await target(regime, { type: 'Market', id: marketId });
+            if (!market) continue;
+            const previousId = market.properties.lastRegimeRef;
+            let latest = winner;
+            if (previousId && previousId !== latest.ref.id) {
+              const previous = await target(pointer, { type, id: previousId });
+              // Never replace a restricted current observation on partial evidence.
+              if (!previous) continue;
+              if (previous.properties.marketRef === marketId) latest = latestRegimeByEventAt([latest, previous]);
             }
+            // A reused source key may have lost its former event time and state.
+            if (regressedRegime(market, latest)) continue;
+            if (additionsOnly && previousId && previousId !== latest.ref.id) {
+              throw new Error('Conflicting single-valued relation in additionsOnly batch');
+            }
+            const patch = {
+              lastRegimeRef: latest.ref.id,
+              lastRegimeEventAt: latest.properties.eventAt ?? latest.properties.observedAt,
+              lastRegimeState: latest.properties.regimeState,
+            };
+            if (Object.entries(patch).some(([key, value]) => market.properties[key] !== value)) {
+              if (additionsOnly) pointerUpdates.push({ market, patch });
+              else await graph.edit(market.ref, market.revision, patch);
+            }
+            await reconcile({ ...market, properties: { ...market.properties, ...patch } }, pointer, latest);
           }
         }
-        // Check the entire additions-only batch for conflicts before staging any links.
-        for (const edge of additions) await graph.link(edge);
+        // Check the whole additions-only batch before changing pointers or links.
+        for (const { market, patch } of pointerUpdates) await graph.edit(market.ref, market.revision, patch);
+        for (const edge of additions) {
+          await graph.link(edge);
+          summary.linked += 1;
+        }
+        // Engine 0.20.2 parses the locked write (and each replay) as a strict
+        // {type,id} ObjectRef. Carry the bounded JSON receipt in the synthetic
+        // anchor's id without creating an OperationalReview or another object.
+        while (summary.missingTargetsSample.length && JSON.stringify(summary).length > 200) summary.missingTargetsSample.pop();
+        return { type: anchor.type, id: JSON.stringify(summary) };
       });
     },
 
@@ -23824,18 +24020,6 @@ function createEdits({ domainRelations }) {
           evaluationLedgerJson: '[]',
           consumptionLedgerJson: '[]',
         });
-        // Keep factor version history off an unbounded relation (AGENTS.md L33):
-        // FactorVersion stores parent factor strictly as scalar key `factorRef`; only the O(1) bounded FactorLatestVersion link is maintained.
-        const splitObjRef = { type: 'ValidationSplit', id: splitRef.trim() };
-        if (await tryReadEdit(graph, splitObjRef)) {
-          await graph.link({ type: 'FactorVersionSplit', from: fvObjRef, to: splitObjRef });
-        }
-        if (studyRef) {
-          const studyObjRef = { type: 'Study', id: studyRef.trim() };
-          if (await tryReadEdit(graph, studyObjRef)) {
-            await graph.link({ type: 'FactorVersionStudy', from: fvObjRef, to: studyObjRef });
-          }
-        }
         // Maintain O(1) bounded Factor.latestVersion pointer deterministically by chronology
         // (knownAt -> createdAt -> factorVersionId): out-of-order older versions persist in history without regressing latestVersion!
         const curLatestId = typeof parentFactor.properties?.latestVersionRef === 'string' && parentFactor.properties.latestVersionRef.trim()
@@ -23914,9 +24098,6 @@ function createEdits({ domainRelations }) {
           };
           await graph.edit(factorVersion, cur.revision, patch);
         }
-        if (playbookProgram?.id) {
-          await ensureLinked(graph, 'FactorVersionPrograms', factorVersion, 'consumedByPrograms', playbookProgram);
-        }
       });
     },
 
@@ -23972,14 +24153,6 @@ function createEdits({ domainRelations }) {
             failureDirectiveRef: combinedState.failureDirectiveRef,
           };
           await graph.edit(factorVersion, cur.revision, patch);
-          await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
-          await replaceSingleLinkEdit(
-            graph,
-            'FactorVersionFailureDirective',
-            factorVersion,
-            'failureDirective',
-            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
-          );
         }
 
         if (updateFactorStatus && lifecycleState === 'falsified_retained' && vp.factorRef) {
@@ -24233,16 +24406,6 @@ function createEdits({ domainRelations }) {
             failureDirectiveRef: combinedState.failureDirectiveRef,
           };
           await graph.edit(factorVersion, cur.revision, patch);
-          if (evaluationReport?.id) {
-            await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
-          }
-          await replaceSingleLinkEdit(
-            graph,
-            'FactorVersionFailureDirective',
-            factorVersion,
-            'failureDirective',
-            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
-          );
         }
 
         if (updateFactorStatus && normLifecycleState === 'falsified_retained' && vp.factorRef) {

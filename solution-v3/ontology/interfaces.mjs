@@ -41,11 +41,16 @@ export const OPEN_REVIEW_INTERFACE_PARAMS = {
   },
 };
 
+// DataFusion supplies $objectType on polymorphic views. Pair it with the
+// implementor's actual primary key to totally order rows from different types.
+const objectKey = { description: '对象主键', schema: { type: 'string' }, required: true };
+
 export const DOMAIN_INTERFACES = [
   {
     apiName: 'ExecutionSurface',
     description: '【可执行交易面】统一抽象 CEX 订单簿、链上 AMM/CLMM 池与预测市场 CTF 盘口的时间体制与交易状态',
     properties: {
+      objectKey,
       timeRegime: {
         description: '时间体制（连续毫秒撮合 vs 离散区块 Slot）',
         schema: { type: 'string', enum: ['continuous_clob', 'discrete_block', 'hybrid'] },
@@ -67,6 +72,7 @@ export const DOMAIN_INTERFACES = [
     apiName: 'Observable',
     description: '【可观测截面】任何锚定物理事件发生时间（eventAt）的市场体制、执行遥测或决策观测事实',
     properties: {
+      objectKey,
       eventAt: sharedField('eventAt', true),
       knownAt: sharedField('knownAt', false),
       sourceSystem: sharedField('sourceSystem', false),
@@ -81,6 +87,7 @@ export const DOMAIN_INTERFACES = [
     apiName: 'EvidenceBacked',
     description: '【不可变证据锚定】任何绑定 SHA-256 原始证据摘要与获知时间（knownAt）的事实、剧本、回执或评估报告',
     properties: {
+      objectKey,
       evidenceDigest: sharedField('evidenceDigest', true),
       sourceSystem: sharedField('sourceSystem', false),
       knownAt: sharedField('knownAt', false),
@@ -106,6 +113,7 @@ export const DOMAIN_INTERFACES = [
     apiName: 'Reconcilable',
     description: '【可对账账本实体】跨 CEX 托管账本与多链自托管钱包参与实时账实一致性核对的保证金池、余额或头寸',
     properties: {
+      objectKey,
       reconciliationStatus: sharedField('reconciliationStatus', true),
       asOf: sharedField('eventAt', true),
       nativeSource: sharedField('sourceSystem', true),

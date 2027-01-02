@@ -52,18 +52,19 @@ export const REFERENCES = DOMAINS.flatMap((d) =>
 
 export const KEYS = REFERENCES.filter((r) => !r.history);
 
-export const V3_DOMAIN_RELATIONS = KEYS.map(
-  ({ domain, type, key, link, name, to, many }) => ({
-    domain,
-    type,
-    key,
-    link,
-    name,
-    to,
-    many,
+// The standalone ingest runners submit source keys, including MarketRegime and
+// Opportunity batches. Keep accepting those keys after retiring their edges.
+// MarketLastRegime is maintained from the regime batch, not a prerequisite
+// for submitting a Market (the market must exist before the first snapshot).
+const latestRegime = KEYS.find(r => r.link === 'MarketLastRegime');
+export const V3_DOMAIN_RELATIONS = REFERENCES
+  .filter(r => r !== latestRegime && (!r.history || ['MarketRegime', 'Opportunity'].includes(r.type)))
+  .map(({ domain, type, key, link, name, to, many, history }) => ({
+    domain, type, key, link, name, to, many,
     sourceBacked: Object.hasOwn(V3_SOURCES, type),
-  }),
-);
+    ...(history ? { history: true } : {}),
+    ...(type === 'MarketRegime' ? { pointer: latestRegime } : {}),
+  }));
 
 const stripMeta = (name, { relation, lifecycle, ...property }) => {
   if (relation && !relation.history) {
@@ -82,11 +83,20 @@ const stripMeta = (name, { relation, lifecycle, ...property }) => {
   return property;
 };
 
+// PointInTimeObservation inherits objectKey from Observable and EvidenceBacked.
+const keyedInterfaces = new Set(DOMAIN_INTERFACES.filter(i => i.properties.objectKey).map(i => i.apiName));
+keyedInterfaces.add('PointInTimeObservation');
+
 const objectTypes = [
   ...DOMAINS.flatMap((d) =>
     d.types.map(({ properties, ...type }) => ({
       ...type,
       groups: [d.apiName],
+      interfaces: Object.fromEntries(Object.entries(type.interfaces).map(([name, impl]) => [
+        name, keyedInterfaces.has(name)
+          ? { ...impl, properties: { ...impl.properties, objectKey: type.primaryKey } }
+          : impl,
+      ])),
       properties: Object.fromEntries(
         Object.entries(properties).map(([name, prop]) => [name, stripMeta(name, prop)]),
       ),
@@ -104,6 +114,9 @@ const linkTypes = KEYS.map(({ link, type, name, many, to, back, description }) =
 
 const typeOf = (name) => objectTypes.find((t) => t.apiName === name);
 
+// Reconciliation owns the complete standing projection. A market metadata
+// refresh must never supply a new pointer or reset the accepted event clock.
+const regimeProjection = new Set(['lastRegimeRef', 'lastRegimeEventAt', 'lastRegimeState']);
 const dataSources = Object.keys(V3_SOURCES).map((name) => {
   const def = typeOf(name);
   return {
@@ -112,7 +125,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
     function: 'ReadV3DomainSource',
     properties: Object.fromEntries(
       Object.entries(def.properties)
-        .filter(([, prop]) => !prop.derived)
+        .filter(([key, prop]) => !prop.derived && !(name === 'Market' && regimeProjection.has(key)))
         .map(([propName]) => [propName, propName === def.primaryKey ? 'key' : `properties.${propName}`]),
     ),
   };

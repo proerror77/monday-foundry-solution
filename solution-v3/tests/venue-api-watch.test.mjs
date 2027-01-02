@@ -411,7 +411,10 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
     },
     async apply(action, input) {
       calls.push({ kind: 'apply', action, input });
-      return { ok: true };
+      return { type: 'OperationalReview', id: JSON.stringify({
+        domain: 'Operations', linked: 2, unlinked: 1, missingTargetsCount: 1,
+        missingTargetsSample: ['VenueApiSurfaceVenue'],
+      }) };
     },
   };
 
@@ -421,6 +424,9 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
   assert.equal(syncRes.noticesSubmitted, report.notices.length - 1);
   assert.equal(syncRes.noticesPruned, 1, 'Only filtered non-audit legacy noise should be pruned, never verified audit records');
   assert.equal(syncRes.relatedDomain, 'Operations');
+  assert.deepEqual(syncRes.relationDiagnostics, {
+    domain: 'Operations', linked: 2, unlinked: 1, missingTargetsCount: 1, missingTargetsSample: ['VenueApiSurfaceVenue'],
+  });
   assert.equal(syncRes.resolvedVenueMap['src:market:polymarket'], 'src:market:polymarket');
 
   // Fail-closed when target ExecutionVenue is missing in live Foundry!
@@ -456,9 +462,10 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
       if (name === 'index_status') return { id: input.id, state: 'applied' };
       throw new Error(`Unexpected service ${name}`);
     },
-    async apply() { return { ok: true }; },
+    async apply() { return { type: 'OperationalReview', id: 'relate:Operations' }; },
   };
   const remapped = await syncVenueApiWatchToFoundry(customIdClient, report);
+  assert.equal(remapped.relationDiagnostics, null);
   assert.equal(remapped.resolvedVenueMap['src:market:polymarket'], 'src:custom:pm-live');
   assert.ok(remappedBatches[0].rows.every((r) => r.properties.venueRef === 'src:custom:pm-live'));
 

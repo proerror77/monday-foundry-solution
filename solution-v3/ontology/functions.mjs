@@ -1,14 +1,14 @@
 // MondayV3 (v3.1.0) FunctionTypes:
-// 1. Declarative DataFusion `ontology_sql` analytics Functions (version 2.0.0, quoted identifiers)
+// 1. Declarative DataFusion `ontology_sql` analytics Functions (quoted identifiers and bounded results)
 // 2. Brain -> Rust Compiler (`CompileMandateToRustBundle`), Multi-Paradigm Risk Aggregator (`AggregatePortfolioRiskSurface`),
 //    Interface diagnostics, Counterfactual Stress, and DecisionPolicy Functions
 // 3. Submission Guards (re-evaluated under write lock)
 // 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
 import { replayGuards, replayEdits, replayInspection, compareResearchRuns, inspectResearchReplication } from './cex-replay.mjs';
 import { V3_ACTIONS } from './actions.mjs';
-import { V3_DOMAINS } from '../resources/sources.mjs';
 
-const FN_VER = '2.0.0';
+// Published SQL implementations are immutable, including changes to ordering.
+const FN_VER = '2.3.0';
 const empty = { type: 'object', additionalProperties: false, properties: {} };
 const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -58,7 +58,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['Observable'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "eventAt", "knownAt", "sourceSystem" FROM "Observable" ORDER BY "eventAt" DESC',
+      sql: 'SELECT "eventAt", "knownAt", "sourceSystem" FROM "Observable" ORDER BY "eventAt" DESC, "$objectType" ASC, "objectKey" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -73,7 +73,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['EvidenceBacked'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "evidenceDigest", "sourceSystem", "knownAt" FROM "EvidenceBacked" ORDER BY "knownAt" DESC',
+      sql: 'SELECT "evidenceDigest", "sourceSystem", "knownAt" FROM "EvidenceBacked" ORDER BY "knownAt" DESC, "$objectType" ASC, "objectKey" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -88,7 +88,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['Reconcilable'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "reconciliationStatus", "asOf", "nativeSource" FROM "Reconcilable" WHERE "reconciliationStatus" != \'reconciled\' ORDER BY "asOf" DESC',
+      sql: 'SELECT "reconciliationStatus", "asOf", "nativeSource" FROM "Reconcilable" WHERE "reconciliationStatus" != \'reconciled\' ORDER BY "asOf" DESC, "$objectType" ASC, "objectKey" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -103,7 +103,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['ExecutionSurface'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "timeRegime", "status" FROM "ExecutionSurface"',
+      sql: 'SELECT "timeRegime", "status" FROM "ExecutionSurface" ORDER BY "$objectType" ASC, "objectKey" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -118,7 +118,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['ProcessLog'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "processId", "property", "oldState", "newState", "actor", "action", "timestamp" FROM "ProcessLog" ORDER BY "timestamp" DESC',
+      sql: 'SELECT "processId", "property", "oldState", "newState", "actor", "action", "timestamp" FROM "ProcessLog" ORDER BY "timestamp" DESC, "$objectType" ASC, "id" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -126,14 +126,14 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryActiveMandates',
-    version: '2.1.0',
+    version: FN_VER,
     description: '查询所有前线活跃驻场作战令（Shadow 侦察 / Paper 纸面 / LiveGuarded 受控实盘）及其端点绑定、漂移/心跳状态与最新回执/遥测指针',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { objectTypes: ['TradingMandate'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "mandateId", "title", "environment", "state", "desiredState", "observedState", "syncDriftStatus", "heartbeatAgeSeconds", "lastReceiptRef", "lastTelemetryRef", "programRef", "computeEndpointResourceId", "configDigest" FROM "TradingMandate" WHERE "desiredState" = \'active\'',
+      sql: 'SELECT "mandateId", "title", "environment", "state", "desiredState", "observedState", "syncDriftStatus", "heartbeatAgeSeconds", "lastReceiptRef", "lastTelemetryRef", "programRef", "computeEndpointResourceId", "configDigest" FROM "TradingMandate" WHERE "desiredState" = \'active\' ORDER BY "mandateId" ASC LIMIT 100',
       maxRows: 100,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -148,7 +148,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['Opportunity'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "opportunityId", "title", "opportunityFamily", "estimatedEdgeBps", "estimatedCostBps", "costCoverage", "executable", "detectedAt" FROM "Opportunity" WHERE "executable" = false ORDER BY "detectedAt" DESC',
+      sql: 'SELECT "opportunityId", "title", "opportunityFamily", "estimatedEdgeBps", "estimatedCostBps", "costCoverage", "executable", "detectedAt" FROM "Opportunity" WHERE "executable" = false ORDER BY "detectedAt" DESC, "opportunityId" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -163,7 +163,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['Opportunity'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "opportunityId", "title", "opportunityFamily", "horizonKind", "estimatedEdgeBps", "estimatedCostBps", "netEdgeBps", "costCoverage", "riskState", "rejectionReason", "executable", "legCount", "detectedAt" FROM "Opportunity" WHERE "paradigm" = \'prediction_parity\' ORDER BY "netEdgeBps" DESC, "detectedAt" DESC',
+      sql: 'SELECT "opportunityId", "title", "opportunityFamily", "horizonKind", "estimatedEdgeBps", "estimatedCostBps", "netEdgeBps", "costCoverage", "riskState", "rejectionReason", "executable", "legCount", "detectedAt" FROM "Opportunity" WHERE "paradigm" = \'prediction_parity\' ORDER BY "netEdgeBps" DESC, "detectedAt" DESC, "opportunityId" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -178,7 +178,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['MarketRegime'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "regimeId", "marketRef", "fundingRateBpsPerHour", "fundingIntervalHours", "fundingAprPct", "nextFundingAt", "spreadBps", "eventAt" FROM "MarketRegime" WHERE "fundingRateBpsPerHour" IS NOT NULL ORDER BY "fundingRateBpsPerHour" DESC',
+      sql: 'SELECT "regimeId", "marketRef", "fundingRateBpsPerHour", "fundingIntervalHours", "fundingAprPct", "nextFundingAt", "spreadBps", "eventAt" FROM "MarketRegime" WHERE "fundingRateBpsPerHour" IS NOT NULL ORDER BY "fundingRateBpsPerHour" DESC, "regimeId" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -186,14 +186,14 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryOpenVenueApiChanges',
-    version: '2.1.0',
+    version: FN_VER,
     description: '查询 Operations 域中尚未闭环处置的相关交易所 API 变更与破坏性公告（含 impactScope，按官方发布时间倒序）',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { objectTypes: ['VenueApiChangeNotice'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "noticeId", "title", "venueRef", "surfaceRef", "impactScope", "noticeKind", "severity", "mitigationStatus", "publishedAt", "effectiveAt", "sourceUrl" FROM "VenueApiChangeNotice" WHERE "mitigationStatus" NOT IN (\'mitigated\', \'not_applicable\', \'verified\') ORDER BY "publishedAt" DESC',
+      sql: 'SELECT "noticeId", "title", "venueRef", "surfaceRef", "impactScope", "noticeKind", "severity", "mitigationStatus", "publishedAt", "effectiveAt", "sourceUrl" FROM "VenueApiChangeNotice" WHERE "mitigationStatus" NOT IN (\'mitigated\', \'not_applicable\', \'verified\') ORDER BY "publishedAt" DESC, "noticeId" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -208,7 +208,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['LearningDirective'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "directiveId", "title", "scope", "summary", "falsifiedClaim", "recordedBy", "recordedAt" FROM "LearningDirective" WHERE "status" = \'active\' ORDER BY "recordedAt" DESC',
+      sql: 'SELECT "directiveId", "title", "scope", "summary", "falsifiedClaim", "recordedBy", "recordedAt" FROM "LearningDirective" WHERE "status" = \'active\' ORDER BY "recordedAt" DESC, "directiveId" ASC LIMIT 200',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -1598,6 +1598,13 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
+    apiName: 'CanRelateV3DomainRecords',
+    description: '验证关联源对象类型属于所选域，且调用主体具备对应对象的读取授权',
+    parameters: guardedParameters('RelateV3DomainRecords'),
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'CanUpdateOpportunityCostAssumption',
     description: '校验治理机会键、非负成本和完整覆盖度确认权限',
     parameters: guardedParameters('UpdateOpportunityCostAssumption'),
@@ -2379,21 +2386,11 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RelateV3DomainRecords',
-    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 可在非 additionsOnly 模式下清理陈旧多值边，遇到冲突的单值关联则取消整批。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['domain'],
-      properties: {
-        domain: { type: 'string', enum: V3_DOMAINS },
-        objectTypes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, uniqueItems: true },
-        objectIds: { type: 'array', items: key, minItems: 1, maxItems: 32, uniqueItems: true },
-        relationNames: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, maxItems: 32, uniqueItems: true },
-        additionsOnly: { type: 'boolean' },
-        pruneMany: { type: 'boolean' },
-      },
-    },
-    returns: { type: 'object' },
+    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联且遇到单值冲突则取消整批。其余模式按作战令当前目标市场与保证金账户清除陈旧关联，pruneMany 可对其他多值关联执行同样清理。回执 id 为 JSON，包含 linked、unlinked、missingTargetsCount 和 missingTargetsSample。',
+    parameters: actionParameters('RelateV3DomainRecords'),
+    // The engine commits a strict ObjectRef. Its id carries the JSON diagnostics
+    // from the locked write, including counts on idempotent replays.
+    returns: objRef('OperationalReview'),
     edits: true,
   },
   {
@@ -2811,7 +2808,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RecordModelFactorConsumption',
-    description: '向不可变因子版本（FactorVersion）追加跨模型引用摘要消费台账与 PlaybookProgram 关联边（不修改任何不可变字段）',
+    description: '向不可变因子版本（FactorVersion）追加跨模型引用摘要消费台账与 PlaybookProgram 主键（不修改任何不可变字段）',
     parameters: {
       type: 'object',
       additionalProperties: false,
