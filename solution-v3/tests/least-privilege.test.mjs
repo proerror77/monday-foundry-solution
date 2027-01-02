@@ -69,15 +69,21 @@ test('Upgrading revokes old agent stream, inventory and function grants only in 
   const inventory = granted(plan.principals.operator, 'ingest_source').find(r => r.includes('/connection-secret/'));
   assert.ok(inventory);
   const previous = [
+    { subject, resource: 'MondayV3/function/QueryFactorFactoryStatus', permission: 'execute_function' },
     { subject, resource: 'MondayV3/datasource/OpportunitySource', permission: 'ingest_source' },
     { subject, resource: inventory, permission: 'ingest_source' },
     { subject, resource: 'MondayV3/function/CompileMandateToRustBundle', permission: 'execute_function' },
   ];
-  const unrelated = { ...previous[0], resource: 'MondayV3Sandbox/datasource/OpportunitySource' };
+  const unrelated = { ...previous[1], resource: 'MondayV3Sandbox/datasource/OpportunitySource' };
   const store = { resourceGrants: [...previous, unrelated] };
-  applyMondayV3RoleGrantsToMemoryStore(store, plan);
+  const summary = applyMondayV3RoleGrantsToMemoryStore(store, plan);
+  assert.equal(summary.revokedStaleGrantsCount, previous.length);
+  assert.deepEqual(new Set(summary.revokedStaleGrants), new Set(previous));
   assert.deepEqual(store.resourceGrants.filter(g => g.subject === subject),
     [unrelated, ...plan.desiredGrantsFlat.filter(g => g.subject === subject)]);
+  const repeated = applyMondayV3RoleGrantsToMemoryStore(store, plan);
+  assert.equal(repeated.revokedStaleGrantsCount, 0);
+  assert.deepEqual(repeated.revokedStaleGrants, []);
 });
 
 test('Docker Automate preserves field watches and explicit removal triggers on compare and write', () => {

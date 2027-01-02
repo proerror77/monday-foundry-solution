@@ -26,8 +26,10 @@ import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { environment, ISSUER, TENANT } from '../../scripts/environment.mjs';
 import {
   installMondayV3,
+  loadBuiltMondayV3Package,
   packApolloV3Release,
   parseV3InstallArgs,
+  reconcileMondayV3RoleGrants,
   runApolloAdapter,
 } from '../../scripts/install-monday-v3.mjs';
 import { unifiedClient } from '../../lib/foundry-target.mjs';
@@ -83,11 +85,11 @@ async function seedGovernanceFixture(importer, source, key, properties) {
   assert.fail('Missing fixture readback for ' + source);
 }
 
-async function seedVerifiedReport(importer, report) {
+async function seedEvaluationReport(importer, report, tradeCount = 120) {
   await seedGovernanceFixture(importer, 'EvaluationReportSource', report.reportId, {
     ...report, title: 'Synthetic independent evaluation for attestation',
     protocolVersion: 'monday.eval.v3.6', evaluatorRole: 'independent-evaluator', conclusion: 'meets_objectives',
-    metrics: { tradeCount: 40, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20,
+    metrics: { tradeCount, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20,
       meanNetBps: 20, realizedSlippageBps: 2, tStat: 4, effectiveTrialCount: 1, deflatedSharpe: 0.9 },
     costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
@@ -277,16 +279,27 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     attestedAt: AT,
   };
   await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', attestation), err => err.status === 409);
-  const reportId = 'src:eval:maker:verified';
-  await seedVerifiedReport(operator, {
-    reportId, studyRef: 'gov:study:v3-maker-1', programRef: attestation.program.id,
+  const report = {
+    studyRef: 'gov:study:v3-maker-1', programRef: attestation.program.id,
     evidenceDigest: attestation.evidenceDigest, sealedEvaluationHash: attestation.sealedEvaluationHash, knownAt: AT,
+  };
+  const short = { type: 'EvaluationReport', id: 'src:eval:maker:short' };
+  const verified = { type: 'EvaluationReport', id: 'src:eval:maker:verified' };
+  const score = evaluationReport => evaluator.call('EvaluateMultipleTestingGate', {
+    study: { type: 'Study', id: report.studyRef }, program: attestation.program, evaluationReport,
   });
-  await evaluator.apply('RecordProgramEvaluationAttestation', {
-    ...attestation, evaluationReport: { type: 'EvaluationReport', id: reportId },
-  });
+  await seedEvaluationReport(operator, { ...report, reportId: short.id }, 40);
+  assert.deepEqual((await score(short)).reasons, ['insufficient_trade_count']);
+  await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', {
+    ...attestation, evaluationReport: short,
+  }), err => err.status === 409);
+  await seedEvaluationReport(operator, { ...report, reportId: verified.id });
+  assert.equal((await score(verified)).pass, true);
+  await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', attestation), err => err.status === 409);
+  await evaluator.apply('RecordProgramEvaluationAttestation', { ...attestation, evaluationReport: verified });
   const attestedProg = (await research.query({ type: 'PlaybookProgram', where: { programId: 'gov:prog:v3-ok-1' } })).items[0];
   assert.equal(attestedProg.properties.sealedEvaluationConclusion, 'meets_objectives');
+  assert.equal(attestedProg.properties.primaryEvaluationRef, verified.id);
   assert.equal(attestedProg.properties.sealedEvaluationHash, 'c'.repeat(64));
   assert.equal(attestedProg.properties.sealedEvaluationEvidenceDigest, 'd'.repeat(64));
   assert.equal(attestedProg.properties.codeDigest, SHA_CODE);
@@ -457,15 +470,17 @@ test('Risk agent can tighten immediately but increases require an independently 
   const riskPolicy = { type: 'RiskPolicy', id: policyId };
   await seedGovernanceFixture(operator, 'RiskPolicySource', policyId, {
     policyId, title: 'Isolated governance test', version: 'v1', scope: 'test', authority: 'test',
-    allowLiveExecution: true, maxOrderNotionalUsd: 100, minMarginBufferRatio: 2,
+    allowLiveExecution: true, maxOrderNotionalUsd: 100,
   });
   const read = async () => (await riskAgent.query({ type: 'RiskPolicy', where: { policyId } })).items[0];
   await riskAgent.apply('UpdateRiskPolicy', {
-    riskPolicy, expectedRevision: (await read()).revision, version: 'v2', allowLiveExecution: false, maxOrderNotionalUsd: 50,
+    riskPolicy, expectedRevision: (await read()).revision, version: 'v2', allowLiveExecution: false,
+    maxOrderNotionalUsd: 50, minMarginBufferRatio: 2,
   });
   const tightened = await read();
   assert.equal(tightened.properties.allowLiveExecution, false);
   assert.equal(tightened.properties.maxOrderNotionalUsd, 50);
+  assert.equal(tightened.properties.minMarginBufferRatio, 2);
   const next = { riskPolicy, expectedRevision: tightened.revision, version: 'v3' };
   for (const change of [{ allowLiveExecution: true }, { maxOrderNotionalUsd: 75 }, { minMarginBufferRatio: 1 }]) {
     await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...next, ...change }), err => err.status === 409);
@@ -2437,6 +2452,33 @@ test('Market agent can revise an estimate but only the operator can directly cer
   assert.equal((await read()).properties.costCoverage, 'complete');
 });
 
+test('PostgreSQL reconciliation reports restricted and managed grant removals exactly once', async () => {
+  const loaded = loadBuiltMondayV3Package();
+  const reconcile = () => reconcileMondayV3RoleGrants({ loaded, opts: { project: env.project, port: env.port } });
+  await reconcile(); // Establish the installer baseline after Docker bootstrap.
+  const subject = digest([ISSUER, TENANT, 'market-intelligence-agent']);
+  const stale = [
+    { subject, resource: 'MondayV3/function/QueryFactorFactoryStatus', permission: 'execute_function' },
+    { subject, resource: 'MondayV3/function/CompileMandateToRustBundle', permission: 'execute_function' },
+    { subject, resource: 'MondayV3/datasource/OpportunitySource', permission: 'ingest_source' },
+  ];
+  psqlSuper('monday', `
+    INSERT INTO eigos_monday.resource_grants(subject, resource, permission)
+    SELECT subject, resource, permission FROM jsonb_to_recordset('${JSON.stringify(stale)}'::jsonb)
+      AS g(subject text, resource text, permission text)
+  `);
+  const result = await reconcile();
+  assert.equal(result.revokedStaleGrantsCount, stale.length);
+  assert.deepEqual(new Set(result.revokedStaleGrants), new Set(stale));
+  assert.equal(psqlSuper('monday', `
+    SELECT count(*) FROM eigos_monday.resource_grants
+    WHERE subject = '${subject}' AND resource IN (${stale.map(g => "'" + g.resource + "'").join(',')})
+  `), '0');
+  const repeated = await reconcile();
+  assert.equal(repeated.revokedStaleGrantsCount, 0);
+  assert.deepEqual(repeated.revokedStaleGrants, []);
+});
+
 test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
   // Release top-level `env` (used only by tests 1..6) so only one Compose stack runs at a time.
   env.reset({ quiet: true });
@@ -2521,7 +2563,7 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
     });
     // The P2 driver attests its LGBM anchor after the baseline cutoff. Supply the
     // corresponding report via the same isolated operator and preserve that cutoff.
-    await seedVerifiedReport(mk(opTok), {
+    await seedEvaluationReport(mk(opTok), {
       reportId: 'src:eval:p2-lgbm-attestation', programRef: 'gov:prog:p2-r28-arm1-lgbm-xs-3seed',
       studyRef: 'gov:study:p2-r28-factor-assets', splitRef: 'gov:split:p2-r28-inner-dev-2026-08-11',
       knownAt: '2026-09-16T00:00:00.000Z', sealedEvaluationHash: digestReplay('p2:r1:sealed:attestation:lgbm'),

@@ -1238,7 +1238,8 @@ export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_mon
       'items', coalesce(json_agg(row_to_json(revoked) ORDER BY revoked.resource, revoked.subject), '[]'::json)
     )::text AS payload FROM revoked;`,
     // 2. Reconcile ontology-scoped grants for managed principals STRICTLY on plan.ontologyId (preserving Monday / MondayV2 and unchanged V3 grants).
-    `DELETE FROM ${s}.resource_grants g
+    `WITH revoked_managed AS (
+      DELETE FROM ${s}.resource_grants g
       WHERE g.subject IN (SELECT jsonb_array_elements_text(${managedSubjectsJsonLit}::jsonb))
         AND (g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit}))
         AND NOT EXISTS (
@@ -1248,7 +1249,15 @@ export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_mon
           WHERE d.subject = g.subject
             AND d.resource = g.resource
             AND d.permission = g.permission
-        );`,
+        )
+      RETURNING g.subject, g.resource, g.permission
+    )
+    SELECT json_build_object(
+      'kind', 'revoked_managed',
+      'count', count(*)::int,
+      'items', coalesce(json_agg(row_to_json(revoked_managed)
+        ORDER BY revoked_managed.resource, revoked_managed.subject, revoked_managed.permission), '[]'::json)
+    )::text AS payload FROM revoked_managed;`,
     `INSERT INTO ${s}.resource_grants(subject, resource, permission)
       SELECT subject, resource, permission
       FROM jsonb_to_recordset(${desiredGrantsJsonLit}::jsonb)
@@ -1393,10 +1402,6 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
     }
     return true;
   });
-  revokedStaleGrants.sort(
-    (a, b) => a.resource.localeCompare(b.resource) || a.subject.localeCompare(b.subject),
-  );
-
   const managedSubjectSet = new Set(Object.values(plan.principals).map((p) => p.subject));
   const desiredKeySet = new Set(
     plan.desiredGrantsFlat
@@ -1405,8 +1410,12 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
   );
   store.resourceGrants = store.resourceGrants.filter((g) => {
     if (!managedSubjectSet.has(g.subject) || !isTargetOntologyResource(g.resource)) return true;
-    return desiredKeySet.has(`${g.subject}|${g.permission}|${g.resource}`);
+    if (desiredKeySet.has(`${g.subject}|${g.permission}|${g.resource}`)) return true;
+    revokedStaleGrants.push({ subject: g.subject, resource: g.resource, permission: g.permission });
+    return false;
   });
+  revokedStaleGrants.sort((a, b) => a.resource.localeCompare(b.resource)
+    || a.subject.localeCompare(b.subject) || a.permission.localeCompare(b.permission));
   const existingKeys = new Set(store.resourceGrants.map((g) => `${g.subject}|${g.permission}|${g.resource}`));
   for (const d of plan.desiredGrantsFlat) {
     if (!isTargetOntologyResource(d.resource)) continue;
@@ -1502,7 +1511,7 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
 
 function parseReconciliationPayloads(lines) {
   let revokedStaleGrantsCount = 0;
-  let revokedStaleGrants = [];
+  const revokedStaleGrants = [];
   let insertedOrganizations = [];
   let insertedOrganizationMembers = [];
   let insertedSecurityMemberships = [];
@@ -1512,9 +1521,9 @@ function parseReconciliationPayloads(lines) {
     if (!trimmed.startsWith('{')) continue;
     try {
       const parsed = JSON.parse(trimmed);
-      if (parsed?.kind === 'revoked_restricted') {
-        revokedStaleGrantsCount = Number(parsed.count ?? 0);
-        revokedStaleGrants = Array.isArray(parsed.items) ? parsed.items : [];
+      if (parsed?.kind === 'revoked_restricted' || parsed?.kind === 'revoked_managed') {
+        revokedStaleGrantsCount += Number(parsed.count ?? 0);
+        if (Array.isArray(parsed.items)) revokedStaleGrants.push(...parsed.items);
       } else if (parsed?.kind === 'inserted_org') {
         insertedOrganizations = Array.isArray(parsed.items) ? parsed.items : [];
       } else if (parsed?.kind === 'inserted_org_members') {

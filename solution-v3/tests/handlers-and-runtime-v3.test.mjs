@@ -3738,6 +3738,7 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
 
   // 2. CanRecordProgramEvaluationAttestation enforces VerifyEvaluationCostIdentity under write lock
   const g = mockGraph({
+    'Study:gov:study:cost-test': { studyId: 'gov:study:cost-test' },
     'PlaybookProgram:gov:prog:cost-test': {
       programId: 'gov:prog:cost-test',
       title: 'Cost Guard Test Program',
@@ -3746,10 +3747,11 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-valid': {
       reportId: 'gov:eval:cost-valid',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
       metrics: {
-        tradeCount: 30,
+        tradeCount: 120, tStat: 4,
         grossAccountingBasis: 'pre_all_costs',
         grossReturnBps: 48.0,
         realizedSlippageBps: 2.0,
@@ -3759,10 +3761,11 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-double-deduct': {
       reportId: 'gov:eval:cost-double-deduct',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
       metrics: {
-        tradeCount: 30,
+        tradeCount: 120, tStat: 4,
         grossAccountingBasis: 'pre_all_costs',
         grossReturnBps: 48.0,
         realizedSlippageBps: 2.0,
@@ -3772,9 +3775,10 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
     },
     'EvaluationReport:gov:eval:cost-legacy-v35': {
       reportId: 'gov:eval:cost-legacy-v35',
+      studyRef: 'gov:study:cost-test',
       programRef: 'gov:prog:cost-test',
       conclusion: 'meets_objectives',
-      metrics: { tradeCount: 30, grossReturnBps: 46.0, netReturnBps: 38.0 },
+      metrics: { tradeCount: 120, tStat: 4, grossReturnBps: 46.0, netReturnBps: 38.0 },
       costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
     },
   });
@@ -14655,6 +14659,25 @@ test('All editable risk fields reach the guard. Only a Scenario can expand risk'
   }
 });
 
+test('Risk agents can introduce absent limits while disabling execution, but cannot relax them', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:emergency' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:emergency': { allowLiveExecution: true, maxSlippageBps: null } });
+  const ctx = g.context('portfolio-risk-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, context);
+  const tighten = { allowLiveExecution: false, minMarginBufferRatio: 1.5, maxSlippageBps: 0, promotionWindowDays: 2 };
+  assert.equal(await check(tighten), true);
+  for (const invalid of [{ maxSlippageBps: -1 }, { maxSlippageBps: Infinity }, { minMarginBufferRatio: 0 },
+    { promotionWindowDays: 0 }, { minMarginBufferRatio: NaN }]) {
+    assert.equal(await check(invalid), false);
+    assert.equal(await check(invalid, { ...ctx, scenarioEvaluation: {} }), false);
+  }
+  Object.assign(g.records.get('RiskPolicy:gov:risk:emergency'), tighten);
+  assert.equal(await check({ minMarginBufferRatio: 1.4 }), false);
+  assert.equal(await check({ maxSlippageBps: 1 }), false);
+  assert.equal(await check({ allowLiveExecution: true }), false);
+  assert.equal(await check({ minMarginBufferRatio: 2 }), true);
+});
+
 test('Study plan approval separates the authenticated creator from the free-text owner', async () => {
   const datasetFamily = 'monday.study_actor_test.v1';
   const g = mockGraph(Object.fromEntries([makeBoundaryEntry(datasetFamily)]));
@@ -14697,6 +14720,87 @@ test('Even a baseline anchor requires a verified report to meet objectives', asy
   const input = { program, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_A };
   assert.equal(await guards.CanRecordProgramEvaluationAttestation(input, g.context()), false);
   assert.equal(await guards.CanRecordProgramEvaluationAttestation({ ...input, conclusion: 'inconclusive' }, g.context()), true);
+});
+
+function attestationFixture(metrics = {}) {
+  const study = { type: 'Study', id: 'gov:study:gate' };
+  const program = { type: 'PlaybookProgram', id: 'gov:prog:gate' };
+  const evaluationReport = { type: 'EvaluationReport', id: 'gov:eval:gate' };
+  const report = { reportId: evaluationReport.id, studyRef: study.id, programRef: program.id,
+    conclusion: 'meets_objectives', metrics: { tradeCount: 100, tStat: 4, ...metrics } };
+  const g = mockGraph({
+    ['Study:' + study.id]: { studyId: study.id, inputSnapshotResourceIds: ['snap:gate'] },
+    ['PlaybookProgram:' + program.id]: { isBaselineAnchor: true },
+    ['EvaluationReport:' + evaluationReport.id]: report,
+  }, { ['PlaybookProgram:' + program.id + ':evaluations']: [evaluationReport] });
+  const context = g.context('independent-evaluator');
+  return {
+    g, report, study, evaluationReport,
+    attest: ref => guards.CanRecordProgramEvaluationAttestation({
+      program, evaluationReport: ref, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_A,
+    }, context),
+    score: overrides => queries.EvaluateMultipleTestingGate({ study, evaluationReport, program, ...overrides }, context),
+  };
+}
+
+test('Implicit attestation deduplicates linked and queried reports and refuses competing reports', async () => {
+  const { g, report, evaluationReport, attest } = attestationFixture();
+  assert.equal(await attest(), true, 'one report reachable by both paths');
+  g.links.set('PlaybookProgram:' + report.programRef + ':evaluations', [{ properties: report }]);
+  assert.equal(await attest(), true, 'property-only report ID matches the queried reference');
+  const other = { type: 'EvaluationReport', id: 'gov:eval:other' };
+  g.records.set('EvaluationReport:' + other.id, { ...report, reportId: other.id, conclusion: 'does_not_meet' });
+  assert.equal(await attest(), false, 'a contradictory report must not be discarded');
+  assert.equal(await attest(evaluationReport), true);
+  assert.equal(await attest(other), false);
+  g.records.get('EvaluationReport:' + other.id).conclusion = 'meets_objectives';
+  assert.equal(await attest(), false, 'two positive reports still need an explicit selection');
+});
+
+test('Attestation uses the default multiple-testing sample and t-statistic floors regardless of query overrides', async () => {
+  for (const [metrics, reason] of [
+    [{ tradeCount: 40 }, 'insufficient_trade_count'], [{ tradeCount: 99 }, 'insufficient_trade_count'],
+    [{ tradeCount: undefined }, 'insufficient_trade_count'], [{ tStat: undefined }, 'missing_observed_t_stat'],
+    [{ tStat: 3 }, 't_stat_below_luck_bar'], [{ deflatedSharpe: 0 }, 'non_positive_deflated_sharpe'],
+  ]) {
+    const { score, attest, evaluationReport } = attestationFixture(metrics);
+    const gate = await score();
+    assert.equal(gate.minTrades, 100);
+    assert.deepEqual(gate.reasons, [reason]);
+    if (metrics.tradeCount === 40) assert.equal((await score({ minTrades: 40 })).pass, true);
+    assert.equal(await attest(evaluationReport), false, reason);
+  }
+  const { attest, score } = attestationFixture({ tStat: 3.01 });
+  assert.equal((await score()).pass, true);
+  assert.equal(await attest(), true);
+});
+
+test('Attestation counts same-lineage non-training splits when checking the reported luck bar', async () => {
+  const { g, study, score, attest, evaluationReport } = attestationFixture({ luckBarThreshold: 0 });
+  g.records.set('Study:related', { studyId: 'related', inputSnapshotResourceIds: ['snap:gate'] });
+  g.records.set('ValidationSplit:train', { studyRef: study.id, role: 'train' });
+  assert.equal((await score()).effectiveTrialCount, 1);
+  assert.equal(await attest(evaluationReport), true);
+  g.records.set('ValidationSplit:dev', { studyRef: 'related', role: 'inner_dev' });
+  const gate = await score();
+  assert.equal(gate.effectiveTrialCount, 2);
+  assert.deepEqual(gate.reasons, ['reported_luck_bar_understated']);
+  assert.equal(await attest(evaluationReport), false);
+});
+
+test('Multiple-testing lineage stays unmarked and requires the reported study to exist', async () => {
+  const { g, report, study, score, attest, evaluationReport } = attestationFixture();
+  g.records.set('ValidationSplit:sealed', { studyRef: study.id, role: 'sealed_holdout', markings: ['SEALED_HOLDOUT'] });
+  g.records.set('EvaluationReport:fold', { studyRef: study.id, markings: ['FOLD_VALIDATION'] });
+  assert.equal((await score()).effectiveTrialCount, 1);
+  assert.equal(await attest(evaluationReport), true);
+  assert.deepEqual(g.markedRowsRead, []);
+  g.records.get('EvaluationReport:' + report.reportId).metrics.luckBarThreshold = 4;
+  assert.equal(await attest(evaluationReport), false, 'a stricter declared bar remains binding');
+  g.records.delete('Study:' + study.id);
+  delete g.records.get('EvaluationReport:' + report.reportId).metrics.luckBarThreshold;
+  assert.deepEqual((await score()).reasons, ['study_not_found']);
+  assert.equal(await attest(evaluationReport), false);
 });
 
 test('Cost assumptions reject negative costs, source keys and unilateral coverage upgrades', async () => {
