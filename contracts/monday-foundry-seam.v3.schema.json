@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-foundry-seam.v3.schema.json",
+  "title": "MondayV3 manifest bundle (monday-foundry-seam/v3)",
+  "description": "One index covers seven domain files. Each file groups records by source type. The verifier checks the domain assignment and the hash of each file.",
+  "oneOf": [
+    { "$ref": "#/$defs/manifestIndex" },
+    { "$ref": "#/$defs/domainManifest" }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "safeManifestFile": {
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.json$",
+      "description": "A regular file directly inside the bundle directory. The verifier rejects symbolic links."
+    },
+    "domainName": {
+      "type": "string",
+      "enum": ["Market", "Opportunity", "Research", "Strategy", "Risk", "Trading", "Operations"]
+    },
+    "domainIndexEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "sha256", "recordCount", "complete"],
+      "properties": {
+        "file": { "$ref": "#/$defs/safeManifestFile" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "recordCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "complete": { "type": "boolean" }
+      }
+    },
+    "domainIndexListEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain", "file", "sha256", "recordCount", "complete"],
+      "properties": {
+        "domain": { "$ref": "#/$defs/domainName" },
+        "file": { "$ref": "#/$defs/safeManifestFile" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "recordCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "complete": { "type": "boolean" }
+      }
+    },
+    "manifestIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "generatedAt", "domains"],
+      "properties": {
+        "schemaVersion": { "const": "monday-foundry-seam/v3" },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "mondayCommit": { "type": "string", "minLength": 1 },
+        "domains": {
+          "description": "The Rust exporter writes a map. The verifier also reads a list with one entry per domain.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["Market", "Opportunity", "Research", "Strategy", "Risk", "Trading", "Operations"],
+              "properties": {
+                "Market": { "$ref": "#/$defs/domainIndexEntry" },
+                "Opportunity": { "$ref": "#/$defs/domainIndexEntry" },
+                "Research": { "$ref": "#/$defs/domainIndexEntry" },
+                "Strategy": { "$ref": "#/$defs/domainIndexEntry" },
+                "Risk": { "$ref": "#/$defs/domainIndexEntry" },
+                "Trading": { "$ref": "#/$defs/domainIndexEntry" },
+                "Operations": { "$ref": "#/$defs/domainIndexEntry" }
+              }
+            },
+            {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "items": { "$ref": "#/$defs/domainIndexListEntry" },
+              "allOf": [
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Market" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Opportunity" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Research" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Strategy" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Risk" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Trading" } } } },
+                { "contains": { "type": "object", "properties": { "domain": { "const": "Operations" } } } }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "recordList": {
+      "type": "array",
+      "items": { "type": "object" },
+      "description": "MondayV3 object validators define the fields for each source type."
+    },
+    "domainManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "complete", "records"],
+      "properties": {
+        "scope": { "type": "string", "minLength": 1 },
+        "complete": { "type": "boolean" },
+        "errors": { "type": "array", "items": { "type": "string" } },
+        "stderr": { "type": "string" },
+        "records": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "Underlying": { "$ref": "#/$defs/recordList" },
+            "SettlementUnit": { "$ref": "#/$defs/recordList" },
+            "TransferCorridor": { "$ref": "#/$defs/recordList" },
+            "Instrument": { "$ref": "#/$defs/recordList" },
+            "ExecutionVenue": { "$ref": "#/$defs/recordList" },
+            "Market": { "$ref": "#/$defs/recordList" },
+            "MarketRegime": { "$ref": "#/$defs/recordList" },
+            "Opportunity": { "$ref": "#/$defs/recordList" },
+            "OpportunityLeg": { "$ref": "#/$defs/recordList" },
+            "PlaybookProgram": { "$ref": "#/$defs/recordList" },
+            "TradingMandate": { "$ref": "#/$defs/recordList" },
+            "ExecutionReceipt": { "$ref": "#/$defs/recordList" },
+            "Portfolio": { "$ref": "#/$defs/recordList" },
+            "MarginAccount": { "$ref": "#/$defs/recordList" },
+            "Balance": { "$ref": "#/$defs/recordList" },
+            "PositionGroup": { "$ref": "#/$defs/recordList" },
+            "Position": { "$ref": "#/$defs/recordList" },
+            "ExecutionTelemetry": { "$ref": "#/$defs/recordList" },
+            "RiskPolicy": { "$ref": "#/$defs/recordList" },
+            "ValidationSplit": { "$ref": "#/$defs/recordList" },
+            "EvaluationReport": { "$ref": "#/$defs/recordList" },
+            "DecisionObservation": { "$ref": "#/$defs/recordList" },
+            "VenueApiSurface": { "$ref": "#/$defs/recordList" },
+            "VenueApiChangeNotice": { "$ref": "#/$defs/recordList" }
+          }
+        }
+      }
+    }
+  }
+}

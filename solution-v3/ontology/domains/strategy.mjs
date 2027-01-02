@@ -83,9 +83,11 @@ export const strategyDomain = domain(
       computeEndpointResourceId: field('关联的 Foundry 原生 ComputeEndpoint 资源 ID', text, false, ui('计算端点资源 ID', '宿主机身份')),
       observedAt: sharedField('eventAt', true, ui('宿主机回报时间', '时间与证据', { prominent: true })),
       verifiedSource: sharedField('sourceSystem', true, ui('验签来源系统', '时间与证据')),
-      payloadDigest: sharedField('evidenceDigest', true, ui('状态载荷 SHA-256', '时间与证据')),
+      payloadDigest: sharedField('evidenceDigest', true, ui('宿主机实测配置 SHA-256', '时间与证据')),
+      evidenceDigest: valueField('宿主机脱敏执行证据规范化 JSON 的 SHA-256', 'Sha256Digest', false, ui('脱敏执行证据 SHA-256', '时间与证据')),
       interfaces: {
         EvidenceBacked: {
+          // The interface requires a digest even for receipts that predate host evidence.
           properties: {
             evidenceDigest: 'payloadDigest',
             sourceSystem: 'verifiedSource',

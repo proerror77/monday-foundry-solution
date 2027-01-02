@@ -1,31 +1,28 @@
-# Cold Seam Contracts (`contracts/`)
+# Monday cold contracts
 
-This directory is the **single source of truth** for the five cold, airgapped contracts bridging:
+Monday owns execution, signing and live risk checks. MondayV3 records observations and governs mandates on MDN Foundry.
+Under §7.3 and ADR-0005, the order path makes no Foundry calls. Raw holdout rows stay outside the Ontology.
 
-- **`proerror77/monday-foundry-solution`** — live **`MondayV3`** governance control plane on GCP MDN Foundry (`monday-control-plane-gcp`, `:4780`, `--org monday --ontology MondayV3`; `solution-v2/` retains historical `MondayV2` definitions and tests)
-- **`proerror77/monday`** — pure Rust low-latency execution & in-process hard-risk hot path (`rust_hft` + `tools/foundry-seam`)
+| Contract | Producer | Consumer |
+| --- | --- | --- |
+| 1. [`monday-foundry-seam/v3`](monday-foundry-seam.v3.schema.json) | `monday-export-manifests` | [Manifest verifier](../lib/seam-index.mjs) |
+| 2. [`monday.runtime_bundle.v1`](monday-runtime-bundle.v1.schema.json) | Offline bundle signer | `hft-live` |
+| 3. [`monday-execution-receipt/v3`](monday-execution-receipt.v3.schema.json) | `monday-executor` | MondayV3 `RecordExecutionReceipt` |
+| 4. [Execution quality and ledger V1](monday-cold-execution-telemetry.v1.schema.json) | Cold telemetry and ledger exporters | [MondayV3 projections](../solution-v3/integrations/seam-v3.mjs) |
+| 5. [`monday.protected_window_boundary.v1`](monday-protected-window-boundary.v1.schema.json) | Operator or independent evaluator | `ValidationSplit` boundary projections for overlap checks |
 
-All five contracts preserve the **§7.3 / ADR-0005 airgap**: Foundry never enters the hot path, never signs orders or bundles, never mutates live risk limits, and never reads raw holdout rows.
+## Contract 1 — `monday-foundry-seam/v3`
 
----
+The Rust exporter writes `manifest-index.json` and one file for each of Market, Opportunity, Research, Strategy, Risk, Trading and Operations.
+[The source catalog](../solution-v3/resources/sources.mjs) assigns 24 source types to these domains. For example, `Portfolio` is a source type in Trading.
 
-## 1. The Five Cold Contracts
+Use `verifyManifestIndex(dir, { requireIndex: true })` to require all seven domains. The verifier checks each file's raw bytes against its lowercase SHA-256, counts the records and checks the effective completeness flag.
+The index requires an RFC 3339 `generatedAt`. Each domain file requires a non-empty `scope` and each record must be an object.
+The verifier rejects duplicate JSON keys, unknown or duplicate domains, misplaced sources, unsafe paths and symbolic links. An incomplete file cannot establish that a missing record has disappeared.
 
-| # | Contract | Schema File | Direction | Tooling & Verification |
-| --- | --- | --- | --- | --- |
-| 1 | `monday-foundry-seam/v1` | [monday-foundry-seam.v1.schema.json](monday-foundry-seam.v1.schema.json) | `proerror77/monday` & `research-pipeline/` → Foundry (`4780`) | `monday-export-manifests` / `consolidate_seam.py` → `npm run sync:domains -- --require-index` → Postgres `inventory` (`sources.*`) → `postgres_readonly` Data Connections & Pipelines |
-| 2 | `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope` | [monday-runtime-bundle.v1.schema.json](monday-runtime-bundle.v1.schema.json) | Approved `StrategyVersion` + frozen model/policy → `hft-live` | Operator seals `RuntimeBundle` and signs offline via `monday-bundle-sign` (Ed25519 `SignedDeploymentEnvelope` binding `bundle_id`/`bundle_hash`, plus optional detached `RuntimeBundleAttestation`); `hft-live` verifies signature, `payload_hash`, and `bundle_hash` before loading — zero Foundry calls at runtime |
-| 3 | `monday-execution-receipt/v2` (read-only `v1` retained) | [monday-execution-receipt.v2.schema.json](monday-execution-receipt.v2.schema.json) / [v1](monday-execution-receipt.v1.schema.json) | `monday-executor` → Foundry (`4780`) | Pull-mode `monday-executor` executes lifecycle intent (`monday-executor:ActivateStrategy`, `SuspendStrategy`, `RetireStrategy`) externally, persists an atomic `monday-execution-receipt/v2` `PersistedExecutionReceipt` on disk (binding `requestedDeployment`, `verifiedSource`, `modelDigest`, and `isFixture` inside `ReceiptEvidence`; `v1` retained read-only), and posts `RecordExecutionReceiptInput` via `RecordExecutionReceipt` |
-| 4 | `monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1` | [monday-cold-execution-telemetry.v1.schema.json](monday-cold-execution-telemetry.v1.schema.json) | Rust `ColdTelemetrySink` / `AccountLedger` cold exporters & cold Paper exporters → Dual Cold Sinks (off-box QuestDB + Foundry `4780`) | Async cold rollups (`executionQualityRollup`) feed off-box QuestDB for microsecond ASOF JOIN analysis (`questdb_table_ref`) and MDN Foundry `4780` Ontology SQL; `accountLedgerProjection` maps pure in-process Rust `AccountLedger` state 1:1 to semantic IDs with `hot_path_foundry_calls_forbidden: true` |
-| 5 | `monday.protected_window_boundary.v1` | [monday-protected-window-boundary.v1.schema.json](monday-protected-window-boundary.v1.schema.json) | `operator` / `independent-evaluator` / `proerror77/monday` → `MondayV3` `ValidationSplit` (`role=boundary_projection`) | Publishes non-sensitive dynamic protected temporal windows and restricted-ref digests into unmarked `ValidationSplit` records so write-time holdout/fold-validation overlap and leakage guards run with zero reads of `SEALED_HOLDOUT` or `FOLD_VALIDATION` rows |
+The Python research consolidator still writes `monday-foundry-seam/v1` archives. Validate those files with the [historical V1 schema](monday-foundry-seam.v1.schema.json). The V3 verifier rejects them.
 
-### Contract 1 — `monday-foundry-seam/v1`
-
-- Matches `verifyManifestIndex`, `buildManifestIndex`, and `collectDomain` in [solution-v2/integrations/domain-collectors.mjs](../solution-v2/integrations/domain-collectors.mjs), the 47 authoritative read-only types across 7 Business Domains in [solution-v2/resources/domains.mjs](../solution-v2/resources/domains.mjs), and `ManifestIndex` / `DomainManifest` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/seam_schema.rs`).
-- Accepts optional `mondayCommit` (emitted by `monday-export-manifests --monday-commit`) and `includedRuns` (emitted by `consolidate_seam.py`) in `manifest-index.json`.
-- Enforces fail-closed SHA-256 verification of every listed domain manifest (`manifest-index.json`), symlink/path confinement, exact `recordCount` and `complete` matching, secret redaction, and single-writer namespace partitioning (pipeline keys must never use `gov:`, `claim:`, `v1:`, `auto-review:`, `auto-risk:`, or `auto-infra:` prefixes).
-
-### Contract 2 — `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope`
+## Contract 2 — `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope`
 
 - Strictly `snake_case` with `additionalProperties: false`, matching `hft-governance-contracts` (`runtime_bundle.rs`, `lib.rs`) and `hft-foundry-seam` (`bundle_sign.rs`).
 - Requires all 14 top-level `RuntimeBundle` fields (`schema_version`, `source_bundle_hash`, `bundle_id`, `candidate_id`, `candidate_content_hash`, `dataset_manifest_id`, `evaluator_version`, `evaluation_protocol_hash`, `evaluator_config_hash`, `evaluation_metrics_hash`, `sealed_evaluation_hash`, `artifact`, `bundle_hash`, `created_at`), plus optional additive top-level `evm_clmm_pools` (`#/$defs/evmClmmPoolConfig[]`) for Stage 3 (`P2-4`) read-only public-EVM Uniswap v3/v4 CLMM projection (parameterized by EIP-155 `chain_id`, enforcing `univ3` 20-byte pool address vs `univ4` 32-byte `PoolId` pairing via `oneOf`, `hooks == 0x0000...0000` fail-closed static-fee `1..999999`, `token*_decimals` `0..36` for `i128` safety, `invert_pair` for quote-as-`token0` pools such as `USDC/WETH`, bounded `depth_ticks` `1..2000`, and optional `code_hash`; strictly read-only in Phase 1 with zero DEX execution or private keys, verified via patched `alloy-primitives`/`alloy-sol-types` + `reqwest`/`tungstenite` without `alloy/provider|consensus`).
@@ -33,26 +30,51 @@ All five contracts preserve the **§7.3 / ADR-0005 airgap**: Foundry never enter
 - `#/$defs/runtimeGbdtWickStrategy` enforces exact `(venue, market, precommit_id)` pairing via `oneOf`, matching `RuntimeGbdtWickStrategy::validate` in `proerror77/monday` (`proerror77/monday#1487`, `proerror77/monday#1495` `c794c50f`): accepts both Bybit Linear (`("bybit", "linear", "^bybit-gbdt-wick-precommit:.+")`, VIP0 taker fee `5.5 bps`) and Binance USD-M (`("binance", "usdm", "^binance-gbdt-wick-precommit:.+")`, VIP0 taker fee `5.0 bps`) while rejecting cross-venue mismatches and unsupported venues/markets.
 - Models `#/$defs/signed_deployment_envelope` (`{ envelope, key_id, signature_hex }` referencing `bundle_id` and `bundle_hash` rather than embedding the bundle inline) and detached `#/$defs/runtime_bundle_attestation` (`{ schema_version, bundle_id, bundle_hash, key_id, signature_hex }`). Private signing keys never enter Foundry containers or this repository.
 
-### Contract 3 — `monday-execution-receipt/v2` (and read-only `v1`)
+## Contract 3 — `monday-execution-receipt/v3`
 
-- Matches `RecordExecutionReceiptInput`, `ReceiptEvidence`, `StrategyDeploymentRecord`, and `PersistedExecutionReceipt` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/executor/{mod.rs,types.rs}`), `RecordExecutionReceipt` ([solution-v2/ontology/governance.mjs](../solution-v2/ontology/governance.mjs)), `ExecutionReceipt` ([solution-v2/ontology/capabilities/index.mjs](../solution-v2/ontology/capabilities/index.mjs)), and `ExecutionReceiptIsVerified` ([solution-v2/implementation.mjs](../solution-v2/implementation.mjs)).
-- `monday-execution-receipt/v2` ([monday-execution-receipt.v2.schema.json](monday-execution-receipt.v2.schema.json)) is the active on-disk receipt schema written by `monday-executor`; it extends `ReceiptEvidence` with `requestedDeployment`, `verifiedSource`, `modelDigest`, and `isFixture` so failed activations and stop receipts remain cryptographically bound to the target deployment. `monday-execution-receipt/v1` ([monday-execution-receipt.v1.schema.json](monday-execution-receipt.v1.schema.json)) is preserved read-only for historical audit inventory.
-- Split via top-level `oneOf` into:
-  - `#/$defs/recordExecutionReceiptInput` — wire payload posted to `RecordExecutionReceipt` (`receiptId`, `title`, `operationId`, `externalId`, `providerRef`, `status`, `sequence`, `observedAt`, `payloadDigest`, `verifiedSource`, plus optional `artifactRefs`).
-  - `#/$defs/persistedExecutionReceipt` — atomic on-disk `monday-execution-receipt/v2` (or historical `v1`) record (`schemaVersion`, `deploymentId`, `revision`, `idempotencyKey`, `isFixture`, `evidence`, `receiptInput`, `confirmationAction`, `submitted`, plus optional `submittedAt` and `lastError`).
-- Accepts `monday-executor:` and `monday:` prefixes (as well as bare lifecycle operation names) on `operationId`, and rejects governance-reserved or sandbox prefixes (`governance:`, `foundry:governance`, `colab:`, `gcp:`, `rcpt:gov:`, `rcpt:resume:`, `rcpt:request:`) on trading deployment lifecycle transitions (`Activating -> Active`, `Active -> Suspended`, `Retired`).
+The [action input](monday-execution-receipt.v3.schema.json#/$defs/recordExecutionReceiptInput) carries two distinct digests.
 
-### Contract 4 — `monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`
+| Field | Meaning | Use |
+| --- | --- | --- |
+| `payloadDigest` (required) | SHA-256 of the configuration observed by the host | `MandateTransitionIsValid` compares it with `configDigest` for activation. `RecordMandateActivated` copies it to `observedDigest`. |
+| `evidenceDigest` (optional) | SHA-256 of the canonical redacted host execution and readback evidence | `RecordExecutionReceipt` stores it on `ExecutionReceipt` when supplied. |
 
-- Pre-aligns `contracts/` ahead of `proerror77/monday` **W2-PR3** (Rust `ColdTelemetrySink` dual cold observability sinks) and **W3-PR2** (pure in-process Rust `AccountLedger` → `MondayV2` 1:1 semantic ID projection). Strictly `snake_case` with `additionalProperties: false` on every object.
-- Split via top-level `oneOf` into two versioned cold payload kinds:
-  - `#/$defs/executionQualityRollup` (`schema_version: "monday.execution_quality_rollup.v1"`): emitted asynchronously by `ColdTelemetrySink` and cold Paper exporters for **dual cold observability sinks** — **off-box QuestDB** for microsecond-precision `ASOF JOIN` execution analytics (`questdb_table_ref`), and **unified MDN Foundry `4780` `MondayV2` Postgres `inventory` / Ontology SQL** for cold governance rollups (`trade_count`, `tp_hits`, `sl_hits`, `ttl_exits`, `selectivity_counters`, optional `feed_validity_transitions` for `P0-1` `FeedValidityGate`, optional `oms_reject_escalation` for `P0-3` `AccountLedger`/`SubmitRejectPolicy`, optional `fill_markouts_bps` for `P2-1` exact-decimal `[0,1,2,4,8,16]s` fill markouts, optional `onchain_state_checks[]` array for `P2-2..P2-4` multi-chain reorg/drift/bloom telemetry, `realized_half_spread_p50_bps`, `realized_half_spread_p90_bps`, `mean_net_bps`, `max_drawdown_pct`, optional `fill_selectivity_gap_bps`, `evaluated_armed_signals`, `missed_deep_wicks_count`, `top_symbol`, `top_symbol_share_pct`, `portfolio_snapshot_id`, `execution_receipt_ids`, `notes`, plus canonical `payload_digest`).
-  - `#/$defs/accountLedgerProjection` (`schema_version: "monday.account_ledger_projection.v1"`): defines the cold 1:1 semantic ID projection between pure in-process Rust `AccountLedger` domain objects (exact-decimal `positions`, non-terminal `open_orders`, and exchange `reconciliation`) and `MondayV2` records (`monday_v2_refs`: `execution_venue_ref`, `trading_account_ref`, `strategy_version_ref`, `portfolio_ref`, optional `latest_snapshot_ref` and `latest_receipt_ref`).
-- Structurally enforces the **§7.3 / ADR-0005 zero-hot-path airgap**: `accountLedgerProjection` requires `hot_path_foundry_calls_forbidden: true` (const), exact decimal strings for all monetary/quantity fields (never JSON floats), and SHA-256 `payload_digest` integrity verification. High-frequency ticks and order updates stay off-box in QuestDB and in-process inside Rust `AccountLedger`; Foundry never sits on the order path.
+The [guard](../solution-v3/handlers/guards.mjs) checks the executor prefix and requires 64 lowercase hexadecimal characters for each supplied digest.
+Replaying the same receipt makes no change. A replay can supply a missing `evidenceDigest` if every other field matches. The edit rejects conflicting fields and preserves any existing evidence.
+The required `EvidenceBacked.evidenceDigest` interface field continues to map to `payloadDigest` for existing lineage queries. Read `ExecutionReceipt.evidenceDigest` directly for the host evidence hash.
 
----
+The Rust executor stores a [`monday-v3-mandate-receipt/v1` file](monday-execution-receipt.v3.schema.json#/$defs/persistedExecutionReceipt) on the host.
+It sorts the redacted evidence object's keys recursively, serializes compact UTF-8 JSON and hashes those bytes.
+The file requires `evidenceDigest` for replay. Its nested `receiptInput` can omit that field. Command output stays on the host.
+The [V1](monday-execution-receipt.v1.schema.json) and [V2](monday-execution-receipt.v2.schema.json) schemas remain available for historical audits.
 
-## 2. Rust Parity Specification (`strategy_b_v2_rust_parity_spec.json`)
+## Contract 4 — Cold execution telemetry
+
+The [frozen V1 schema](monday-cold-execution-telemetry.v1.schema.json) defines the Rust wire payloads. The adapter verifies `payload_digest` before projection.
+Both Rust producers hash compact UTF-8 JSON without `payload_digest`. The rollup uses Rust struct field order and `serde_json` float formatting. The ledger sorts object keys recursively. Partial and enriched adapter inputs also use sorted keys.
+Counts must be integers from 0 through 9,007,199,254,740,991, including the sum of reorg counts.
+
+- `monday.execution_quality_rollup.v1` supplies `meanNetBps` per trade. A portfolio return requires separate capital and net PnL data. Order counts come only from `selectivity_counters.submitted_orders` and `selectivity_counters.filled_orders`. Only `missed_deep_wicks_count` supplies `missedDeepWicksCount`. Missing counts stay absent.
+- `monday.account_ledger_projection.v1` requires `hot_path_foundry_calls_forbidden: true` and uses `monday_v2_refs`. The adapter also accepts `ontology_refs` and `monday_v3_refs` with the same keys. All supplied maps must agree. Each map requires venue, account, strategy version and portfolio references. Only the latest receipt and snapshot references are optional.
+- Each position retains its exact decimal quantities. The adapter emits a `MarginAccount` only for an explicit `margin_mode` of `self_custody_wallet`, `spot_cash`, `isolated_margin`, `cross_margin` or `portfolio_margin`. Otherwise it returns `marginAccount: null` and retains positions and balances.
+- Enriched adapter inputs can supply `balances[]` with `asset_id`, exact decimal string `amount`, and optional `available`, `in_flight_transfer`, `settlement_unit_ref` and `updated_at`. The frozen Rust ledger has no `balances` or `margin_mode` field.
+
+## Schema digests
+
+Run `shasum -a 256 contracts/*.schema.json` from the repository root to check the file bytes.
+
+| File | SHA-256 |
+| --- | --- |
+| [monday-cold-execution-telemetry.v1.schema.json](monday-cold-execution-telemetry.v1.schema.json) | `cd517b91f8d80dbb8bbb9417cac8d4fca2ac918a5edd0cc5c7263eb2086e7b9f` |
+| [monday-execution-receipt.v1.schema.json](monday-execution-receipt.v1.schema.json) | `b847e55bfa6a00fac4e5875e8f6d632fa662d10d8854ee51f407bfa43515cd20` |
+| [monday-execution-receipt.v2.schema.json](monday-execution-receipt.v2.schema.json) | `5004e34f9510ea8e698ddd6495b09789783d866e46e8555516115ffc2ad895bc` |
+| [monday-execution-receipt.v3.schema.json](monday-execution-receipt.v3.schema.json) | `a926a4b16b5c2673d23b299fbc7c3fd06a5a95ec0e7c19e2392ac891ed2023ea` |
+| [monday-foundry-seam.v1.schema.json](monday-foundry-seam.v1.schema.json) | `7e1f843f7464a4455fcd5ce159b67e4f1d6c39dab59e9dc7f857b68b6254967a` |
+| [monday-foundry-seam.v3.schema.json](monday-foundry-seam.v3.schema.json) | `c63b0a28b22f227c0733a06038980081a1582b371ef0bf7d7acffab57acd3c4a` |
+| [monday-protected-window-boundary.v1.schema.json](monday-protected-window-boundary.v1.schema.json) | `3179e1357717b4a68ebf6abd6bac6c87b8ce52c8bb93b7dcadfe63fbff59e2c0` |
+| [monday-runtime-bundle.v1.schema.json](monday-runtime-bundle.v1.schema.json) | `d59dedb044f61bd3f6b11e711d60241d56026132cae8cfde721e70f7ab3c0330` |
+
+## Rust Parity Specification (`strategy_b_v2_rust_parity_spec.json`)
 
 - File: [strategy_b_v2_rust_parity_spec.json](strategy_b_v2_rust_parity_spec.json) (frozen specification with repository-relative paths)
 - Verified SHA-256: `878bf3bf004f238676972a8a1cf7bde28ea2bb3ab38aebf59b57e08f047e048c`

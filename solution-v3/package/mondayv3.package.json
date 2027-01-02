@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.3",
-  "digest": "530f94846384428ff371fa6de708a86b96f8894e0bda2f0d6d53c31c73de134e",
+  "digest": "1bd8018ec39512d999b43eb347fd1fc234a0b7ff2cebe4497e7e53f57f7fdba5",
   "document": {
     "id": "MondayV3",
     "version": "3.20.3",
@@ -1289,10 +1289,7 @@
             "type": "number"
           }
         },
-        "required": [
-          "evaluatedArmedSignals",
-          "filledOrders"
-        ],
+        "required": [],
         "mainField": "fillSelectivityGapBps",
         "typeClasses": [
           {
@@ -6101,7 +6098,20 @@
             "required": true,
             "sharedProperty": "evidenceDigest",
             "renderHints": {
-              "label": "状态载荷 SHA-256",
+              "label": "宿主机实测配置 SHA-256",
+              "group": "时间与证据"
+            }
+          },
+          "evidenceDigest": {
+            "description": "宿主机脱敏执行证据规范化 JSON 的 SHA-256",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "脱敏执行证据 SHA-256",
               "group": "时间与证据"
             }
           }
@@ -27527,7 +27537,7 @@
       },
       {
         "apiName": "ExecutionReceiptIsVerified",
-        "description": "校验宿主机回执携带合法外部执行器前缀与 64 位 SHA-256 载荷摘要",
+        "description": "校验宿主机回执的外部执行器前缀、实测配置摘要及可选的脱敏执行证据摘要",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -27547,6 +27557,10 @@
               "maxLength": 4000
             },
             "payloadDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceDigest": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
             }
@@ -31634,6 +31648,10 @@
               "format": "date-time"
             },
             "payloadDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceDigest": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
             },
@@ -38550,6 +38568,10 @@
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
             },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
             "verifiedSource": {
               "type": "string",
               "minLength": 1,
@@ -38570,6 +38592,9 @@
               },
               "payloadDigest": {
                 "parameter": "payloadDigest"
+              },
+              "evidenceDigest": {
+                "parameter": "evidenceDigest"
               }
             },
             "message": "宿主机执行回执未能通过执行器来源前缀或 SHA-256 摘要校验"
@@ -41942,7 +41967,8 @@
           "computeEndpointResourceId": "properties.computeEndpointResourceId",
           "observedAt": "properties.observedAt",
           "verifiedSource": "properties.verifiedSource",
-          "payloadDigest": "properties.payloadDigest"
+          "payloadDigest": "properties.payloadDigest",
+          "evidenceDigest": "properties.evidenceDigest"
         }
       },
       {

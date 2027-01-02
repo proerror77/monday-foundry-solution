@@ -6,6 +6,10 @@
 
 const VT_VER = '1.0.0';
 
+export const MARGIN_MODES = Object.freeze([
+  'self_custody_wallet', 'spot_cash', 'isolated_margin', 'cross_margin', 'portfolio_margin',
+]);
+
 export const VALUE_TYPES = [
   {
     apiName: 'EntityKey',
@@ -445,7 +449,8 @@ export const STRUCT_TYPES = [
       bundleRevertCount: { type: 'integer', minimum: 0 },
       fillSelectivityGapBps: { type: 'number' },
     },
-    required: ['evaluatedArmedSignals', 'filledOrders'],
+    // The rollup can measure signals, submissions and filled orders independently.
+    required: [],
     mainField: 'fillSelectivityGapBps',
     typeClasses: [{ kind: 'execution', name: 'selectivity-stats' }],
     renderHints: {

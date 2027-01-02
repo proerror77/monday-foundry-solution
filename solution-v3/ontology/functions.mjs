@@ -1800,7 +1800,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'ExecutionReceiptIsVerified',
-    description: '校验宿主机回执携带合法外部执行器前缀与 64 位 SHA-256 载荷摘要',
+    description: '校验宿主机回执的外部执行器前缀、实测配置摘要及可选的脱敏执行证据摘要',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1809,6 +1809,7 @@ export const GUARD_FUNCTIONS = [
         receiptId: key,
         operationId: text,
         payloadDigest: sha256,
+        evidenceDigest: sha256,
       },
     },
     returns: { type: 'boolean' },
@@ -2599,6 +2600,7 @@ export const EDIT_FUNCTIONS = [
         sequence: { type: 'integer', minimum: 0 },
         observedAt: instant,
         payloadDigest: sha256,
+        evidenceDigest: sha256,
         verifiedSource: text,
       },
     },

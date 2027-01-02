@@ -6,6 +6,7 @@ import {
   oneOf, ref, reqRef, sharedField, structField, text, timeSeriesRef, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
+import { MARGIN_MODES } from '../types.mjs';
 
 export const tradingDomain = domain(
   'Trading',
@@ -53,9 +54,7 @@ export const tradingDomain = domain(
       accountMode: field('账户资金权限模式（对齐 rust_hft AccountModeV1）', oneOf(
         'PAPER_ONLY_ZERO_REAL_MONEY', 'SHADOW', 'LIVE_SMALL', 'LIVE',
       ), true, ui('资金权限模式', '账户概况', { prominent: true })),
-      marginMode: field('保证金与质押体制', oneOf(
-        'self_custody_wallet', 'spot_cash', 'isolated_margin', 'cross_margin', 'portfolio_margin',
-      ), true, ui('保证金体制', '账户概况')),
+      marginMode: field('保证金与质押体制', oneOf(...MARGIN_MODES), true, ui('保证金体制', '账户概况')),
       status: field('账户可用状态', oneOf('active', 'margin_warning', 'restricted', 'closed', 'unknown'), true, ui('账户状态', '账户概况', { prominent: true })),
       equityUsd: field('该保证金池当前净权益（USD）', number, false, ui('账户净权益 (USD)', '权益与强平缓冲', { prominent: true })),
       maintenanceMarginUsd: field('维持保证金占用（USD）', number, false, ui('维持保证金 (USD)', '权益与强平缓冲', {

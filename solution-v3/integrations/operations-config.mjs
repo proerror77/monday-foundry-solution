@@ -208,7 +208,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'mandateRef', 'operationId', 'status', 'sequence',
         'providerRef', 'externalId', 'computeEndpointResourceId',
-        'observedAt', 'verifiedSource', 'payloadDigest',
+        'observedAt', 'verifiedSource', 'payloadDigest', 'evidenceDigest',
       ],
       links: ['mandates'],
       actions: [],

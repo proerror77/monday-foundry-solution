@@ -2873,9 +2873,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     return true;
   },
 
-  async ExecutionReceiptIsVerified({ receiptId, operationId, payloadDigest }) {
+  async ExecutionReceiptIsVerified({ receiptId, operationId, payloadDigest, evidenceDigest }) {
     if (!receiptId || SOURCE_MIRROR_KEY_RE.test(receiptId)) return false;
-    if (!SHA256_RE.test(payloadDigest ?? '')) return false;
+    if (typeof payloadDigest !== 'string' || !SHA256_RE.test(payloadDigest)) return false;
+    if (evidenceDigest !== undefined && (typeof evidenceDigest !== 'string' || !SHA256_RE.test(evidenceDigest))) return false;
     if (FORBIDDEN_RECEIPT_PREFIX_RE.test(operationId ?? '')) return false;
     return ALLOWED_RECEIPT_PREFIX_RE.test(operationId ?? '');
   },
