@@ -2186,6 +2186,116 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
   assert.deepEqual(knAfterCorruptResearch.researchGuidance.requiredDirectives, []);
 });
 
+test('funding shadow replan needs an independent review and a current receipt', { timeout: 90_000 }, async () => {
+  const { fundingClient, reviewFundingScan } = await import('../../research-pipeline/paper_engine/funding-shadow-replan.mjs');
+  const { createHash } = await import('node:crypto');
+  const token = await env.token('operator');
+  const knownAt = new Date().toISOString();
+  const opportunityId = 'src:opp:funding-arb:slot-01';
+  const mandateId = 'gov:mandate:gcp-funding-arb-shadow-v2';
+  const programRef = 'src:program:funding-test';
+  const identity = [mandateId, programRef, 'asset', ['buy', 'long'], ['sell', 'short']];
+  const path = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  const sample = { opportunityId, identity, path, knownAt, evidenceDigest: SHA_CODE,
+    estimatedEdgeBps: 30, estimatedCostBps: 20, riskState: 'bounded' };
+  const principal = { assetId: 'USDT', amount: '500' };
+  const seed = async (source, rows) => {
+    const batch = await operator.service('submit_stream_batch', {
+      source, rows, observedAt: knownAt, stream: 'e2e-funding', batchId: randomUUID(), mode: 'stream',
+    });
+    for (let i = 0; i < 60; i++) {
+      const status = await operator.service('index_status', { id: batch.id });
+      if (status.state === 'applied') return;
+      assert.notEqual(status.state, 'failed', JSON.stringify(status));
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    assert.fail('Missing index readback for ' + source);
+  };
+  await seed('TradingMandateSource', [{ key: mandateId, properties: {
+    title: 'Funding shadow', programRef, portfolioRef: 'src:portfolio:test', riskPolicyRef: 'src:risk:test',
+    state: 'ShadowProbing', environment: 'shadow', desiredState: 'active', observedState: 'active',
+    syncDriftStatus: 'in_sync', allocatedCapital: principal, computeEndpointResourceId: 'gcp-monday-funding-scorer',
+    requestedBy: 'operator', configDigest: SHA_CODE,
+  } }]);
+  await seed('OpportunitySource', [{ key: opportunityId, properties: {
+    title: 'Funding A/B', programRef, mandateRef: mandateId, opportunityFamily: 'funding_arb',
+    principal, knownAt, detectedAt: knownAt, evidenceDigest: SHA_CODE, isBenchmark: false, executable: false,
+    estimatedEdgeBps: 30, estimatedCostBps: 20, riskState: 'bounded', rejectionReason: 'none',
+    costCoverage: 'complete', costBreakdown: { coverage: 'complete', venueFeeBps: 15, slippageBps: 5,
+      networkFeeBps: 0, financingBps: 0, totalCostBps: 20 },
+  } }]);
+  await seed('OpportunityLegSource', ['buy', 'sell'].map((side, legIndex) => ({
+    key: 'src:leg:funding-test:' + side, properties: {
+      title: side, side, legIndex, opportunityRef: opportunityId, marketRef: 'src:market:' + side,
+      size: principal, entryPrice: '1', entryAt: knownAt,
+    },
+  })));
+  await operator.apply('RelateV3DomainRecords', { domain: 'Opportunity', objectTypes: ['OpportunityLeg'], objectIds: ['src:leg:funding-test:buy','src:leg:funding-test:sell'], relationNames: ['opportunity'] });
+  const read = async () => (await operator.query({ type: 'Opportunity', where: { opportunityId } })).items[0].properties;
+  const triage = await fundingClient(env.base, token)('functions', { organization: 'monday', ontology: 'MondayV3',
+    function: 'ValidateFundingArbTriage', input: { opportunity: { type: 'Opportunity', id: opportunityId } } });
+  assert.equal(triage.recommendedDisposition, 'shadow_candidate', JSON.stringify(triage));
+  // The isolated test has no external scorer. All views, Actions, reviews and reads use the real gateway.
+  const endpoint = { id: randomUUID(), name: 'gcp-monday-funding-scorer', version: '1.0.0', status: 'active' };
+  const receipt = { id: randomUUID(), status: 'succeeded', completedAt: knownAt, idempotencyKey: 'auto-score-v2-' + SHA_CODE,
+    ontology: 'MondayV3', endpointId: endpoint.id, inputDigest: digest({ opportunityId, estimatedEdgeBps: 30,
+      estimatedCostBps: 20, costMultiplier: 1.5, extraSlippageBps: 5, legCount: 2, pausedCorridorCount: 0 }),
+    result: { scorerVersion: 'monday-funding-scorer-v1.0.0', opportunityId, baseNetBps: 10, stressedNetBps: -5, executable: false } };
+  const workflow = { runId: randomUUID(), opportunityId, state: 'completed', evidenceDigest: SHA_CODE,
+    requestId: 'auto-screen-1-' + SHA_CODE };
+  const pending = [{ sample, opportunityId, invocationId: receipt.id }];
+  const gateway = (request = fundingClient(env.base, token)) => (path, body) => {
+    if (path === 'services/get_compute_invocation') {
+      assert.equal(body.invocationId, receipt.id);
+      return receipt;
+    }
+    if (path === 'services/list_compute_endpoints') return { items: [endpoint] };
+    return request(path, body);
+  };
+  const reviewer = digest([ISSUER, TENANT, 'independent-evaluator']);
+  const readMandate = () => ({ mandateId, observedState: 'active', hardRiskEnvelope: { maxSlippageBps: 5, allowLiveExecution: false } });
+  const scan = { reviewer, top: [sample], pending, readMandate };
+  const run = () => reviewFundingScan({ ...scan, request: gateway(), workflows: [workflow] });
+  const proposed = await run();
+  assert.equal(proposed.state, 'in-review');
+  assert.equal(proposed.before, 'shadow_candidate');
+  assert.equal(proposed.proposed, 'reject_cost_exceeds_edge');
+  assert.equal(proposed.workflowRunId, workflow.runId);
+  assert.equal(proposed.invocationId, receipt.id);
+  assert.deepEqual(await run(), proposed);
+  assert.equal((await read()).riskState, 'bounded');
+  const { id } = proposed;
+  const savedReview = JSON.parse(JSON.stringify({ id, workflows: [workflow] }));
+  const resume = (request = gateway()) => reviewFundingScan({ ...scan, request, savedReview, resumeId: id });
+  await assert.rejects(resume(), /approval required/);
+  const { revision, snapshot } = await evaluator.service('inspect_scenario_review', { id });
+  await assert.rejects(operator.apply('ApproveScenarioReview', { id, revision, snapshot }));
+  await evaluator.apply('ApproveScenarioReview', { id, revision, snapshot });
+  assert.equal((await read()).riskState, 'bounded');
+  // The slot can rotate after the vote. Refuse even an approved diff with a different source digest.
+  let reads = 0;
+  const original = gateway();
+  const rotated = async (path, body) => {
+    const response = await original(path, body);
+    if (path === 'query' && body.query.type === 'Opportunity' && ++reads === 2) {
+      response.items[0].properties.evidenceDigest = 'c'.repeat(64);
+    }
+    return response;
+  };
+  await assert.rejects(resume(rotated), /snapshot changed/);
+  assert.equal((await read()).riskState, 'bounded');
+  assert.equal((await run()).state, 'approved');
+  assert.equal((await read()).riskState, 'bounded');
+  const applied = await resume();
+  assert.equal(applied.id, proposed.id);
+  assert.equal(applied.state, 'merged');
+  assert.equal(applied.after, proposed.proposed);
+  const accepted = await read();
+  assert.equal(accepted.executable, false);
+  assert.equal(accepted.rejectionReason, 'cost_exceeds_edge');
+  assert.equal(accepted.estimatedCostBps, 20);
+});
+
 test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
   // Release top-level `env` (used only by tests 1..6) so only one Compose stack runs at a time.
   env.reset({ quiet: true });
@@ -3557,114 +3667,4 @@ test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 tra
     p4Env.reset({ quiet: true });
     rmSync(p4Backups, { recursive: true, force: true });
   }
-});
-
-test('funding shadow replan needs an independent review and a current receipt', { timeout: 90_000 }, async () => {
-  const { fundingClient, reviewFundingScan } = await import('../../research-pipeline/paper_engine/funding-shadow-replan.mjs');
-  const { createHash } = await import('node:crypto');
-  const token = await env.token('operator');
-  const knownAt = new Date().toISOString();
-  const opportunityId = 'src:opp:funding-arb:slot-01';
-  const mandateId = 'gov:mandate:gcp-funding-arb-shadow-v2';
-  const programRef = 'src:program:funding-test';
-  const identity = [mandateId, programRef, 'asset', ['buy', 'long'], ['sell', 'short']];
-  const path = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
-  const sample = { opportunityId, identity, path, knownAt, evidenceDigest: SHA_CODE,
-    estimatedEdgeBps: 30, estimatedCostBps: 20, riskState: 'bounded' };
-  const principal = { assetId: 'USDT', amount: '500' };
-  const seed = async (source, rows) => {
-    const batch = await operator.service('submit_stream_batch', {
-      source, rows, observedAt: knownAt, stream: 'e2e-funding', batchId: randomUUID(), mode: 'stream',
-    });
-    for (let i = 0; i < 60; i++) {
-      const status = await operator.service('index_status', { id: batch.id });
-      if (status.state === 'applied') return;
-      assert.notEqual(status.state, 'failed', JSON.stringify(status));
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-    assert.fail('Missing index readback for ' + source);
-  };
-  await seed('TradingMandateSource', [{ key: mandateId, properties: {
-    title: 'Funding shadow', programRef, portfolioRef: 'src:portfolio:test', riskPolicyRef: 'src:risk:test',
-    state: 'ShadowProbing', environment: 'shadow', desiredState: 'active', observedState: 'active',
-    syncDriftStatus: 'in_sync', allocatedCapital: principal, computeEndpointResourceId: 'gcp-monday-funding-scorer',
-    requestedBy: 'operator', configDigest: SHA_CODE,
-  } }]);
-  await seed('OpportunitySource', [{ key: opportunityId, properties: {
-    title: 'Funding A/B', programRef, mandateRef: mandateId, opportunityFamily: 'funding_arb',
-    principal, knownAt, detectedAt: knownAt, evidenceDigest: SHA_CODE, isBenchmark: false, executable: false,
-    estimatedEdgeBps: 30, estimatedCostBps: 20, riskState: 'bounded', rejectionReason: 'none',
-    costCoverage: 'complete', costBreakdown: { coverage: 'complete', venueFeeBps: 15, slippageBps: 5,
-      networkFeeBps: 0, financingBps: 0, totalCostBps: 20 },
-  } }]);
-  await seed('OpportunityLegSource', ['buy', 'sell'].map((side, legIndex) => ({
-    key: 'src:leg:funding-test:' + side, properties: {
-      title: side, side, legIndex, opportunityRef: opportunityId, marketRef: 'src:market:' + side,
-      size: principal, entryPrice: '1', entryAt: knownAt,
-    },
-  })));
-  await operator.apply('RelateV3DomainRecords', { domain: 'Opportunity', objectTypes: ['OpportunityLeg'], objectIds: ['src:leg:funding-test:buy','src:leg:funding-test:sell'], relationNames: ['opportunity'] });
-  const read = async () => (await operator.query({ type: 'Opportunity', where: { opportunityId } })).items[0].properties;
-  const triage = await fundingClient(env.base, token)('functions', { organization: 'monday', ontology: 'MondayV3',
-    function: 'ValidateFundingArbTriage', input: { opportunity: { type: 'Opportunity', id: opportunityId } } });
-  assert.equal(triage.recommendedDisposition, 'shadow_candidate', JSON.stringify(triage));
-  // The isolated test has no external scorer. All views, Actions, reviews and reads use the real gateway.
-  const endpoint = { id: randomUUID(), name: 'gcp-monday-funding-scorer', version: '1.0.0', status: 'active' };
-  const receipt = { id: randomUUID(), status: 'succeeded', completedAt: knownAt, idempotencyKey: 'auto-score-v2-' + SHA_CODE,
-    ontology: 'MondayV3', endpointId: endpoint.id, inputDigest: digest({ opportunityId, estimatedEdgeBps: 30,
-      estimatedCostBps: 20, costMultiplier: 1.5, extraSlippageBps: 5, legCount: 2, pausedCorridorCount: 0 }),
-    result: { scorerVersion: 'monday-funding-scorer-v1.0.0', opportunityId, baseNetBps: 10, stressedNetBps: -5, executable: false } };
-  const workflow = { runId: randomUUID(), opportunityId, state: 'completed', evidenceDigest: SHA_CODE,
-    requestId: 'auto-screen-1-' + SHA_CODE };
-  const pending = [{ sample, opportunityId, invocationId: receipt.id }];
-  const gateway = (request = fundingClient(env.base, token)) => (path, body) => {
-    if (path === 'services/get_compute_invocation') {
-      assert.equal(body.invocationId, receipt.id);
-      return receipt;
-    }
-    if (path === 'services/list_compute_endpoints') return { items: [endpoint] };
-    return request(path, body);
-  };
-  const reviewer = digest([ISSUER, TENANT, 'independent-evaluator']);
-  const readMandate = () => ({ mandateId, observedState: 'active', hardRiskEnvelope: { maxSlippageBps: 5, allowLiveExecution: false } });
-  const scan = { reviewer, top: [sample], pending, readMandate };
-  const run = () => reviewFundingScan({ ...scan, request: gateway(), workflows: [workflow] });
-  const proposed = await run();
-  assert.equal(proposed.state, 'in-review');
-  assert.equal(proposed.before, 'shadow_candidate');
-  assert.equal(proposed.proposed, 'reject_cost_exceeds_edge');
-  assert.equal(proposed.workflowRunId, workflow.runId);
-  assert.equal(proposed.invocationId, receipt.id);
-  assert.deepEqual(await run(), proposed);
-  assert.equal((await read()).riskState, 'bounded');
-  const { id } = proposed;
-  const savedReview = JSON.parse(JSON.stringify({ id, workflows: [workflow] }));
-  const resume = (request = gateway()) => reviewFundingScan({ ...scan, request, savedReview, resumeId: id });
-  await assert.rejects(resume(), /approval required/);
-  const { revision, snapshot } = await evaluator.service('inspect_scenario_review', { id });
-  await assert.rejects(operator.apply('ApproveScenarioReview', { id, revision, snapshot }));
-  await evaluator.apply('ApproveScenarioReview', { id, revision, snapshot });
-  assert.equal((await read()).riskState, 'bounded');
-  // The slot can rotate after the vote. Refuse even an approved diff with a different source digest.
-  let reads = 0;
-  const original = gateway();
-  const rotated = async (path, body) => {
-    const response = await original(path, body);
-    if (path === 'query' && body.query.type === 'Opportunity' && ++reads === 2) {
-      response.items[0].properties.evidenceDigest = 'c'.repeat(64);
-    }
-    return response;
-  };
-  await assert.rejects(resume(rotated), /snapshot changed/);
-  assert.equal((await read()).riskState, 'bounded');
-  assert.equal((await run()).state, 'approved');
-  assert.equal((await read()).riskState, 'bounded');
-  const applied = await resume();
-  assert.equal(applied.id, proposed.id);
-  assert.equal(applied.state, 'merged');
-  assert.equal(applied.after, proposed.proposed);
-  const accepted = await read();
-  assert.equal(accepted.executable, false);
-  assert.equal(accepted.rejectionReason, 'cost_exceeds_edge');
-  assert.equal(accepted.estimatedCostBps, 20);
 });
