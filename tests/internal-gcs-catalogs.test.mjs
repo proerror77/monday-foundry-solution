@@ -264,6 +264,28 @@ test('NBA manifests match the writer schema, frame counts, partition evidence an
   }
 });
 
+test('a single NBA frame can only cover its capture instant, including in a multi-day archive', async t => {
+  const first = { ...archive.parts[0], frames: 1, market_rows: 2 };
+  const second = { ...first, day: '2025-01-02', sha256: sha('second'),
+    first_ms: first.first_ms + 86_400_000, last_ms: first.first_ms + 86_400_000 };
+  const client = engine();
+  const register = parts => {
+    const content = bytes({ ...archive, frame_count: parts.reduce((n, p) => n + p.frames, 0), parts });
+    const args = ['--apply', '--source', nba.sourceSlug, '--manifest-file', file(t, content),
+      '--manifest-uri', nba.manifestUri.replace(nba.manifestSha256, sha(content)),
+      '--known-at', '2025-01-02T12:00:00Z', '--upstream-updated-at', '2025-01-02T11:00:00Z'];
+    return syncInternalGcsCatalogs(parseCatalogArgs(args, {}), { getClient: () => client });
+  };
+  await assert.rejects(register([first]), /partition/);
+  await assert.rejects(register([first, second]), /partition/);
+  await assert.rejects(register([{ ...archive.parts[0], first_ms: first.last_ms, last_ms: first.first_ms }]), /partition/);
+  assert.deepEqual(client.calls, []);
+  await register([{ ...first, last_ms: first.first_ms }]);
+  const [{ properties }] = client.store.values();
+  assert.equal(properties.coverageStartUtc, clocks.coverageStartUtc);
+  assert.equal(properties.coverageEndUtc, properties.coverageStartUtc);
+});
+
 test('invalid last manifest fails a whole batch before contacting Foundry', async t => {
   const bad = bytes({});
   const path = bundle(t, [[raw, rawBytes], [{ ...funding, manifestSha256: sha(bad) }, bad]]);

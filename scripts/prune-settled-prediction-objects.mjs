@@ -71,15 +71,31 @@ const fields = {
   SettlementUnit: ['unitId', 'underlyingRef'],
   PlaybookProgram: ['programId', 'studyRef', 'baselineProgramRef', 'primaryEvaluationRef', 'targetUnderlyingRefs',
     'modelArtifactResourceId', 'strategyConfigJson'],
-  TradingMandate: ['mandateId', 'state', 'observedState', 'desiredState', 'targetMarketRefs', 'programRef', 'lastTelemetryRef'],
+  TradingMandate: ['mandateId', 'state', 'observedState', 'desiredState', 'targetMarketRefs', 'programRef', 'lastTelemetryRef',
+    'marginAccountRefs', 'portfolioRef'],
   ExecutionTelemetry: ['telemetryId', 'mandateRef', 'marketRef'],
-  PositionGroup: ['groupId', 'state', 'mandateRef'],
-  Position: ['positionId', 'side', 'quantity', 'marketRef', 'groupRef'],
+  MarginAccount: ['accountId', 'portfolioRef'],
+  PositionGroup: ['groupId', 'state', 'mandateRef', 'portfolioRef'],
+  Position: ['positionId', 'side', 'quantity', 'marketRef', 'groupRef', 'accountRef'],
   OperationalReview: ['reviewId', 'status', 'targetId', 'marketRegimeRef', 'opportunityRef',
-    'mandateRef', 'positionGroupRef', 'positionRef', 'studyRef', 'programRef'],
+    'mandateRef', 'marginAccountRef', 'portfolioRef', 'positionGroupRef', 'positionRef', 'studyRef', 'programRef'],
   Study: ['studyId', 'state', 'parentStudyRef', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'forwardPlanJson',
     'cexReplayRequestJson', 'cexReplayReceiptJson', 'problem', 'falsifiableHypothesis', 'acceptanceCriteria'],
-  EvaluationReport: ['reportId', 'markings'],
+  EvaluationReport: ['reportId', 'markings', 'dataClassification'],
+};
+
+const permittedSensitivities = ['PUBLIC', 'INTERNAL'];
+const reportDetailFilter = {
+  op: 'all',
+  predicates: [
+    ...UNMARKED_SQL_FILTER_GUARD.predicates,
+    { op: 'in', property: 'dataClassification.sensitivity', values: permittedSensitivities },
+    // MondayV3 requires string arrays. Require each array to exist and have no first element.
+    ...['markings', 'dataClassification.compartments'].flatMap(property => [
+      { op: 'ne', property, value: null },
+      { op: 'eq', property: property + '.0', value: null },
+    ]),
+  ],
 };
 
 async function readType(client, type, select = fields[type], filter) {
@@ -114,15 +130,20 @@ async function inventory(client) {
   const data = {};
   for (const type of Object.keys(fields)) data[type] = await readType(client, type);
   // There is no complete dependency projection for restricted reports. Stop
-  // before requesting detail, and keep the server filter in case markings change.
+  // before requesting detail, and repeat the checks on the server in case labels change.
   const metadata = data.EvaluationReport;
+  if (!metadata.size) return data;
   for (const { p } of metadata.values()) {
-    if (!Array.isArray(p.markings) || p.markings.length) {
-      throw new Error('EvaluationReport dependencies unavailable for restricted or unknown markings');
+    const classification = p.dataClassification;
+    if (!Array.isArray(p.markings) || p.markings.length
+        || !permittedSensitivities.includes(classification?.sensitivity)
+        || !Array.isArray(classification.compartments) || classification.compartments.length
+        || Object.keys(classification).length !== 2) {
+      throw new Error('EvaluationReport dependencies unavailable for restricted or unknown classification');
     }
   }
   const detail = ['reportId', 'studyRef', 'programRef', 'modelArtifactResourceId', 'restatesReportId', 'predictionMetricsJson'];
-  const reports = await readType(client, 'EvaluationReport', detail, UNMARKED_SQL_FILTER_GUARD);
+  const reports = await readType(client, 'EvaluationReport', detail, reportDetailFilter);
   if (reports.size !== metadata.size) throw new Error('Incomplete EvaluationReport inventory');
   for (const { id, p } of reports.values()) {
     if (!metadata.has(id) || typeof p.studyRef !== 'string' || !p.studyRef.trim()) {

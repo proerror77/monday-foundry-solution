@@ -96,7 +96,7 @@ function nbaCoverage(manifest) {
   let frames = 0;
   for (const p of manifest.parts) {
     const observed = p.frames - p.acquisition_errors - p.empty_frames;
-    if (p.first_ms > p.last_ms || p.day <= previousDay
+    if (p.first_ms > p.last_ms || (p.frames === 1 && p.first_ms !== p.last_ms) || p.day <= previousDay
         || [p.first_ms, p.last_ms].some(ms => iso(ms).slice(0, 10) !== p.day)
         || observed < 0 || p.market_rows < observed * 2 || p.market_rows % 2
         || (!observed && p.market_rows) || p.ambiguous_rows > p.market_rows) {

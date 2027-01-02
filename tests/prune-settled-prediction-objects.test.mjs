@@ -4,7 +4,9 @@ import test from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { streamBatchSchema } from '@mdn-foundry/engine/packages/runtime/inbound-listeners.js';
 import { Indexing } from '@mdn-foundry/engine/packages/runtime/indexing.js';
-import { querySchema } from '@mdn-foundry/engine/packages/runtime/objects.js';
+import { queryFields, querySchema } from '@mdn-foundry/engine/packages/runtime/objects.js';
+import { matchesPredicate } from '@mdn-foundry/engine/packages/runtime/query-filter.js';
+import { supportsStoredPredicate } from '@mdn-foundry/engine/packages/runtime/stored-query.js';
 import { unifiedClient } from '../lib/foundry-target.mjs';
 import { document } from '../solution-v3/ontology/index.mjs';
 import { parsePruneArgs, pruneSettledPredictionObjects } from '../scripts/prune-settled-prediction-objects.mjs';
@@ -21,7 +23,8 @@ const evidenceDigest = 'a'.repeat(64);
 
 function row(type, id, properties = {}) {
   return { ref: { type, id }, properties: { [model.object(type).primaryKey]: id, title: type,
-    ...(type === 'EvaluationReport' && { markings: [], studyRef: 'report-study' }), ...properties } };
+    ...(type === 'EvaluationReport' && { markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      studyRef: 'report-study' }), ...properties } };
 }
 
 // Exercise the actual projector key variants, including NBA without an
@@ -81,17 +84,17 @@ function engine(rows, { pageSize = 100, submit, status, onApplied, queryOverride
       assert.equal(ontology ?? _ontology, 'MondayV3');
       if (url.endsWith('/ontology/query')) {
         const { type, cursor, select, limit } = querySchema.parse(query);
-        for (const field of select) model.propertyPath(type, field);
+        for (const field of queryFields(query)) model.propertyPath(type, field);
         if (select.includes('predictionMetricsJson')) {
-          assert.deepEqual(query.filter.predicates.map(p => p.predicate.value), ['SEALED_HOLDOUT', 'FOLD_VALIDATION']);
+          assert.ok(query.filter && supportsStoredPredicate(query.filter));
         }
         queries.push(query);
         const override = queryOverride?.(query);
         if (override) return override;
         const offset = Number(cursor ?? 0);
         const end = offset + Math.min(pageSize, limit);
-        const all = [...objects.values()].filter(o => o.ref.type === type && (!query.filter
-          || !o.properties.markings?.some(mark => ['SEALED_HOLDOUT', 'FOLD_VALIDATION'].includes(mark))));
+        const all = [...objects.values()].filter(o => o.ref.type === type
+          && (!query.filter || matchesPredicate(query.filter, o.properties)));
         const items = all.slice(offset, end).map(({ ref, properties }) => ({
           ref, properties: Object.fromEntries(select.map(k =>
             [k, k.split('.').reduce((p, key) => p?.[key], properties) ?? null])),
@@ -187,7 +190,8 @@ test('protection reaches the entire event via mandate, position, group, review, 
     [row('Study', 'study', { state: 'Planning', inputSnapshotResourceIds: [a.i] })],
     [row('Study', 'study', { state: 'Executing', forwardPlanJson: JSON.stringify({ nested: [{ ref: a.l }] }) })],
     [row('EvaluationReport', 'report', { modelArtifactResourceId: a.u })],
-    [row('EvaluationReport', 'report', { predictionMetricsJson: JSON.stringify({ marketRefs: [a.m] }) })],
+    [row('EvaluationReport', 'report', { dataClassification: { sensitivity: 'PUBLIC', compartments: [] },
+      predictionMetricsJson: JSON.stringify({ marketRefs: [a.m] }) })],
     [row('PlaybookProgram', 'play', { targetUnderlyingRefs: [a.u] }), row('EvaluationReport', 'report', { programRef: 'play' })],
     [row('SettlementUnit', 'unit', { underlyingRef: a.u })],
   ];
@@ -362,6 +366,29 @@ test('only resolved and dismissed reviews release their targets', async () => {
   }
 });
 
+test('mitigated account and portfolio reviews reach flat mismatched positions and retired mandates', async () => {
+  const a = event();
+  const flat = row('Position', 'flat', { accountRef: 'account', side: 'flat', quantity: '0.00',
+    reconciliationStatus: 'mismatch', marketRef: a.m });
+  const retired = row('TradingMandate', 'retired', { state: 'Retired', observedState: 'retired', desiredState: 'retired',
+    marginAccountRefs: ['other', 'account'], portfolioRef: 'portfolio', targetMarketRefs: [a.m] });
+  for (const [targetType, targetId, ...links] of [
+    ['MarginAccount', 'account', flat],
+    ['MarginAccount', 'account', retired],
+    ['Portfolio', 'portfolio', retired],
+    ['Portfolio', 'portfolio', row('MarginAccount', 'account', { portfolioRef: 'portfolio' }), flat],
+    ['Portfolio', 'portfolio', row('PositionGroup', 'group', { state: 'Closed', portfolioRef: 'portfolio' }),
+      row('Position', 'grouped', { side: 'flat', quantity: '0', marketRef: a.m, groupRef: 'group' })],
+  ]) {
+    const review = row('OperationalReview', 'review', { status: 'mitigated', targetType, targetId });
+    const client = engine([...a.rows, ...links, review]);
+    assert.deepEqual((await client.run(['--apply'])).protectedSkipped, counts(1));
+    assert.deepEqual(client.calls, []);
+    review.properties.status = 'resolved';
+    assert.deepEqual((await client.run()).eligibleCounts, counts(1));
+  }
+});
+
 test('study parent and program references protect matched opportunities in both directions', async () => {
   const a = event();
   a.rows[4].properties.programRef = 'matched';
@@ -411,12 +438,47 @@ test('protection crosses legs, reverse program matches and their other events to
 
 test('restricted or unknown markings abort before requesting report contents', async () => {
   const a = event();
-  for (const markings of [['SEALED_HOLDOUT'], ['FOLD_VALIDATION'], null]) {
+  for (const markings of [['SEALED_HOLDOUT'], ['FOLD_VALIDATION'], ['UNKNOWN'], null]) {
     const client = engine([...a.rows, row('EvaluationReport', 'report', { markings })]);
     await assert.rejects(client.run(['--apply']), /EvaluationReport/);
     assert.deepEqual(client.calls, []);
     const queries = client.queries.filter(q => q.type === 'EvaluationReport');
     assert.ok(queries.every(q => !q.select.includes('predictionMetricsJson')));
+  }
+});
+
+test('compartment-only restrictions or incomplete classifications stop all detail reads, even on a later page', async () => {
+  const a = event();
+  for (const dataClassification of [
+    ...['SEALED_HOLDOUT', 'FOLD_VALIDATION', 'UNKNOWN'].map(mark => ({ sensitivity: 'INTERNAL', compartments: [mark] })),
+    ...['RESTRICTED', 'CONFIDENTIAL', 'UNKNOWN'].map(sensitivity => ({ sensitivity, compartments: [] })),
+    null, {}, { compartments: [] }, { sensitivity: 'INTERNAL' }, { sensitivity: 'PUBLIC', compartments: '' },
+    { sensitivity: 'INTERNAL', compartments: [], unknownLabel: true },
+  ]) {
+    const client = engine([...a.rows, row('EvaluationReport', 'safe'),
+      row('EvaluationReport', 'restricted', { markings: [], dataClassification })], { pageSize: 1 });
+    await assert.rejects(client.run(['--apply']), /EvaluationReport/);
+    assert.deepEqual(client.calls, []);
+    assert.ok(client.queries.every(q => !q.select.includes('predictionMetricsJson')));
+  }
+});
+
+test('the detail filter excludes reports reclassified after the summary scan', async () => {
+  for (const change of [
+    { markings: ['SEALED_HOLDOUT'] }, { markings: ['FOLD_VALIDATION'] },
+    { dataClassification: { sensitivity: 'PUBLIC', compartments: ['SEALED_HOLDOUT'] } },
+    { dataClassification: { sensitivity: 'INTERNAL', compartments: ['FOLD_VALIDATION'] } },
+    { dataClassification: { sensitivity: 'RESTRICTED', compartments: [] } },
+    { dataClassification: { sensitivity: 'INTERNAL' } },
+  ]) {
+    const report = row('EvaluationReport', 'report');
+    const client = engine([...event().rows, report], {
+      queryOverride: q => {
+        if (q.select.includes('predictionMetricsJson')) Object.assign(report.properties, change);
+      },
+    });
+    await assert.rejects(client.run(['--apply']), /Incomplete EvaluationReport inventory/);
+    assert.deepEqual(client.calls, []);
   }
 });
 
