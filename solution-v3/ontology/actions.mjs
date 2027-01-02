@@ -42,7 +42,7 @@ const riskPolicyChanges = {
   allowCrossOracleBasis: { type: 'boolean' },
   maxPromotionsPerWindow: { type: 'integer', minimum: 1 },
   promotionWindowDays: { type: 'integer', minimum: 1 },
-  dailyKillSwitchPct: { type: 'number', minimum: 0 },
+  dailyKillSwitchPct: { type: 'number', exclusiveMinimum: -100, maximum: 0 },
   allowLiveExecution: { type: 'boolean' },
   validFrom: instant,
   validUntil: instant,

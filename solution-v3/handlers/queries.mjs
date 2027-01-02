@@ -3,7 +3,7 @@
 // InspectCexReplay only serves live governance records, never Scenario projections.
 import {
   compiledMaxCexAgeMs, evaluateMultipleTestingGate, factorWindowsAllowed, inspectCexReplay, compareTrials,
-  MEV_FALLBACK_FEE_BPS, RISK_POLICY_DEFAULTS, UNMARKED_SQL_FILTER_GUARD,
+  isValidDailyKillSwitchPct, MEV_FALLBACK_FEE_BPS, RISK_POLICY_DEFAULTS, UNMARKED_SQL_FILTER_GUARD,
 } from './guards.mjs';
 import { inspectReplication, replicationMode } from './replication.mjs';
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
@@ -3823,8 +3823,7 @@ export const queries = {
         (xsMaxSymbolExposureUsd !== null && xsMaxSymbolExposureUsd < 0)
         || (xsMaxOrderNotionalUsd !== null && xsMaxOrderNotionalUsd < 0)
         || xsMaxSlippageBps < 0
-        || xsDailyKillSwitchPct > 0
-        || xsDailyKillSwitchPct <= -100
+        || !isValidDailyKillSwitchPct(xsDailyKillSwitchPct)
       )
     ) {
       compatibilityIssues.push(`invalid_xs_policy_risk_limit:${mp.riskPolicyRef}`);

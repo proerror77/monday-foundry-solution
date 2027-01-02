@@ -486,19 +486,30 @@ test('Risk agent can tighten immediately but increases require an independently 
   await assert.rejects(riskAgent.apply('UpdateRiskPolicy', {
     ...first, maxSingleSymbolNotionalUsd: 750,
   }), err => err.status === 400);
-  for (const change of [{ maxSlippageBps: 25 }, { maxAbsDeltaUsd: 750 }, { maxAbsGammaUsd: 1 }]) {
+  for (const dailyKillSwitchPct of [-100, 1]) {
+    await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...first, dailyKillSwitchPct }), err => err.status === 400);
+  }
+  for (const change of [{ maxSlippageBps: 25 }, { maxAbsDeltaUsd: 750 }, { maxAbsGammaUsd: 1 }, { dailyKillSwitchPct: -5 }]) {
     await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...first, ...change }), err => err.status === 409);
   }
   await riskAgent.apply('UpdateRiskPolicy', {
     ...first, allowLiveExecution: false, maxOrderNotionalUsd: 50, minMarginBufferRatio: 2, maxSlippageBps: 10,
+    dailyKillSwitchPct: -1,
   });
   const tightened = await read();
   assert.equal(tightened.properties.allowLiveExecution, false);
   assert.equal(tightened.properties.maxOrderNotionalUsd, 50);
   assert.equal(tightened.properties.minMarginBufferRatio, 2);
   assert.equal(tightened.properties.maxSlippageBps, 10);
-  const next = { riskPolicy, expectedRevision: tightened.revision, version: 'v3' };
-  for (const change of [{ allowLiveExecution: true }, { maxOrderNotionalUsd: 75 }, { minMarginBufferRatio: 1 }]) {
+  assert.equal(tightened.properties.dailyKillSwitchPct, -1);
+  await riskAgent.apply('UpdateRiskPolicy', {
+    riskPolicy, expectedRevision: tightened.revision, version: 'v3', dailyKillSwitchPct: 0,
+  });
+  const zero = await read();
+  assert.equal(zero.properties.dailyKillSwitchPct, 0);
+  const next = { riskPolicy, expectedRevision: zero.revision, version: 'v4' };
+  for (const change of [{ allowLiveExecution: true }, { maxOrderNotionalUsd: 75 }, { minMarginBufferRatio: 1 },
+    { dailyKillSwitchPct: -5 }]) {
     await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...next, ...change }), err => err.status === 409);
   }
 
@@ -513,7 +524,7 @@ test('Risk agent can tighten immediately but increases require an independently 
   };
   const { id } = await post('/ontology/scenarios', { name: 'Review test risk cap', organizationId: 'monday' });
   await post('/ontology/actions', { action: 'UpdateRiskPolicy', organization: 'monday', scenarioId: id,
-    input: { ...next, allowLiveExecution: true, maxOrderNotionalUsd: 75, maxAbsGammaUsd: 1 } });
+    input: { ...next, allowLiveExecution: true, maxOrderNotionalUsd: 75, maxAbsGammaUsd: 1, dailyKillSwitchPct: -5 } });
   const { revision } = (await riskAgent.query({ type: 'OntologyScenario', where: { id } })).items[0].properties;
   const merge = expectedRevision => riskAgent.apply('ApplyRiskPolicyScenario', { scenario: id, expectedRevision });
   await assert.rejects(merge(revision), err => err.status === 409);
@@ -524,13 +535,14 @@ test('Risk agent can tighten immediately but increases require an independently 
     rejectedBecause: 'Testing the approved mirror change', expectedMetrics: { maxDrawdownPct: 1 },
   } };
   await assert.rejects(riskAgent.apply('ApproveScenarioReview', vote));
-  assert.equal((await read()).revision, tightened.revision);
+  assert.equal((await read()).revision, zero.revision);
   await evaluator.apply('ApproveScenarioReview', vote);
   await merge(review.revision);
   const merged = await read();
   assert.equal(merged.properties.allowLiveExecution, true);
   assert.equal(merged.properties.maxOrderNotionalUsd, 75);
   assert.equal(merged.properties.maxAbsGammaUsd, 1);
+  assert.equal(merged.properties.dailyKillSwitchPct, -5);
 });
 
 test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> isolated namespace MondayV3Apollo', { timeout: 240_000 }, async () => {

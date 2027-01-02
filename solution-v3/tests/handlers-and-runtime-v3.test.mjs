@@ -14624,11 +14624,11 @@ test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=
 test('All editable risk fields reach the guard. Only a Scenario can expand risk', async () => {
   const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:guard' };
   const caps = ['maxOrderNotionalUsd', 'maxSlippageBps', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
-    'maxSingleLegUnhedgedMs', 'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'dailyKillSwitchPct',
-    'maxPromotionsPerWindow'];
-  const floors = ['minMarginBufferRatio', 'promotionWindowDays'];
+    'maxSingleLegUnhedgedMs', 'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'maxPromotionsPerWindow'];
+  const floors = ['minMarginBufferRatio', 'promotionWindowDays', 'dailyKillSwitchPct'];
   const prior = {
     ...Object.fromEntries([...caps, ...floors].map(k => [k, k === 'maxInventorySkewRatio' ? 0.5 : 10])),
+    dailyKillSwitchPct: -3,
     validFrom: '2026-01-01T00:00:00Z', validUntil: '2027-02-01T00:00:00Z', allowLiveExecution: true,
   };
   const action = model.action('UpdateRiskPolicy');
@@ -14656,6 +14656,29 @@ test('All editable risk fields reach the guard. Only a Scenario can expand risk'
     assert.equal(await check({ allowLiveExecution: true }), false);
     assert.equal(await check({ allowLiveExecution: true }, { scenarioEvaluation: {} }), true);
     assert.equal(await check({ allowLiveExecution: true }, { objects: { ...g.objects, model: { scenario: 'risk-review' } } }), true);
+  }
+});
+
+test('Signed daily kill switches tighten toward zero from an explicit or default loss threshold', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:daily-loss' };
+  const g = mockGraph({ 'RiskPolicy:gov:risk:daily-loss': {} });
+  const current = g.records.get('RiskPolicy:gov:risk:daily-loss');
+  const ctx = g.context('portfolio-risk-agent');
+  const scenario = { ...ctx, scenarioEvaluation: {} };
+  const check = (dailyKillSwitchPct, context = ctx) =>
+    guards.CanUpdateRiskPolicy({ riskPolicy, dailyKillSwitchPct }, context);
+  for (const prior of [undefined, null, -3]) {
+    current.dailyKillSwitchPct = prior;
+    for (const value of [-1, 0, -3]) assert.equal(await check(value), true, `${prior} -> ${value}`);
+    assert.equal(await check(-5), false);
+    assert.equal(await check(-5, scenario), true);
+  }
+  current.dailyKillSwitchPct = 0;
+  assert.equal(await check(-1), false, 'an explicit zero must not fall back to -3');
+  assert.equal(await check(-99.99, scenario), true);
+  for (const invalid of [0.01, -100, -101, NaN, Infinity, -Infinity, null]) {
+    assert.equal(await check(invalid), false);
+    assert.equal(await check(invalid, scenario), false);
   }
 });
 
@@ -14698,7 +14721,7 @@ test('Unset risk limits respect every effective fallback and require review with
     current.minMarginBufferRatio = missing;
     assert.equal(await check({ minMarginBufferRatio: 2 }), true);
     for (const field of ['maxOrderNotionalUsd', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
-      'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'dailyKillSwitchPct']) {
+      'maxInventorySkewRatio', 'maxEventJumpLossUsd']) {
       current[field] = missing;
       assert.equal(await check({ [field]: 1 }), false, field);
       assert.equal(await check({ [field]: 1 }, { ...ctx, scenarioEvaluation: {} }), true, field);

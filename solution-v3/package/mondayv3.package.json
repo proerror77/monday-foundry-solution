@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.3",
-  "digest": "4387ec985d19c3464124d9d8438117abb986a004d54ec0bc4fbad003aae684b8",
+  "digest": "2de2da5ecd0347b7c2942b756f2463982e63e8d95f8e72200d02527cc38c4741",
   "document": {
     "id": "MondayV3",
     "version": "3.20.3",
@@ -26537,7 +26537,8 @@
             },
             "dailyKillSwitchPct": {
               "type": "number",
-              "minimum": 0
+              "exclusiveMinimum": -100,
+              "maximum": 0
             },
             "allowLiveExecution": {
               "type": "boolean"
@@ -30311,7 +30312,8 @@
             },
             "dailyKillSwitchPct": {
               "type": "number",
-              "minimum": 0
+              "exclusiveMinimum": -100,
+              "maximum": 0
             },
             "allowLiveExecution": {
               "type": "boolean"
@@ -37052,7 +37054,8 @@
             },
             "dailyKillSwitchPct": {
               "type": "number",
-              "minimum": 0
+              "exclusiveMinimum": -100,
+              "maximum": 0
             },
             "allowLiveExecution": {
               "type": "boolean"

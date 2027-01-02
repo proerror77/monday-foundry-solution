@@ -5650,6 +5650,7 @@ const RISK_POLICY_DEFAULTS = Object.freeze({
   promotionWindowDays: 7,
 });
 const MEV_FALLBACK_FEE_BPS = 10;
+const isValidDailyKillSwitchPct = value => Number.isFinite(value) && value > -100 && value <= 0;
 const compiledMaxCexAgeMs = unhedgedMs => unhedgedMs ? Math.max(5_000, Number(unhedgedMs) * 20) : 15_000;
 const EULER_GAMMA_GUARD = 0.5772156649015329;
 const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
@@ -7701,11 +7702,17 @@ function createGuards({ machineryTransitions = {} } = {}) {
       };
       for (const [field, value] of Object.entries(limits)) {
         if (value === undefined) continue;
+        const prior = current[field] ?? defaults[field];
+        if (field === 'dailyKillSwitchPct') {
+          // This is a signed return threshold. Moving toward zero halts losses sooner.
+          if (!isValidDailyKillSwitchPct(value)) return false;
+          if (!inScenario && (!isValidDailyKillSwitchPct(prior) || value < prior)) return false;
+          continue;
+        }
         // A shorter promotion window lets old promotions roll off earlier.
         const floor = field === 'minMarginBufferRatio' || field === 'promotionWindowDays';
         if (!Number.isFinite(value) || value < 0 || (floor && value === 0)) return false;
         if (inScenario) continue;
-        const prior = current[field] ?? defaults[field];
         if (field === 'maxSingleLegUnhedgedMs') {
           // The compiler maps an unset or zero duration to its default quote age.
           if (compiledMaxCexAgeMs(value) > compiledMaxCexAgeMs(prior)) return false;
@@ -14342,8 +14349,7 @@ const queries = {
         (xsMaxSymbolExposureUsd !== null && xsMaxSymbolExposureUsd < 0)
         || (xsMaxOrderNotionalUsd !== null && xsMaxOrderNotionalUsd < 0)
         || xsMaxSlippageBps < 0
-        || xsDailyKillSwitchPct > 0
-        || xsDailyKillSwitchPct <= -100
+        || !isValidDailyKillSwitchPct(xsDailyKillSwitchPct)
       )
     ) {
       compatibilityIssues.push(`invalid_xs_policy_risk_limit:${mp.riskPolicyRef}`);
