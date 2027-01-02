@@ -19,11 +19,11 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
-import { businessGrants, grantSchema, resource } from '@mdn-foundry/engine/packages/runtime/access.js';
-import { connectionSecretResource } from '@mdn-foundry/engine/packages/runtime/data-connections.js';
+import { grantSchema, resource } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/security.js';
 import { packageSolution, resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
+import { mondayV3BusinessGrants, validateIngestSources } from '../docker/bootstrap.mjs';
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
   resolveFoundryClient, unifiedClient, UNIFIED_TARGET_USAGE,
@@ -286,6 +286,7 @@ export function loadBuiltMondayV3Package(packageDir = DEFAULT_V3_PACKAGE_DIR) {
   if (ontologyPackage.digest !== model.digest || manifest.definitionDigest !== model.digest) {
     throw new Error(`Ontology definition digest mismatch: manifest=${manifest.definitionDigest} package=${ontologyPackage.digest} compiled=${model.digest}`);
   }
+  for (const [name, role] of Object.entries(roles.principals)) validateIngestSources(model, name, role);
   for (const [fnName, allowedPrincipals] of Object.entries(roles.restrictedFunctions ?? {})) {
     if (!model.functions.has(fnName)) {
       throw new Error(`roles.json restrictedFunctions names an unknown function: ${fnName}`);
@@ -403,13 +404,6 @@ export function computeMondayV3RoleGrants({
 
   const normalizedRestricted = normalizeRestrictedFunctionsSpec(roles, targetModel);
   const restrictedFunctionsSha256 = digest(normalizedRestricted);
-  const restrictedMap = new Map(
-    Object.entries(normalizedRestricted).map(([fn, list]) => [fn, new Set(list)]),
-  );
-
-  const edits = new Set([...targetModel.functions.values()].filter((fn) => fn.edits).map((fn) => fn.apiName));
-  const groups = new Map(targetModel.document.objectTypes.map((type) => [type.apiName, type.groups ?? []]));
-  const knownDomains = new Set([...groups.values()].flat());
   const principalNames = Object.keys(roles.principals).sort((a, b) => a.localeCompare(b));
 
   const principals = {};
@@ -417,48 +411,8 @@ export function computeMondayV3RoleGrants({
   for (const name of principalNames) {
     const role = roles.principals[name];
     const subject = ownerOf(name);
-    const allowedActions = role.actions === 'all'
-      ? new Set(targetModel.actions.keys())
-      : new Set(role.actions ?? []);
-    for (const action of allowedActions) {
-      if (!targetModel.actions.has(action)) {
-        throw new Error(`${name} names an unknown action: ${action}`);
-      }
-    }
-    for (const group of [...(role.reads ?? []), ...(role.submits ?? [])]) {
-      if (!knownDomains.has(group)) {
-        throw new Error(`${name} names an unknown Domain: ${group}`);
-      }
-    }
-    const last = (g) => g.resource.split('/').at(-1);
-    const readsType = (type) => !role.reads || groups.get(type)?.some((g) => role.reads.includes(g));
     const rawGrants = [
-      ...businessGrants(targetModel).filter((g) => (
-        g.permission === 'view_objects' ? readsType(last(g))
-          : g.permission === 'apply_action' ? allowedActions.has(last(g))
-            : g.permission === 'execute_function'
-              ? (!edits.has(last(g)) || allowedActions.has(last(g)))
-                && (!restrictedMap.has(last(g)) || restrictedMap.get(last(g)).has(name))
-              : true
-      )),
-      ...[...targetModel.sources.values()]
-        .filter((source) => (role.submits ?? []).some((group) => groups.get(source.objectType)?.includes(group)))
-        .map((source) => ({
-          resource: resource(targetOntologyId, 'datasource', source.apiName),
-          permission: 'ingest_source',
-        })),
-      ...((role.submits ?? []).length > 0
-        ? [
-            {
-              resource: connectionSecretResource(targetOntologyId, subject, 'postgres_readonly', 'inventory-reader'),
-              permission: 'ingest_source',
-            },
-            {
-              resource: connectionSecretResource(targetOntologyId, `org:${effectiveOrgId}`, 'postgres_readonly', 'inventory-reader'),
-              permission: 'ingest_source',
-            },
-          ]
-        : []),
+      ...mondayV3BusinessGrants(targetModel, roles, name, subject, effectiveOrgId),
       ...(role.modeler || role.actions === 'all'
         ? [{ resource: targetOntologyId, permission: 'edit_definition' }]
         : []),

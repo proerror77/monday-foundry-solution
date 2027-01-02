@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.20.3",
-  "digest": "bbfcbfb46c434420d782fcc74cf162bdb8f0a407651831ff9b64d55e8f5a3cb8",
+  "digest": "4387ec985d19c3464124d9d8438117abb986a004d54ec0bc4fbad003aae684b8",
   "document": {
     "id": "MondayV3",
     "version": "3.20.3",
@@ -9535,6 +9535,19 @@
             "required": true,
             "renderHints": {
               "label": "课题负责人",
+              "group": "课题目标"
+            }
+          },
+          "createdByActor": {
+            "description": "创建课题的认证主体，用于四眼审批校验",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "课题创建人",
               "group": "课题目标"
             }
           },
@@ -26449,7 +26462,7 @@
       },
       {
         "apiName": "CanUpdateRiskPolicy",
-        "description": "校验待更新 RiskPolicy 属于治理命名空间且生效时间窗合法（validUntil > validFrom）",
+        "description": "校验风险契约的命名空间、有效期和每项限制，直接变更仅允许维持或收紧风险边界",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -26478,6 +26491,57 @@
                 }
               }
             },
+            "maxOrderNotionalUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxSlippageBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "maxAbsDeltaUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "maxAbsGammaUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "maxSingleLegUnhedgedMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minMarginBufferRatio": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxInventorySkewRatio": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "maxEventJumpLossUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "allowCrossOracleBasis": {
+              "type": "boolean"
+            },
+            "maxPromotionsPerWindow": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "promotionWindowDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dailyKillSwitchPct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "allowLiveExecution": {
+              "type": "boolean"
+            },
             "validFrom": {
               "type": "string",
               "format": "date-time"
@@ -26500,6 +26564,226 @@
         "dependencies": {
           "objectTypes": [
             "RiskPolicy"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordOpportunityTriage",
+        "description": "校验前向评估的引用时序、红队反证及每条机会腿的市场与合约状态",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "opportunity",
+            "riskState"
+          ],
+          "properties": {
+            "opportunity": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Opportunity"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "riskState": {
+              "type": "string",
+              "enum": [
+                "bounded",
+                "partial_cost_unverified",
+                "rule_basis_exposed",
+                "rejected"
+              ]
+            },
+            "forecastAssessment": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "domainArchetype",
+                "modelId",
+                "marketAnchorProb",
+                "posteriorProb",
+                "windowRegime",
+                "invalidationShockVeto",
+                "recommendedExecutionTier",
+                "assessedAt"
+              ],
+              "properties": {
+                "domainArchetype": {
+                  "type": "string",
+                  "enum": [
+                    "sports_inplay",
+                    "weather_ensemble",
+                    "hierarchical_tally",
+                    "catalyst_actor",
+                    "pre_event_parity"
+                  ]
+                },
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "modelArtifactDigest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "marketAnchorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "uncertaintyProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorShiftBps": {
+                  "type": "number"
+                },
+                "windowRegime": {
+                  "type": "string",
+                  "enum": [
+                    "quiescent_safe",
+                    "live_latency_exposed",
+                    "frozen"
+                  ]
+                },
+                "invalidationShockVeto": {
+                  "type": "boolean"
+                },
+                "recommendedExecutionTier": {
+                  "type": "string",
+                  "enum": [
+                    "no_trade",
+                    "maker_zero_fee_bid",
+                    "taker_shock_snipe",
+                    "blocked_by_gate"
+                  ]
+                },
+                "cancelBeforeLiveResume": {
+                  "type": "boolean"
+                },
+                "causalSummary": {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "pitForwardOnly": {
+                  "type": "boolean"
+                },
+                "sourceCitationsJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 16384
+                },
+                "riskCritiqueJson": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 8192
+                },
+                "assessedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Opportunity",
+            "OpportunityLeg",
+            "Market",
+            "Instrument"
+          ]
+        }
+      },
+      {
+        "apiName": "CanUpdateOpportunityCostAssumption",
+        "description": "校验治理机会键、非负成本和完整覆盖度确认权限",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "opportunity",
+            "totalCostBps",
+            "coverage"
+          ],
+          "properties": {
+            "opportunity": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Opportunity"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "totalCostBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Opportunity"
           ]
         }
       },
@@ -30912,7 +31196,8 @@
               "minimum": 0
             },
             "totalCostBps": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "coverage": {
               "type": "string",
@@ -31140,7 +31425,10 @@
         "edits": true,
         "dependencies": {
           "objectTypes": [
-            "Opportunity"
+            "Opportunity",
+            "OpportunityLeg",
+            "Market",
+            "Instrument"
           ]
         }
       },
@@ -36665,7 +36953,7 @@
                 "parameter": "sealedEvaluationHash"
               }
             },
-            "message": "签发 meets_objectives 盲测凭证时必须提供有效 64 位 SHA-256 sealedEvaluationHash、满足多重检验 luck_bar/DSR 门槛；若为 Challenger 剧本还须通过相对现役 Champion 的配对超额 (t>2) 与回撤比 (<=1.2x) 门禁"
+            "message": "签发 meets_objectives 盲测凭证时须有可验证的 EvaluationReport 和有效 64 位 SHA-256 sealedEvaluationHash、满足多重检验 luck_bar/DSR 门槛；若为 Challenger 剧本还须通过相对现役 Champion 的配对超额 (t>2) 与回撤比 (<=1.2x) 门禁"
           }
         ],
         "function": "RecordProgramEvaluationAttestation"
@@ -36789,6 +37077,45 @@
               "riskPolicy": {
                 "parameter": "riskPolicy"
               },
+              "maxOrderNotionalUsd": {
+                "parameter": "maxOrderNotionalUsd"
+              },
+              "maxSlippageBps": {
+                "parameter": "maxSlippageBps"
+              },
+              "maxAbsDeltaUsd": {
+                "parameter": "maxAbsDeltaUsd"
+              },
+              "maxAbsGammaUsd": {
+                "parameter": "maxAbsGammaUsd"
+              },
+              "maxSingleLegUnhedgedMs": {
+                "parameter": "maxSingleLegUnhedgedMs"
+              },
+              "minMarginBufferRatio": {
+                "parameter": "minMarginBufferRatio"
+              },
+              "maxInventorySkewRatio": {
+                "parameter": "maxInventorySkewRatio"
+              },
+              "maxEventJumpLossUsd": {
+                "parameter": "maxEventJumpLossUsd"
+              },
+              "allowCrossOracleBasis": {
+                "parameter": "allowCrossOracleBasis"
+              },
+              "maxPromotionsPerWindow": {
+                "parameter": "maxPromotionsPerWindow"
+              },
+              "promotionWindowDays": {
+                "parameter": "promotionWindowDays"
+              },
+              "dailyKillSwitchPct": {
+                "parameter": "dailyKillSwitchPct"
+              },
+              "allowLiveExecution": {
+                "parameter": "allowLiveExecution"
+              },
               "validFrom": {
                 "parameter": "validFrom"
               },
@@ -36796,7 +37123,7 @@
                 "parameter": "validUntil"
               }
             },
-            "message": "仅允许更新治理命名空间内的 RiskPolicy，且若同时指定 validFrom/validUntil 则必须满足 validUntil > validFrom"
+            "message": "风控契约须在治理命名空间内且有效期合法，启用实盘或放宽限制须经 Scenario 四眼审批"
           }
         ],
         "function": "UpdateRiskPolicy"
@@ -36861,7 +37188,8 @@
               "minimum": 0
             },
             "totalCostBps": {
-              "type": "number"
+              "type": "number",
+              "minimum": 0
             },
             "coverage": {
               "type": "string",
@@ -36876,7 +37204,23 @@
         "objectParameters": {
           "opportunity": "Opportunity"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "CanUpdateOpportunityCostAssumption",
+            "arguments": {
+              "opportunity": {
+                "parameter": "opportunity"
+              },
+              "totalCostBps": {
+                "parameter": "totalCostBps"
+              },
+              "coverage": {
+                "parameter": "coverage"
+              }
+            },
+            "message": "机会成本须非负，禁止改写来源镜像，补全成本覆盖度须由操作员确认或经 Scenario 审批"
+          }
+        ],
         "function": "UpdateOpportunityCostAssumption"
       },
       {
@@ -37409,7 +37753,23 @@
         "objectParameters": {
           "opportunity": "Opportunity"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "CanRecordOpportunityTriage",
+            "arguments": {
+              "opportunity": {
+                "parameter": "opportunity"
+              },
+              "riskState": {
+                "parameter": "riskState"
+              },
+              "forecastAssessment": {
+                "parameter": "forecastAssessment"
+              }
+            },
+            "message": "前向预测评估须引用评估时已知的来源并包含风险反证，禁止在停牌、退市或已结算市场补录"
+          }
+        ],
         "function": "RecordOpportunityTriage"
       },
       {

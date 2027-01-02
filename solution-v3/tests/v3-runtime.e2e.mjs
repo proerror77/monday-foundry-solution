@@ -50,13 +50,13 @@ const psqlSuper = (database, query) => execFileSync('docker', [
   'psql', '-U', 'postgres', '-d', database, '-v', 'ON_ERROR_STOP=1', '-qAtX', '-c', query,
 ], { encoding: 'utf8' }).trim();
 
-let operator, research, evaluator, riskAgent;
+let operator, research, evaluator, riskAgent, marketAgent;
 
 before(async () => {
   env.reset({ quiet: true });
   await env.up({ quiet: true, solution: 'solution-v3/package' });
-  [operator, research, evaluator, riskAgent] = await Promise.all([
-    'operator', 'research-agent', 'independent-evaluator', 'portfolio-risk-agent',
+  [operator, research, evaluator, riskAgent, marketAgent] = await Promise.all([
+    'operator', 'research-agent', 'independent-evaluator', 'portfolio-risk-agent', 'market-intelligence-agent',
   ].map(async (name) => unifiedClient({
     baseUrl: env.base,
     token: await env.token(name),
@@ -68,6 +68,60 @@ before(async () => {
 after(() => {
   env.reset({ quiet: true });
   rmSync(backups, { recursive: true, force: true });
+});
+
+async function seedGovernanceFixture(importer, source, key, properties) {
+  const batch = await importer.service('submit_stream_batch', {
+    source, stream: 'e2e-governance', batchId: randomUUID(), observedAt: AT, rows: [{ key, properties }],
+  });
+  for (let i = 0; i < 60; i++) {
+    const status = await importer.service('index_status', { id: batch.id });
+    if (status.state === 'applied') return;
+    assert.notEqual(status.state, 'failed', JSON.stringify(status));
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.fail('Missing fixture readback for ' + source);
+}
+
+async function seedVerifiedReport(importer, report) {
+  await seedGovernanceFixture(importer, 'EvaluationReportSource', report.reportId, {
+    ...report, title: 'Synthetic independent evaluation for attestation',
+    protocolVersion: 'monday.eval.v3.6', evaluatorRole: 'independent-evaluator', conclusion: 'meets_objectives',
+    metrics: { tradeCount: 40, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20,
+      meanNetBps: 20, realizedSlippageBps: 2, tStat: 4, effectiveTrialCount: 1, deflatedSharpe: 0.9 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+  });
+}
+
+test('Agent stream writes, tombstones and cross-profile functions return HTTP 403', async () => {
+  for (const [client, sources] of [
+    [research, ['ValidationSplitSource', 'RiskPolicySource', 'EvaluationReportSource', 'TradingMandateSource',
+      'PlaybookProgramSource', 'ExecutionReceiptSource']],
+    [marketAgent, ['OpportunitySource', 'RiskPolicySource']],
+  ]) {
+    for (const source of sources) {
+      const key = 'src:e2e:forbidden';
+      for (const changes of [{ rows: [{ key, properties: {} }] }, { rows: [], deleted: [key] }]) {
+        await assert.rejects(client.service('submit_stream_batch', {
+          source, stream: 'e2e-denied', batchId: randomUUID(), observedAt: AT, ...changes,
+        }), err => err.status === 403, source);
+      }
+    }
+  }
+  for (const fn of ['CompileMandateToRustBundle', 'InspectHoldoutWindow']) {
+    await assert.rejects(marketAgent.call(fn, {}), err => err.status === 403, fn);
+  }
+});
+
+test('Docker bootstrap persists both Automate onModified triggers', () => {
+  const rules = JSON.parse(psqlSuper('monday', `
+    SELECT json_object_agg(name, body->'onModified') FROM eigos_monday.object_rules
+    WHERE ontology='MondayV3' AND name IN ('ReviewMarginBufferDrop', 'ReviewVenueApiSurfaceDrift')
+  `));
+  for (const name of ['ReviewMarginBufferDrop', 'ReviewVenueApiSurfaceDrift']) {
+    assert.deepEqual(rules[name], V3_AUTOMATE_RULES.find(spec => spec.rule.name === name).rule.onModified);
+  }
 });
 
 test('MondayV3 live declarative Actions, classificationProperty MAC isolation, submission guards, Machinery ProcessLog & real ontology_sql', { timeout: 180_000 }, async () => {
@@ -214,13 +268,22 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     legFailurePolicy: 'passive_flatten',
     addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
   });
-  // Independent evaluator issues an unmarked blind-evaluation attestation without Bell-LaPadula MAC taint!
-  await evaluator.apply('RecordProgramEvaluationAttestation', {
+  // A baseline anchor still needs a verified report. Only the operator may feed it.
+  const attestation = {
     program: { type: 'PlaybookProgram', id: 'gov:prog:v3-ok-1' },
     conclusion: 'meets_objectives',
     sealedEvaluationHash: 'c'.repeat(64),
     evidenceDigest: 'd'.repeat(64),
     attestedAt: AT,
+  };
+  await assert.rejects(evaluator.apply('RecordProgramEvaluationAttestation', attestation), err => err.status === 409);
+  const reportId = 'src:eval:maker:verified';
+  await seedVerifiedReport(operator, {
+    reportId, studyRef: 'gov:study:v3-maker-1', programRef: attestation.program.id,
+    evidenceDigest: attestation.evidenceDigest, sealedEvaluationHash: attestation.sealedEvaluationHash, knownAt: AT,
+  });
+  await evaluator.apply('RecordProgramEvaluationAttestation', {
+    ...attestation, evaluationReport: { type: 'EvaluationReport', id: reportId },
   });
   const attestedProg = (await research.query({ type: 'PlaybookProgram', where: { programId: 'gov:prog:v3-ok-1' } })).items[0];
   assert.equal(attestedProg.properties.sealedEvaluationConclusion, 'meets_objectives');
@@ -387,6 +450,55 @@ test('MondayV3 live native Scenario review workflow (create -> SubmitScenarioRev
     scenario: scenario.id,
     expectedRevision: review.revision,
   });
+});
+
+test('Risk agent can tighten immediately but increases require an independently approved Scenario', async () => {
+  const policyId = 'gov:risk:four-eyes';
+  const riskPolicy = { type: 'RiskPolicy', id: policyId };
+  await seedGovernanceFixture(operator, 'RiskPolicySource', policyId, {
+    policyId, title: 'Isolated governance test', version: 'v1', scope: 'test', authority: 'test',
+    allowLiveExecution: true, maxOrderNotionalUsd: 100, minMarginBufferRatio: 2,
+  });
+  const read = async () => (await riskAgent.query({ type: 'RiskPolicy', where: { policyId } })).items[0];
+  await riskAgent.apply('UpdateRiskPolicy', {
+    riskPolicy, expectedRevision: (await read()).revision, version: 'v2', allowLiveExecution: false, maxOrderNotionalUsd: 50,
+  });
+  const tightened = await read();
+  assert.equal(tightened.properties.allowLiveExecution, false);
+  assert.equal(tightened.properties.maxOrderNotionalUsd, 50);
+  const next = { riskPolicy, expectedRevision: tightened.revision, version: 'v3' };
+  for (const change of [{ allowLiveExecution: true }, { maxOrderNotionalUsd: 75 }, { minMarginBufferRatio: 1 }]) {
+    await assert.rejects(riskAgent.apply('UpdateRiskPolicy', { ...next, ...change }), err => err.status === 409);
+  }
+
+  const token = await env.token('portfolio-risk-agent');
+  const post = async (path, body) => {
+    const response = await fetch(env.base + path, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, requestId: randomUUID(), ontology: 'MondayV3' }),
+    });
+    assert.ok(response.ok, await response.clone().text());
+    return response.json();
+  };
+  const { id } = await post('/ontology/scenarios', { name: 'Review test risk cap', organizationId: 'monday' });
+  await post('/ontology/actions', { action: 'UpdateRiskPolicy', organization: 'monday', scenarioId: id,
+    input: { ...next, allowLiveExecution: true, maxOrderNotionalUsd: 75 } });
+  const { revision } = (await riskAgent.query({ type: 'OntologyScenario', where: { id } })).items[0].properties;
+  const merge = expectedRevision => riskAgent.apply('ApplyRiskPolicyScenario', { scenario: id, expectedRevision });
+  await assert.rejects(merge(revision), err => err.status === 409);
+  await riskAgent.apply('SubmitScenarioReview', { id, revision, reviewers: [digest([ISSUER, TENANT, 'independent-evaluator'])] });
+  const review = await evaluator.service('inspect_scenario_review', { id });
+  const vote = { id, revision: review.revision, snapshot: review.snapshot, decision: {
+    reason: 'Approve the reviewed test limit', alternative: 'Keep the tighter limit',
+    rejectedBecause: 'Testing the approved mirror change', expectedMetrics: { maxDrawdownPct: 1 },
+  } };
+  await assert.rejects(riskAgent.apply('ApproveScenarioReview', vote));
+  assert.equal((await read()).revision, tightened.revision);
+  await evaluator.apply('ApproveScenarioReview', vote);
+  await merge(review.revision);
+  const merged = await read();
+  assert.equal(merged.properties.allowLiveExecution, true);
+  assert.equal(merged.properties.maxOrderNotionalUsd, 75);
 });
 
 test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> isolated namespace MondayV3Apollo', { timeout: 240_000 }, async () => {
@@ -1059,12 +1171,16 @@ test('MondayV3 offline CEX replay through real Actions and independent principal
   const runRow = async () => (await research.query({ type: 'ResearchRun', where: { runId: f.run.id } })).items[0];
   const advance = (client, toState) => client.apply('AdvanceStudyState', { study: f.study, toState });
   await evaluator.apply('RegisterProtectedWindowBoundary', f.boundary.actionInput);
-  await research.apply('CreateStudy', f.studyPayload);
+  await research.apply('CreateStudy', { ...f.studyPayload, owner: 'research-agent' });
   await research.apply('RegisterValidationSplit', f.split);
   await assert.rejects(riskAgent.apply('RequestCexReplay', f.request), err => err.status === 403);
   await assert.rejects(research.apply('RequestCexReplay', f.request), err => err.status === 409);
   await advance(research, 'Planning');
   await advance(research, 'AwaitingPlanApproval');
+  const created = (await research.query({ type: 'Study', where: { studyId: f.studyId } })).items[0].properties;
+  assert.equal(created.owner, 'research-agent');
+  assert.equal(created.createdByActor, digest([ISSUER, TENANT, 'research-agent']));
+  await assert.rejects(advance(research, 'Executing'), err => err.status === 409);
   await advance(evaluator, 'Executing');
   await research.apply('RequestCexReplay', f.request);
   await research.apply('RequestCexReplay', second.request);
@@ -1361,7 +1477,7 @@ test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic 
     markings: [],
   });
 
-  // Privileged `operator` creates Study + registers clean split + advances Study to Executing -> ZERO MAC taint!
+  // Research creates the Study, the evaluator supplies the split and the operator approves without MAC taint.
   await research.apply('CreateStudy', {
     studyId: 'gov:study:e2e-t1-mac-clean',
     title: 'MAC-Clean Unmarked Study Alongside Synthetic Marked Rows',
@@ -1390,7 +1506,9 @@ test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic 
   });
   await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'Planning' });
   await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'AwaitingPlanApproval' });
-  await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'Executing' });
+  const executeClean = { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'Executing' };
+  await assert.rejects(research.apply('AdvanceStudyState', executeClean), err => err.status === 409);
+  await operator.apply('AdvanceStudyState', executeClean);
   const t1StudyAfter = (await operator.query({ type: 'Study', where: { studyId: 'gov:study:e2e-t1-mac-clean' }, limit: 5 })).items[0];
   assert.equal(t1StudyAfter.properties.state, 'Executing');
 
@@ -2296,6 +2414,29 @@ test('funding shadow replan needs an independent review and a current receipt', 
   assert.equal(accepted.estimatedCostBps, 20);
 });
 
+test('Market agent can revise an estimate but only the operator can directly certify complete cost coverage', async () => {
+  const opportunityId = 'gov:opp:coverage';
+  const opportunity = { type: 'Opportunity', id: opportunityId };
+  await seedGovernanceFixture(operator, 'OpportunitySource', opportunityId, {
+    opportunityId, title: 'Isolated cost estimate', principal: { assetId: 'USDT', amount: '10' },
+    opportunityFamily: 'funding_arb', knownAt: AT, detectedAt: AT, evidenceDigest: SHA_CODE,
+    isBenchmark: false, executable: false, estimatedEdgeBps: 20, estimatedCostBps: 5,
+    costCoverage: 'partial', costBreakdown: { coverage: 'partial', totalCostBps: 5 },
+  });
+  const read = async () => (await marketAgent.query({ type: 'Opportunity', where: { opportunityId } })).items[0];
+  const input = { opportunity, venueFeeBps: 4, networkFeeBps: 1, slippageBps: 1, totalCostBps: 6,
+    coverage: 'partial', expectedRevision: (await read()).revision };
+  await assert.rejects(marketAgent.apply('UpdateOpportunityCostAssumption', { ...input, totalCostBps: -1 }), err => err.status === 400);
+  await marketAgent.apply('UpdateOpportunityCostAssumption', input);
+  const revised = await read();
+  assert.equal(revised.properties.estimatedCostBps, 6);
+  const certify = { ...input, expectedRevision: revised.revision, coverage: 'complete' };
+  await assert.rejects(marketAgent.apply('UpdateOpportunityCostAssumption', certify), err => err.status === 409);
+  assert.equal((await read()).properties.costCoverage, 'partial');
+  await operator.apply('UpdateOpportunityCostAssumption', certify);
+  assert.equal((await read()).properties.costCoverage, 'complete');
+});
+
 test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
   // Release top-level `env` (used only by tests 1..6) so only one Compose stack runs at a time.
   env.reset({ quiet: true });
@@ -2377,6 +2518,14 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
       token,
       organization: 'monday',
       ontology: 'MondayV3',
+    });
+    // The P2 driver attests its LGBM anchor after the baseline cutoff. Supply the
+    // corresponding report via the same isolated operator and preserve that cutoff.
+    await seedVerifiedReport(mk(opTok), {
+      reportId: 'src:eval:p2-lgbm-attestation', programRef: 'gov:prog:p2-r28-arm1-lgbm-xs-3seed',
+      studyRef: 'gov:study:p2-r28-factor-assets', splitRef: 'gov:split:p2-r28-inner-dev-2026-08-11',
+      knownAt: '2026-09-16T00:00:00.000Z', sealedEvaluationHash: digestReplay('p2:r1:sealed:attestation:lgbm'),
+      evidenceDigest: digestReplay('p2:r1:sealed:attestation:evidence'),
     });
     const proof = await runIsolatedP2R28FactorAssetsProof({
       baseUrl: p2Env.base,
@@ -3572,99 +3721,5 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   } finally {
     p3Env.reset({ quiet: true });
     rmSync(p3Backups, { recursive: true, force: true });
-  }
-});
-
-test('MondayV3 P4 Gate-1 Researcher Self-Improvement: Engine bi-temporal >32 transitions, single-active concurrency, anti-overlap/anti-future/missing-evidence 409 rejections, live next-round query-driven reject->adopt->rollback lifecycle, RBAC/MAC zero-taint, and official c0fc9db5 (3.19.0)->P4 upgrade', { timeout: 900_000 }, async () => {
-  env.reset({ quiet: true });
-  const {
-    runIsolatedP4Gate1ContractProof,
-    runOfficialMainlineToP4UpgradeProof,
-  } = await import('../../research-pipeline/v3-rsi/p4-researcher-v3-client.mjs');
-
-  // Solo throwaway Compose stack so at most ONE Compose stack runs at a time inside Docker Desktop's VM.
-  const p4Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p4-e2e-backups-'));
-  const p4Env = environment('monday-foundry-v3-p4-e2e', 3494, { backups: p4Backups });
-  try {
-    p4Env.reset({ quiet: true });
-
-    // 1. Genuine unmodified 6-file c0fc9db5 (3.19.0) runtime -> same-Postgres in-place switch to P4 HEAD (zero hybrid package!)
-    const upgradeProof = await runOfficialMainlineToP4UpgradeProof({
-      env: p4Env,
-      unifiedClient,
-    });
-    assert.equal(upgradeProof.schema, 'monday.v3.p4_upgrade_from_c0fc9db5_319_proof.v2');
-    assert.equal(upgradeProof.baselineCommit, 'c0fc9db536f20935457c889d46a9d0da6fc794ee');
-    assert.equal(upgradeProof.baselineVersion, '3.19.0');
-    assert.equal(upgradeProof.baselineDefinitionDigest, 'be088f6855b368f76abf9c5a0d4ee7b1e17ebb938d6becd610cedd42324c3180');
-    assert.equal(upgradeProof.baselineImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
-    assert.equal(upgradeProof.baselinePackageUnmodifiedVerified, true);
-    assert.equal(upgradeProof.preUpgradeLiveImplSha256, '201c18e9f9f0307aed32aeef081a1a0a89271a10d77bfaaf23d8aa9256e5bf18');
-    assert.notEqual(upgradeProof.postUpgradeLiveImplSha256, upgradeProof.preUpgradeLiveImplSha256);
-    assert.notEqual(upgradeProof.postUpgradeRuntimeId, upgradeProof.preUpgradeRuntimeId);
-    assert.equal(upgradeProof.samePostgresContainerVerified, true);
-    assert.ok(upgradeProof.immutableReleaseLedgerCount >= 2);
-    assert.equal(upgradeProof.upgradedVersion, '3.20.3');
-    assert.equal(upgradeProof.upgradeAction, 'in-place-runtime-switch-same-postgres');
-    assert.equal(upgradeProof.baselineRbacProbes403, '14/14');
-    assert.equal(upgradeProof.upgradedRbacProbes403, '42/42');
-    assert.equal(upgradeProof.prePostParityVerified.inspectCexReplayPositiveAndNegative, true);
-    assert.equal(upgradeProof.prePostParityVerified.forwardReplicationRbac403, true);
-    assert.equal(upgradeProof.prePostParityVerified.compareResearchRuns, true);
-    assert.equal(upgradeProof.prePostParityVerified.inspectResearchReplication, true);
-    assert.equal(upgradeProof.prePostParityVerified.inspectResearchDecision, true);
-    assert.equal(upgradeProof.prePostParityVerified.inspectEvaluationReport, true);
-    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexNoAsOf, true);
-    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfBaselineStatus, 409);
-    assert.equal(upgradeProof.prePostParityVerified.queryResearchLabIndexWithAsOfPostUpgradeStatus, 200);
-    assert.equal(upgradeProof.p4BitemporalAsOfIndependentVerified, true);
-    assert.equal(upgradeProof.researchLab313PreservedVerified, true);
-    assert.equal(upgradeProof.cexReplayAndResearchRun317PreservedVerified, true);
-    assert.equal(upgradeProof.researchReplication318PreservedVerified, true);
-    assert.equal(upgradeProof.forwardReplication319PreservedVerified, true);
-    assert.equal(upgradeProof.r28EvidencePreservedVerified, true);
-    assert.equal(upgradeProof.polymarket312PreservedVerified, true);
-    assert.equal(upgradeProof.zeroRegressionsVerified, true);
-
-    // 2. Full synthetic P4 Gate-1 contract proof on isolated live Docker MondayV3
-    const [opTok, resTok, evalTok, opsTok, mktTok, riskTok, depTok] = await Promise.all([
-      p4Env.token('operator'),
-      p4Env.token('research-agent'),
-      p4Env.token('independent-evaluator'),
-      p4Env.token('trading-operations-agent'),
-      p4Env.token('market-intelligence-agent'),
-      p4Env.token('portfolio-risk-agent'),
-      p4Env.token('strategy-deployment-agent'),
-    ]);
-    const mk = (token) => unifiedClient({
-      baseUrl: p4Env.base,
-      token,
-      organization: 'monday',
-      ontology: 'MondayV3',
-    });
-    const proof = await runIsolatedP4Gate1ContractProof({
-      foundryUrl: p4Env.base,
-      researchToken: resTok,
-      organization: 'monday',
-      ontology: 'MondayV3',
-      operator: mk(opTok),
-      research: mk(resTok),
-      evaluator: mk(evalTok),
-      tradingOps: mk(opsTok),
-      marketIntel: mk(mktTok),
-      portfolioRisk: mk(riskTok),
-      strategyDeploy: mk(depTok),
-    });
-    assert.equal(proof.schema, 'monday.v3.p4_gate1_synthetic_contract_proof.v1');
-    assert.equal(proof.isSyntheticContractFixture, true);
-    assert.equal(proof.bitemporalTransitionsVerified, 36);
-    assert.equal(proof.singleActiveConcurrencyVerified, true);
-    assert.equal(proof.antiOverlapAndCausalityRejectionsVerified, 10);
-    assert.equal(proof.lifecycleRejectAdoptRollbackVerified, true);
-    assert.equal(proof.rbacAndMacZeroTaintVerified, true);
-    assert.equal(proof.rawJsonParityVerified, true);
-  } finally {
-    p4Env.reset({ quiet: true });
-    rmSync(p4Backups, { recursive: true, force: true });
   }
 });

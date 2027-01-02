@@ -5,6 +5,7 @@
 // 3. Submission Guards (re-evaluated under write lock)
 // 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
 import { replayGuards, replayEdits, replayInspection, compareResearchRuns, inspectResearchReplication } from './cex-replay.mjs';
+import { V3_ACTIONS } from './actions.mjs';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 
 const FN_VER = '2.0.0';
@@ -25,6 +26,19 @@ const objRef = (type) => ({
     id: { type: 'string', minLength: 1, maxLength: 200 },
   },
 });
+
+// Share the Action schema with its edit and guard. The guard receives only
+// directly bound arguments, with the same constraints and optionality.
+const actionParameters = name => V3_ACTIONS.find(action => action.apiName === name).parameters;
+function guardedParameters(name) {
+  const { parameters, submissionCriteria } = V3_ACTIONS.find(action => action.apiName === name);
+  const keys = Object.keys(submissionCriteria.find(c => c.function === 'Can' + name).arguments);
+  return {
+    ...parameters,
+    required: parameters.required.filter(k => keys.includes(k)),
+    properties: Object.fromEntries(keys.map(k => [k, parameters.properties[k]])),
+  };
+}
 
 const sqlRowsReturn = {
   type: 'object',
@@ -1569,19 +1583,26 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'CanUpdateRiskPolicy',
-    description: '校验待更新 RiskPolicy 属于治理命名空间且生效时间窗合法（validUntil > validFrom）',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['riskPolicy'],
-      properties: {
-        riskPolicy: objRef('RiskPolicy'),
-        validFrom: instant,
-        validUntil: instant,
-      },
-    },
+    description: '校验风险契约的命名空间、有效期和每项限制，直接变更仅允许维持或收紧风险边界',
+    parameters: guardedParameters('UpdateRiskPolicy'),
     returns: { type: 'boolean' },
     dependencies: { objectTypes: ['RiskPolicy'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanRecordOpportunityTriage',
+    description: '校验前向评估的引用时序、红队反证及每条机会腿的市场与合约状态',
+    parameters: guardedParameters('RecordOpportunityTriage'),
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['Opportunity', 'OpportunityLeg', 'Market', 'Instrument'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanUpdateOpportunityCostAssumption',
+    description: '校验治理机会键、非负成本和完整覆盖度确认权限',
+    parameters: guardedParameters('UpdateOpportunityCostAssumption'),
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['Opportunity'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -2351,31 +2372,7 @@ export const EDIT_FUNCTIONS = [
   {
     apiName: 'UpdateRiskPolicy',
     description: '在 Scenario 沙箱或治理层更新全范式硬风控契约镜像（严格不触碰运行中 Rust 热路径内存限额）',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['riskPolicy', 'expectedRevision', 'version'],
-      properties: {
-        riskPolicy: objRef('RiskPolicy'),
-        expectedRevision: { type: 'integer', minimum: 1 },
-        version: text,
-        maxOrderNotionalUsd: { type: 'number', exclusiveMinimum: 0 },
-        maxSlippageBps: { type: 'number', minimum: 0 },
-        maxAbsDeltaUsd: { type: 'number', minimum: 0 },
-        maxAbsGammaUsd: { type: 'number', minimum: 0 },
-        maxSingleLegUnhedgedMs: { type: 'number', minimum: 0 },
-        minMarginBufferRatio: { type: 'number', exclusiveMinimum: 0 },
-        maxInventorySkewRatio: { type: 'number', minimum: 0, maximum: 1 },
-        maxEventJumpLossUsd: { type: 'number', minimum: 0 },
-        allowCrossOracleBasis: { type: 'boolean' },
-        maxPromotionsPerWindow: { type: 'integer', minimum: 1 },
-        promotionWindowDays: { type: 'integer', minimum: 1 },
-        dailyKillSwitchPct: { type: 'number', minimum: 0 },
-        allowLiveExecution: { type: 'boolean' },
-        validFrom: instant,
-        validUntil: instant,
-      },
-    },
+    parameters: actionParameters('UpdateRiskPolicy'),
     returns: objRef('RiskPolicy'),
     edits: true,
     dependencies: { objectTypes: ['RiskPolicy'] },
@@ -2552,20 +2549,7 @@ export const EDIT_FUNCTIONS = [
   {
     apiName: 'UpdateOpportunityCostAssumption',
     description: '在 Scenario 沙箱内更新交易机会的摩擦成本拆解与覆盖度以做反事实对比',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['opportunity', 'expectedRevision', 'venueFeeBps', 'networkFeeBps', 'slippageBps', 'totalCostBps', 'coverage'],
-      properties: {
-        opportunity: objRef('Opportunity'),
-        expectedRevision: { type: 'integer', minimum: 1 },
-        venueFeeBps: { type: 'number', minimum: 0 },
-        networkFeeBps: { type: 'number', minimum: 0 },
-        slippageBps: { type: 'number', minimum: 0 },
-        totalCostBps: { type: 'number' },
-        coverage: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
-      },
-    },
+    parameters: actionParameters('UpdateOpportunityCostAssumption'),
     returns: objRef('Opportunity'),
     edits: true,
     dependencies: { objectTypes: ['Opportunity'] },
@@ -2573,48 +2557,10 @@ export const EDIT_FUNCTIONS = [
   {
     apiName: 'RecordOpportunityTriage',
     description: '更新候选交易机会的风险分诊状态与拒绝原因（强制维持 executable=false）',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['opportunity', 'riskState', 'rejectionReason'],
-      properties: {
-        opportunity: objRef('Opportunity'),
-        riskState: { type: 'string', enum: ['bounded', 'partial_cost_unverified', 'rule_basis_exposed', 'rejected'] },
-        rejectionReason: {
-          type: 'string',
-          enum: ['none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch'],
-        },
-        triageNotes: { type: 'string', minLength: 1, maxLength: 990 },
-        estimatedEdgeBps: { type: 'number' },
-        totalCostBps: { type: 'number', minimum: 0 },
-        forecastAssessment: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['domainArchetype', 'modelId', 'marketAnchorProb', 'posteriorProb', 'windowRegime', 'invalidationShockVeto', 'recommendedExecutionTier', 'assessedAt'],
-          properties: {
-            domainArchetype: { type: 'string', enum: ['sports_inplay', 'weather_ensemble', 'hierarchical_tally', 'catalyst_actor', 'pre_event_parity'] },
-            modelId: { type: 'string', minLength: 1, maxLength: 160 },
-            modelArtifactDigest: sha256,
-            marketAnchorProb: { type: 'number', minimum: 0, maximum: 1 },
-            posteriorProb: { type: 'number', minimum: 0, maximum: 1 },
-            uncertaintyProb: { type: 'number', minimum: 0, maximum: 1 },
-            posteriorShiftBps: { type: 'number' },
-            windowRegime: { type: 'string', enum: ['quiescent_safe', 'live_latency_exposed', 'frozen'] },
-            invalidationShockVeto: { type: 'boolean' },
-            recommendedExecutionTier: { type: 'string', enum: ['no_trade', 'maker_zero_fee_bid', 'taker_shock_snipe', 'blocked_by_gate'] },
-            cancelBeforeLiveResume: { type: 'boolean' },
-            causalSummary: { type: 'string', maxLength: 1000 },
-            pitForwardOnly: { type: 'boolean' },
-            sourceCitationsJson: { type: 'string', minLength: 2, maxLength: 16384 },
-            riskCritiqueJson: { type: 'string', minLength: 2, maxLength: 8192 },
-            assessedAt: instant,
-          },
-        },
-      },
-    },
+    parameters: actionParameters('RecordOpportunityTriage'),
     returns: objRef('Opportunity'),
     edits: true,
-    dependencies: { objectTypes: ['Opportunity'] },
+    dependencies: { objectTypes: ['Opportunity', 'OpportunityLeg', 'Market', 'Instrument'] },
   },
   {
     apiName: 'RecordVenueApiNoticeTriage',

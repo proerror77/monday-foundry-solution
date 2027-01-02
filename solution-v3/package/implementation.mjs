@@ -5494,6 +5494,45 @@ function isValidPublicHttpsUrlGuard(raw) {
   }
 }
 
+// Used both at submission and inside the edit callback on the write graph.
+const assertForwardTriage = async (objects, opportunity, riskState, assessment) => {
+  if (assessment?.pitForwardOnly === undefined && assessment?.sourceCitationsJson === undefined
+      && assessment?.riskCritiqueJson === undefined) return;
+  if (assessment.pitForwardOnly !== true) {
+    throw new Error('Fail-closed: PIT social intelligence requires pitForwardOnly=true (historical backfill is forbidden)');
+  }
+  if (!isValidStrictIsoUtcGuard(assessment.assessedAt)) throw new Error('Invalid PIT assessedAt');
+  const citations = JSON.parse(assessment.sourceCitationsJson);
+  if (!Array.isArray(citations) || !citations.length) throw new Error('Expected a non-empty sourceCitationsJson array');
+  for (const citation of citations) {
+    const observed = citation?.observedAtUtc ?? citation?.knownAt;
+    if (typeof citation?.sourceId !== 'string' || !citation.sourceId.trim()
+        || typeof citation.platform !== 'string' || !citation.platform.trim()
+        || !isValidPublicHttpsUrlGuard(citation.url)
+        || !isValidStrictIsoUtcGuard(observed) || Date.parse(observed) > Date.parse(assessment.assessedAt)) {
+      throw new Error('Invalid PIT source citation or observation after assessment');
+    }
+  }
+  const critique = JSON.parse(assessment.riskCritiqueJson);
+  if (typeof critique?.counterThesis !== 'string' || !critique.counterThesis.trim()
+      || !Array.isArray(critique.earlyFalsificationSignals) || !critique.earlyFalsificationSignals.length
+      || !critique.earlyFalsificationSignals.every(signal => typeof signal === 'string' && signal.trim())
+      || typeof critique.vetoTriggered !== 'boolean') {
+    throw new Error('Invalid PIT riskCritiqueJson');
+  }
+  if (critique.vetoTriggered && riskState === 'bounded') {
+    throw new Error('Fail-closed: red-team riskCritique vetoTriggered=true blocks riskState=bounded');
+  }
+  const legs = await objects.follow(opportunity, 'legs');
+  if (!legs.length) throw new Error('PIT assessment requires linked opportunity legs');
+  for (const leg of legs) {
+    const market = await objects.read({ type: 'Market', id: leg.properties.marketRef });
+    if (['delisted', 'halted'].includes(market.properties.status)) throw new Error('PIT market is delisted or halted');
+    const instrument = await objects.read({ type: 'Instrument', id: market.properties.instrumentRef });
+    if (['settled', 'delisted'].includes(instrument.properties.status)) throw new Error('PIT instrument is settled or delisted');
+  }
+};
+
 function httpsOriginOfGuard(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl).trim());
@@ -7343,65 +7382,64 @@ function createGuards({ machineryTransitions = {} } = {}) {
         reportDoc = allEvals.find((e) => e.properties?.conclusion === 'meets_objectives') ?? null;
       }
 
-      if (reportDoc) {
-        const rp = reportDoc.properties ?? {};
-        const metrics = rp.metrics ?? {};
-        if (!verifyEvaluationCostIdentityGuard(metrics, rp.costBreakdown)) {
+      if (!reportDoc) return false;
+      const rp = reportDoc.properties ?? {};
+      const metrics = rp.metrics ?? {};
+      if (!verifyEvaluationCostIdentityGuard(metrics, rp.costBreakdown)) {
+        return false;
+      }
+      let lineageTrialCount = 1;
+      if (rp.studyRef) {
+        const [allStudies, allSplits, allStudyEvals] = await Promise.all([
+          queryAllGuard(objects, { type: 'Study' }),
+          queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+          queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
+        ]);
+        const studySnaps = new Map();
+        const addSnap = (sid, raw) => {
+          const s = typeof raw === 'string' ? raw.trim() : '';
+          if (!sid || !s) return;
+          let set = studySnaps.get(sid);
+          if (!set) { set = new Set(); studySnaps.set(sid, set); }
+          set.add(s);
+        };
+        for (const st of allStudies) {
+          const sid = st.ref?.id ?? st.properties?.studyId;
+          for (const snap of st.properties?.inputSnapshotResourceIds ?? []) addSnap(sid, snap);
+        }
+        for (const spl of allSplits) {
+          addSnap(spl.properties?.studyRef, spl.properties?.inputSnapshotResourceId);
+          addSnap(spl.properties?.studyRef, spl.properties?.evidenceDigest);
+        }
+        const targetSnaps = studySnaps.get(rp.studyRef) ?? new Set();
+        const lineageStudySet = new Set([rp.studyRef]);
+        if (targetSnaps.size > 0) {
+          for (const [sid, snaps] of studySnaps.entries()) {
+            if ([...snaps].some((s) => targetSnaps.has(s))) lineageStudySet.add(sid);
+          }
+        }
+        const matchedEvals = allStudyEvals.filter((ev) => lineageStudySet.has(ev.properties?.studyRef));
+        lineageTrialCount = Math.max(1, matchedEvals.length);
+      }
+      const reportedTrials = Number.isInteger(metrics.effectiveTrialCount) && metrics.effectiveTrialCount >= 1
+        ? metrics.effectiveTrialCount
+        : 1;
+      const effectiveTrials = Math.max(reportedTrials, lineageTrialCount);
+      const canonicalLuckBar = computeLuckBarTStatGuard(effectiveTrials);
+      if (typeof metrics.luckBarThreshold === 'number') {
+        if (!Number.isFinite(metrics.luckBarThreshold) || metrics.luckBarThreshold + 1e-6 < canonicalLuckBar) {
           return false;
         }
-        let lineageTrialCount = 1;
-        if (rp.studyRef) {
-          const [allStudies, allSplits, allStudyEvals] = await Promise.all([
-            queryAllGuard(objects, { type: 'Study' }),
-            queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
-            queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
-          ]);
-          const studySnaps = new Map();
-          const addSnap = (sid, raw) => {
-            const s = typeof raw === 'string' ? raw.trim() : '';
-            if (!sid || !s) return;
-            let set = studySnaps.get(sid);
-            if (!set) { set = new Set(); studySnaps.set(sid, set); }
-            set.add(s);
-          };
-          for (const st of allStudies) {
-            const sid = st.ref?.id ?? st.properties?.studyId;
-            for (const snap of st.properties?.inputSnapshotResourceIds ?? []) addSnap(sid, snap);
-          }
-          for (const spl of allSplits) {
-            addSnap(spl.properties?.studyRef, spl.properties?.inputSnapshotResourceId);
-            addSnap(spl.properties?.studyRef, spl.properties?.evidenceDigest);
-          }
-          const targetSnaps = studySnaps.get(rp.studyRef) ?? new Set();
-          const lineageStudySet = new Set([rp.studyRef]);
-          if (targetSnaps.size > 0) {
-            for (const [sid, snaps] of studySnaps.entries()) {
-              if ([...snaps].some((s) => targetSnaps.has(s))) lineageStudySet.add(sid);
-            }
-          }
-          const matchedEvals = allStudyEvals.filter((ev) => lineageStudySet.has(ev.properties?.studyRef));
-          lineageTrialCount = Math.max(1, matchedEvals.length);
+      }
+      if (typeof metrics.tStat === 'number') {
+        const requiredFloor = Math.max(MIN_MULTIPLE_TESTING_TSTAT_GUARD, canonicalLuckBar, metrics.luckBarThreshold ?? 0);
+        if (!Number.isFinite(metrics.tStat) || metrics.tStat <= requiredFloor) {
+          return false;
         }
-        const reportedTrials = Number.isInteger(metrics.effectiveTrialCount) && metrics.effectiveTrialCount >= 1
-          ? metrics.effectiveTrialCount
-          : 1;
-        const effectiveTrials = Math.max(reportedTrials, lineageTrialCount);
-        const canonicalLuckBar = computeLuckBarTStatGuard(effectiveTrials);
-        if (typeof metrics.luckBarThreshold === 'number') {
-          if (!Number.isFinite(metrics.luckBarThreshold) || metrics.luckBarThreshold + 1e-6 < canonicalLuckBar) {
-            return false;
-          }
-        }
-        if (typeof metrics.tStat === 'number') {
-          const requiredFloor = Math.max(MIN_MULTIPLE_TESTING_TSTAT_GUARD, canonicalLuckBar, metrics.luckBarThreshold ?? 0);
-          if (!Number.isFinite(metrics.tStat) || metrics.tStat <= requiredFloor) {
-            return false;
-          }
-        }
-        if (typeof metrics.deflatedSharpe === 'number') {
-          if (!Number.isFinite(metrics.deflatedSharpe) || metrics.deflatedSharpe <= 0) {
-            return false;
-          }
+      }
+      if (typeof metrics.deflatedSharpe === 'number') {
+        if (!Number.isFinite(metrics.deflatedSharpe) || metrics.deflatedSharpe <= 0) {
+          return false;
         }
       }
 
@@ -7411,7 +7449,6 @@ function createGuards({ machineryTransitions = {} } = {}) {
         if (baselineRefId === program.id) return false;
         const baselineDoc = await tryReadGuard(objects, { type: 'PlaybookProgram', id: baselineRefId });
         if (!baselineDoc) return false;
-        if (!reportDoc) return false;
         const m = reportDoc.properties?.metrics ?? {};
         if (typeof m.pairedExcessTStatVsBaseline !== 'number'
           || !Number.isFinite(m.pairedExcessTStatVsBaseline)
@@ -7529,18 +7566,63 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanUpdateRiskPolicy({ riskPolicy, validFrom, validUntil }, { objects }) {
+    async CanUpdateRiskPolicy({ riskPolicy, validFrom, validUntil, allowLiveExecution, allowCrossOracleBasis, ...limits },
+      { objects, scenarioEvaluation }) {
       if (!riskPolicy?.id || SOURCE_MIRROR_KEY_RE.test(riskPolicy.id)) return false;
-      const doc = await tryReadGuard(objects, riskPolicy);
-      if (!doc) return false;
-      const effFrom = validFrom ?? doc.properties?.validFrom;
-      const effUntil = validUntil ?? doc.properties?.validUntil;
-      if (effFrom && effUntil) {
-        const fromMs = Date.parse(effFrom);
-        const untilMs = Date.parse(effUntil);
-        if (!Number.isFinite(fromMs) || !Number.isFinite(untilMs) || untilMs <= fromMs) return false;
+      const current = (await tryReadGuard(objects, riskPolicy))?.properties;
+      if (!current) return false;
+      const from = validFrom ?? current.validFrom;
+      const until = validUntil ?? current.validUntil;
+      if ((from !== undefined && !isValidStrictIsoUtcGuard(from)) || (until !== undefined && !isValidStrictIsoUtcGuard(until))
+          || (from && until && Date.parse(until) <= Date.parse(from))) return false;
+
+      // Persisted staging and merge replay both use the Scenario view. The merge
+      // action independently checks approval of this exact revision under lock.
+      if (scenarioEvaluation || objects.model?.scenario) return true;
+      if (allowLiveExecution === true && current.allowLiveExecution !== true) return false;
+      if (allowCrossOracleBasis === true && current.allowCrossOracleBasis !== true) return false;
+      if (allowLiveExecution ?? current.allowLiveExecution) {
+        if (validUntil && current.validUntil && !(Date.parse(validUntil) <= Date.parse(current.validUntil))) return false;
+        if (validFrom && current.validFrom && !(Date.parse(validFrom) >= Date.parse(current.validFrom))) return false;
+      }
+      for (const [field, value] of Object.entries(limits)) {
+        if (value === undefined) continue;
+        const prior = current[field];
+        if (!Number.isFinite(value) || !Number.isFinite(prior)) return false;
+        // A shorter promotion window lets old promotions roll off earlier.
+        if (field === 'minMarginBufferRatio' || field === 'promotionWindowDays') {
+          if (value < prior) return false;
+        } else if (value > prior) return false;
       }
       return true;
+    },
+
+    async CanRecordOpportunityTriage({ opportunity, riskState, forecastAssessment }, { objects }) {
+      if (!opportunity?.id || !(await tryReadGuard(objects, opportunity))) return false;
+      try {
+        await assertForwardTriage(objects, opportunity, riskState, forecastAssessment);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async CanUpdateOpportunityCostAssumption({ opportunity, totalCostBps, coverage }, { objects, principal, scenarioEvaluation }) {
+      if (!opportunity?.id || SOURCE_MIRROR_KEY_RE.test(opportunity.id)
+          || !Number.isFinite(totalCostBps) || totalCostBps < 0) return false;
+      const current = (await tryReadGuard(objects, opportunity))?.properties;
+      if (!current) return false;
+      if (coverage !== 'complete' || (current.costCoverage === 'complete'
+          && (current.costBreakdown?.coverage ?? 'complete') === 'complete')) return true;
+      if (scenarioEvaluation || objects.model?.scenario) return true;
+      // Foundry supplies verified grants and an opaque actor digest, not a role label.
+      const ontology = objects.model?.document?.id;
+      if (objects.access) {
+        const owner = principal?.owner;
+        if (owner?.startsWith('org:') && objects.access.organizationRole?.(owner.slice(4)) !== 'admin') return false;
+        return Boolean(ontology && objects.access.allows?.({ ontology, permission: 'edit_definition', resource: ontology }));
+      }
+      return (principal?.role ?? principal?.subject ?? principal?.actorOwner ?? principal?.owner) === 'operator';
     },
 
     async CanCreateTradingMandate({ mandateId, environment, initialState, targetMarketRefs = [], marginAccountRefs = [] }, { objects }) {
@@ -7714,6 +7796,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       const approver = principal?.actorOwner ?? principal?.owner;
       const owner = sp.owner;
       if (!approver || approver.startsWith('org:')) return false;
+      if (approver === sp.createdByActor || sp.createdByActor?.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
       if (sp.cexReplayStatus && (!sp.cexReplayRequestedBy || sp.cexReplayRequestedBy === approver)) return false;
       // Structured lab studies (with studySlug, branchRole, or budgetCapJson) must declare falsifiableHypothesis + acceptanceCriteria before compute
@@ -22134,11 +22217,13 @@ function createEdits({ domainRelations }) {
       }
       const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
+      const createdByActor = cexReplayActor(context.principal);
       return context.edit(studyRef, async (graph) => {
         await graph.create(studyRef, {
           studyId,
           title,
           owner,
+          ...(createdByActor ? { createdByActor } : {}),
           ...(parentStudyRef ? { parentStudyRef } : {}),
           ...(studySlug ? { studySlug } : {}),
           ...(stageKey ? { stageKey } : {}),
@@ -22955,65 +23040,12 @@ function createEdits({ domainRelations }) {
         }
         if (Number.isFinite(totalCostBps) && totalCostBps >= 0) {
           patch.estimatedCostBps = totalCostBps;
-          patch.costCoverage = 'complete';
-          nextCostBreakdown = {
-            ...nextCostBreakdown,
-            totalCostBps,
-            coverage: 'complete',
-          };
+          // A revised estimate alone cannot establish complete cost coverage.
+          nextCostBreakdown = { ...nextCostBreakdown, totalCostBps };
           costBreakdownDirty = true;
         }
         if (forecastAssessment && typeof forecastAssessment === 'object') {
-          const hasPitIntel = forecastAssessment.pitForwardOnly !== undefined
-            || forecastAssessment.sourceCitationsJson !== undefined
-            || forecastAssessment.riskCritiqueJson !== undefined;
-          if (hasPitIntel) {
-            if (forecastAssessment.pitForwardOnly !== true) {
-              throw new Error('Fail-closed: PIT social intelligence requires pitForwardOnly=true (historical backfill is forbidden)');
-            }
-            if (forecastAssessment.sourceCitationsJson !== undefined) {
-              let parsedCitations;
-              try {
-                parsedCitations = JSON.parse(forecastAssessment.sourceCitationsJson);
-              } catch {
-                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be valid JSON');
-              }
-              if (!Array.isArray(parsedCitations) || parsedCitations.length === 0) {
-                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be a non-empty citation array');
-              }
-              for (const cit of parsedCitations) {
-                if (!cit || typeof cit !== 'object' || Array.isArray(cit)) {
-                  throw new Error('Fail-closed: each source citation must be a plain object');
-                }
-                if (typeof cit.sourceId !== 'string' || !cit.sourceId.trim()
-                  || typeof cit.platform !== 'string' || !cit.platform.trim()
-                  || typeof cit.url !== 'string' || !/^https:\/\//i.test(cit.url.trim())) {
-                  throw new Error('Fail-closed: each source citation requires non-empty sourceId, platform, and https:// url');
-                }
-                const obsIso = cit.observedAtUtc ?? cit.knownAt;
-                if (typeof obsIso !== 'string' || !STRICT_ISO_UTC_RE_EDIT.test(obsIso.trim()) || !Number.isFinite(Date.parse(obsIso.trim()))) {
-                  throw new Error('Fail-closed: each source citation requires valid ISO-8601 UTC observedAtUtc');
-                }
-              }
-            }
-            if (forecastAssessment.riskCritiqueJson !== undefined) {
-              let parsedCritique;
-              try {
-                parsedCritique = JSON.parse(forecastAssessment.riskCritiqueJson);
-              } catch {
-                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson must be valid JSON');
-              }
-              if (!parsedCritique || typeof parsedCritique !== 'object' || Array.isArray(parsedCritique)
-                || typeof parsedCritique.counterThesis !== 'string' || !parsedCritique.counterThesis.trim()
-                || !Array.isArray(parsedCritique.earlyFalsificationSignals) || parsedCritique.earlyFalsificationSignals.length === 0
-                || typeof parsedCritique.vetoTriggered !== 'boolean') {
-                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson requires counterThesis, non-empty earlyFalsificationSignals, and boolean vetoTriggered');
-              }
-              if (parsedCritique.vetoTriggered === true && riskState === 'bounded') {
-                throw new Error('Fail-closed: red-team riskCritique vetoTriggered=true blocks riskState=bounded');
-              }
-            }
-          }
+          await assertForwardTriage(graph, opportunity, riskState, forecastAssessment);
           patch.forecastAssessment = forecastAssessment;
           if (current.properties?.paradigm === 'prediction_parity') {
             if (forecastAssessment.recommendedExecutionTier === 'taker_shock_snipe') {
@@ -23322,7 +23354,8 @@ function createEdits({ domainRelations }) {
       return context.edit(mandate, async (graph) => {
         const cur = await graph.read(mandate);
         const cp = cur.properties ?? {};
-        const patch = {};
+        const requestedBy = cexReplayActor(context.principal);
+        const patch = requestedBy ? { requestedBy } : {};
         if (environment !== undefined) patch.environment = environment;
         if (riskPolicy !== undefined) {
           await graph.read(riskPolicy);

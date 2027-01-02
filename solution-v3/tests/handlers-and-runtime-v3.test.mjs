@@ -14616,3 +14616,118 @@ test('P4 upgrade baseline extractor auto-fetches pinned baseline inside a depth=
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('All editable risk fields reach the guard. Only a Scenario can expand risk', async () => {
+  const riskPolicy = { type: 'RiskPolicy', id: 'gov:risk:guard' };
+  const caps = ['maxOrderNotionalUsd', 'maxSlippageBps', 'maxAbsDeltaUsd', 'maxAbsGammaUsd',
+    'maxSingleLegUnhedgedMs', 'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'dailyKillSwitchPct',
+    'maxPromotionsPerWindow'];
+  const floors = ['minMarginBufferRatio', 'promotionWindowDays'];
+  const prior = {
+    ...Object.fromEntries([...caps, ...floors].map(k => [k, k === 'maxInventorySkewRatio' ? 0.5 : 10])),
+    validFrom: '2026-01-01T00:00:00Z', validUntil: '2027-02-01T00:00:00Z', allowLiveExecution: true,
+  };
+  const action = model.action('UpdateRiskPolicy');
+  const criterion = action.submissionCriteria.find(c => c.function === 'CanUpdateRiskPolicy');
+  const fields = Object.keys(action.parameters.properties).filter(k => !['expectedRevision', 'version'].includes(k));
+  for (const k of fields) {
+    assert.deepEqual(criterion.arguments[k], { parameter: k });
+    assert.deepEqual(model.functions.get(criterion.function).parameters.properties[k], action.parameters.properties[k]);
+  }
+  const g = mockGraph({ 'RiskPolicy:gov:risk:guard': prior });
+  const check = (patch, ctx = {}) => guards.CanUpdateRiskPolicy({ riskPolicy, ...patch }, { ...g.context('portfolio-risk-agent'), ...ctx });
+  for (const k of [...caps, ...floors]) {
+    const delta = (floors.includes(k) ? -1 : 1) * (k === 'maxInventorySkewRatio' ? 0.1 : 1);
+    assert.equal(await check({ [k]: prior[k] + delta }), false, k);
+    assert.equal(await check({ [k]: prior[k] - delta }), true, k);
+  }
+  assert.equal(await check({ allowCrossOracleBasis: true }), false);
+  assert.equal(await check({ validUntil: '2027-03-01T00:00:00Z' }), false);
+  assert.equal(await check({ validFrom: '2025-01-01T00:00:00Z' }), false);
+  assert.equal(await check({ validUntil: '2027-01-01T00:00:00Z', allowLiveExecution: false, maxSlippageBps: 0 }), true);
+  assert.equal(await check({ maxSlippageBps: 20, allowLiveExecution: false }), false);
+  assert.equal(await check({ validUntil: prior.validFrom }, { scenarioEvaluation: {} }), false);
+  for (const value of [undefined, false]) {
+    g.records.get('RiskPolicy:gov:risk:guard').allowLiveExecution = value;
+    assert.equal(await check({ allowLiveExecution: true }), false);
+    assert.equal(await check({ allowLiveExecution: true }, { scenarioEvaluation: {} }), true);
+    assert.equal(await check({ allowLiveExecution: true }, { objects: { ...g.objects, model: { scenario: 'risk-review' } } }), true);
+  }
+});
+
+test('Study plan approval separates the authenticated creator from the free-text owner', async () => {
+  const datasetFamily = 'monday.study_actor_test.v1';
+  const g = mockGraph(Object.fromEntries([makeBoundaryEntry(datasetFamily)]));
+  const creator = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_A } };
+  const other = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_B } };
+  const study = await edits.CreateStudy({ studyId: 'gov:study:actors', title: 'Actor separation', owner: 'research-agent',
+    paradigm: 'trend_alpha', hypothesisAxis: 'representation', researchAllocationMode: 'manual', datasetFamily }, creator);
+  const sp = (await g.objects.read(study)).properties;
+  assert.equal(sp.createdByActor, SHA_A);
+  sp.state = 'AwaitingPlanApproval';
+  for (const toState of ['Executing', 'RunningOnCloud']) {
+    assert.equal(await guards.StudyTransitionIsValid({ study, toState }, creator), false);
+    assert.equal(await guards.StudyTransitionIsValid({ study, toState }, other), true);
+  }
+  sp.createdByActor = 'org:monday';
+  assert.equal(await guards.StudyTransitionIsValid({ study, toState: 'Executing' }, other), false);
+});
+
+test('The last mandate editor cannot approve the edited configuration', async () => {
+  const mandate = { type: 'TradingMandate', id: 'gov:m:edited' };
+  const g = mockGraph({
+    'TradingMandate:gov:m:edited': { state: 'Draft', requestedBy: SHA_A, environment: 'shadow',
+      programRef: 'gov:p:ok', riskPolicyRef: 'gov:r:ok', configDigest: SHA_A },
+    'PlaybookProgram:gov:p:ok': { upstreamHealth: 'healthy' },
+    'RiskPolicy:gov:r:ok': { allowLiveExecution: false },
+  });
+  const editor = { ...g.context(), principal: { owner: 'org:monday', actorOwner: SHA_B } };
+  assert.ok(await guards.CanUpdateTradingMandateConfig({ mandate }, editor));
+  await edits.UpdateTradingMandateConfig({ mandate, expectedRevision: 1, configDigest: SHA_B }, editor);
+  const mp = (await g.objects.read(mandate)).properties;
+  assert.equal(mp.requestedBy, SHA_B);
+  mp.state = 'AwaitingApproval';
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate }, editor), false);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate }, g.context(SHA_A)), true);
+});
+
+test('Even a baseline anchor requires a verified report to meet objectives', async () => {
+  const program = { type: 'PlaybookProgram', id: 'gov:anchor' };
+  const g = mockGraph({ 'PlaybookProgram:gov:anchor': { isBaselineAnchor: true } });
+  const input = { program, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_A };
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation(input, g.context()), false);
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({ ...input, conclusion: 'inconclusive' }, g.context()), true);
+});
+
+test('Cost assumptions reject negative costs, source keys and unilateral coverage upgrades', async () => {
+  const opportunity = { type: 'Opportunity', id: 'gov:opp:1' };
+  const action = model.action('UpdateOpportunityCostAssumption');
+  assert.equal(action.parameters.properties.totalCostBps.minimum, 0);
+  assert.equal(action.submissionCriteria[0].function, 'CanUpdateOpportunityCostAssumption');
+  const g = mockGraph({ 'Opportunity:gov:opp:1': { costCoverage: 'partial' }, 'Opportunity:src:opp': { costCoverage: 'partial' } });
+  const ctx = g.context('market-intelligence-agent');
+  const check = (patch, context = ctx) => guards.CanUpdateOpportunityCostAssumption(
+    { opportunity, totalCostBps: 0, coverage: 'partial', ...patch }, context);
+  assert.equal(await check({}), true);
+  assert.equal(await check({ totalCostBps: -1 }), false);
+  assert.equal(await check({ opportunity: { ...opportunity, id: 'src:opp' } }), false);
+  assert.equal(await check({ opportunity: { ...opportunity, id: 'absent' } }), false);
+  for (const coverage of ['partial', 'unknown']) {
+    g.records.get('Opportunity:gov:opp:1').costCoverage = coverage;
+    assert.equal(await check({ coverage: 'complete' }), false);
+    assert.equal(await check({ coverage: 'complete' }, g.context('operator')), true);
+    assert.equal(await check({ coverage: 'complete' }, { ...ctx, scenarioEvaluation: {} }), true);
+    assert.equal(await check({ coverage: 'complete' }, { ...ctx, principal: { actorOwner: SHA_A, owner: 'org:monday' } }), false);
+  }
+  await edits.RecordOpportunityTriage({ opportunity, totalCostBps: 3, riskState: 'rejected', rejectionReason: 'stale_quote' }, ctx);
+  const after = (await g.objects.read(opportunity)).properties;
+  assert.equal(after.costCoverage, 'unknown');
+  assert.notEqual(after.costBreakdown.coverage, 'complete');
+  g.records.set('Opportunity:gov:opp:1', { costCoverage: 'complete', costBreakdown: { coverage: 'partial' } });
+  assert.equal(await check({ coverage: 'complete' }), false);
+  assert.equal(await check({ coverage: 'complete' }, {
+    principal: { actorOwner: SHA_A, owner: 'org:monday' },
+    objects: { ...g.objects, model: { document: { id: 'MondayV3' } },
+      access: { allows: () => true, organizationRole: () => 'editor' } },
+  }), false);
+});

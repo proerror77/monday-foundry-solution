@@ -4,7 +4,7 @@
 import { precommitForward, verifyForward } from './forward-replication.mjs';
 import { freezeReplication, attestReplication, replicationMode } from './replication.mjs';
 import { CEX_REPLAY_FAMILIES, cexReplayActor } from './cex-replay.mjs';
-import { replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
+import { assertForwardTriage, replaySplitForRequest, researchRunRef, trialBudget, trialMeasures, trialParameters, trialPlanDigest } from './guards.mjs';
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
@@ -425,11 +425,13 @@ export function createEdits({ domainRelations }) {
       }
       const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
+      const createdByActor = cexReplayActor(context.principal);
       return context.edit(studyRef, async (graph) => {
         await graph.create(studyRef, {
           studyId,
           title,
           owner,
+          ...(createdByActor ? { createdByActor } : {}),
           ...(parentStudyRef ? { parentStudyRef } : {}),
           ...(studySlug ? { studySlug } : {}),
           ...(stageKey ? { stageKey } : {}),
@@ -1246,65 +1248,12 @@ export function createEdits({ domainRelations }) {
         }
         if (Number.isFinite(totalCostBps) && totalCostBps >= 0) {
           patch.estimatedCostBps = totalCostBps;
-          patch.costCoverage = 'complete';
-          nextCostBreakdown = {
-            ...nextCostBreakdown,
-            totalCostBps,
-            coverage: 'complete',
-          };
+          // A revised estimate alone cannot establish complete cost coverage.
+          nextCostBreakdown = { ...nextCostBreakdown, totalCostBps };
           costBreakdownDirty = true;
         }
         if (forecastAssessment && typeof forecastAssessment === 'object') {
-          const hasPitIntel = forecastAssessment.pitForwardOnly !== undefined
-            || forecastAssessment.sourceCitationsJson !== undefined
-            || forecastAssessment.riskCritiqueJson !== undefined;
-          if (hasPitIntel) {
-            if (forecastAssessment.pitForwardOnly !== true) {
-              throw new Error('Fail-closed: PIT social intelligence requires pitForwardOnly=true (historical backfill is forbidden)');
-            }
-            if (forecastAssessment.sourceCitationsJson !== undefined) {
-              let parsedCitations;
-              try {
-                parsedCitations = JSON.parse(forecastAssessment.sourceCitationsJson);
-              } catch {
-                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be valid JSON');
-              }
-              if (!Array.isArray(parsedCitations) || parsedCitations.length === 0) {
-                throw new Error('Fail-closed: forecastAssessment.sourceCitationsJson must be a non-empty citation array');
-              }
-              for (const cit of parsedCitations) {
-                if (!cit || typeof cit !== 'object' || Array.isArray(cit)) {
-                  throw new Error('Fail-closed: each source citation must be a plain object');
-                }
-                if (typeof cit.sourceId !== 'string' || !cit.sourceId.trim()
-                  || typeof cit.platform !== 'string' || !cit.platform.trim()
-                  || typeof cit.url !== 'string' || !/^https:\/\//i.test(cit.url.trim())) {
-                  throw new Error('Fail-closed: each source citation requires non-empty sourceId, platform, and https:// url');
-                }
-                const obsIso = cit.observedAtUtc ?? cit.knownAt;
-                if (typeof obsIso !== 'string' || !STRICT_ISO_UTC_RE_EDIT.test(obsIso.trim()) || !Number.isFinite(Date.parse(obsIso.trim()))) {
-                  throw new Error('Fail-closed: each source citation requires valid ISO-8601 UTC observedAtUtc');
-                }
-              }
-            }
-            if (forecastAssessment.riskCritiqueJson !== undefined) {
-              let parsedCritique;
-              try {
-                parsedCritique = JSON.parse(forecastAssessment.riskCritiqueJson);
-              } catch {
-                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson must be valid JSON');
-              }
-              if (!parsedCritique || typeof parsedCritique !== 'object' || Array.isArray(parsedCritique)
-                || typeof parsedCritique.counterThesis !== 'string' || !parsedCritique.counterThesis.trim()
-                || !Array.isArray(parsedCritique.earlyFalsificationSignals) || parsedCritique.earlyFalsificationSignals.length === 0
-                || typeof parsedCritique.vetoTriggered !== 'boolean') {
-                throw new Error('Fail-closed: forecastAssessment.riskCritiqueJson requires counterThesis, non-empty earlyFalsificationSignals, and boolean vetoTriggered');
-              }
-              if (parsedCritique.vetoTriggered === true && riskState === 'bounded') {
-                throw new Error('Fail-closed: red-team riskCritique vetoTriggered=true blocks riskState=bounded');
-              }
-            }
-          }
+          await assertForwardTriage(graph, opportunity, riskState, forecastAssessment);
           patch.forecastAssessment = forecastAssessment;
           if (current.properties?.paradigm === 'prediction_parity') {
             if (forecastAssessment.recommendedExecutionTier === 'taker_shock_snipe') {
@@ -1613,7 +1562,8 @@ export function createEdits({ domainRelations }) {
       return context.edit(mandate, async (graph) => {
         const cur = await graph.read(mandate);
         const cp = cur.properties ?? {};
-        const patch = {};
+        const requestedBy = cexReplayActor(context.principal);
+        const patch = requestedBy ? { requestedBy } : {};
         if (environment !== undefined) patch.environment = environment;
         if (riskPolicy !== undefined) {
           await graph.read(riskPolicy);
