@@ -1,0 +1,47 @@
+--- a/funding-autonomous-loop.mjs
++++ b/funding-autonomous-loop.mjs
+@@ -5,3 +5,3 @@
+ import { existsSync, readFileSync } from "node:fs";
+-import { FUNDING_SQL, drain, readState, scan, score } from "./funding-identity.mjs";
++import { FUNDING_SQL, drain, readState, saveState, scan, score } from "./funding-identity.mjs";
+ import { getCutoverGraceInfo, isTransientRpcError } from "./lib-rollout-guard.mjs";
+@@ -108,2 +108,22 @@
+   const state = readState(PRED_STATE_PATH);
++  const top = items.filter((item) => Number(item.opportunityId.split("-").at(-1)) <= TOP_K);
++  if (!top.length) throw new Error("Missing all fresh top-ranked paths");
++  const { fundingClient, reviewFundingScan } = await import("./funding-shadow-replan.mjs");
++  const review = options => reviewFundingScan({
++    request: fundingClient(FOUNDRY_URL, token),
++    top, pending: state.pending,
++    readMandate: () => JSON.parse(readFileSync(ACTIVE_MANDATE_PATH, "utf8")),
++    reviewer: readFileSync(new URL("./funding-shadow-reviewer", import.meta.url), "utf8").trim(),
++    ...options,
++  });
++  if (process.argv.length > 2) {
++    const [, , mode, resumeId] = process.argv;
++    if (mode !== "--resume-approved" || !resumeId || process.argv.length !== 4) throw new Error("Invalid review arguments");
++    const shadowReview = await review({ resumeId, savedReview: state.shadowReview });
++    if (shadowReview.state !== "merged") throw new Error("Review not applied: " + shadowReview.state);
++    delete state.shadowReview;
++    saveState(PRED_STATE_PATH, state);
++    console.log(JSON.stringify({ ok: true, shadowReview }));
++    return;
++  }
+   const { recorded: outcomesRecorded, excluded } = await drain(
+@@ -112,4 +132,2 @@
+   );
+-  const top = items.filter((item) => Number(item.opportunityId.split("-").at(-1)) <= TOP_K);
+-  if (!top.length) throw new Error("Missing all fresh top-ranked paths");
+   const scorerInvocations = await score(
+@@ -161,2 +179,7 @@
+   const workflowRunsSummary = workflowRuns.map(({ reqArgs, ...rest }) => rest);
++  const shadowReview = await review({ workflows: workflowRunsSummary, scores: scorerInvocations });
++  if (["in-review", "approved"].includes(shadowReview.state)) {
++    state.shadowReview = { id: shadowReview.id, workflows: workflowRunsSummary };
++    saveState(PRED_STATE_PATH, state);
++  }
+   const snapshotAgeSeconds = Number(((Date.now() - Math.min(...top.map((t) => Date.parse(t.knownAt)))) / 1000).toFixed(1));
+@@ -176,2 +199,3 @@
+     workflowRuns: workflowRunsSummary,
++    shadowReview,
+     skipped,
