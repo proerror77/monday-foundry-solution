@@ -14821,12 +14821,37 @@ test('Declared luck bars set the same strict t-statistic floor for scoring and a
   }
   const metrics = { effectiveTrialCount: 10, tStat: 4 };
   const { luckBarTStat } = await attestationFixture(metrics).score();
-  const understated = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat - 1e-7 });
+  const understated = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat - 1.1e-6 });
   assert.deepEqual((await understated.score()).reasons, ['reported_luck_bar_understated']);
   assert.equal(await understated.attest(understated.evaluationReport), false);
   const exact = attestationFixture({ ...metrics, luckBarThreshold: luckBarTStat });
   assert.equal((await exact.score()).pass, true);
   assert.equal(await exact.attest(exact.evaluationReport), true);
+});
+
+test('Scoring and attestation accept six-decimal factor factory bars and reject genuine understatement', async () => {
+  const metrics = { tradeCount: 120, effectiveTrialCount: 123, tStat: 5.5, deflatedSharpe: 0.997582 };
+  for (const [luckBarThreshold, expected] of [[2.602599, true], [2.600, false]]) {
+    const { score, attest, evaluationReport } = attestationFixture({ ...metrics, luckBarThreshold });
+    const gate = await score();
+    assert.deepEqual(gate.reasons, expected ? [] : ['reported_luck_bar_understated']);
+    assert.equal(gate.pass, expected);
+    assert.equal(await attest(evaluationReport), expected);
+  }
+});
+
+test('Rounding tolerance on the reported bar never lowers the canonical t-statistic floor', async () => {
+  // At 2,048 trials the factory rounds the canonical 3.45370044... down to 3.453700.
+  for (const [tStat, expected] of [[3.4537001, false], [3.453701, true]]) {
+    const { score, attest, evaluationReport } = attestationFixture({
+      effectiveTrialCount: 2048, luckBarThreshold: 3.453700, tStat,
+    });
+    const gate = await score();
+    assert.ok(gate.requiredTStatFloor > 3.4537001 && gate.requiredTStatFloor < 3.453701);
+    assert.deepEqual(gate.reasons, expected ? [] : ['t_stat_below_luck_bar']);
+    assert.equal(gate.pass, expected);
+    assert.equal(await attest(evaluationReport), expected);
+  }
 });
 
 test('Attestation counts same-lineage non-training splits when checking the reported luck bar', async () => {

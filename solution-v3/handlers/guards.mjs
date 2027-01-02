@@ -757,7 +757,7 @@ export const evaluateMultipleTestingGate = async (input, { objects }, resolved =
     ? Math.max(reportMetrics.effectiveTrialCount, computedTrials)
     : computedTrials;
 
-  const luckBarTStat = Number(computeLuckBarTStatGuard(effectiveTrialCount).toFixed(4));
+  const luckBarTStat = computeLuckBarTStatGuard(effectiveTrialCount);
   const srStdAnnual = Number.isFinite(windowYears) && windowYears > 0 ? 1 / Math.sqrt(windowYears) : 1.0;
   const expectedMaxSharpeNull = Number((srStdAnnual * luckBarTStat).toFixed(4));
   const declaredBar = reportMetrics.luckBarThreshold;
@@ -786,7 +786,8 @@ export const evaluateMultipleTestingGate = async (input, { objects }, resolved =
   if (effDsr !== null && (!Number.isFinite(effDsr) || effDsr <= 0)) {
     reasons.push('non_positive_deflated_sharpe');
   }
-  if (declaredBar !== undefined && (!Number.isFinite(declaredBar) || declaredBar < luckBarTStat)) {
+  // The factor factory reports six decimals. Only the declaration gets rounding tolerance.
+  if (declaredBar !== undefined && (!Number.isFinite(declaredBar) || declaredBar + 1e-6 < luckBarTStat)) {
     reasons.push('reported_luck_bar_understated');
   }
 
